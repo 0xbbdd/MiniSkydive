@@ -757,6 +757,8 @@ class FreefallAppSession:
             req_mode = str(d.get("mode") or "drive")
             self.mode = req_mode if req_mode in self.modes else "drive"
             self.runtime.cfg.agent.dry_run = self.mode == "dry-run"
+            if self.mode == "dry-run":
+                self.runtime.cfg.agent.allow_slow_bash = False
             if displays and isinstance(displays[0], dict) and isinstance(displays[0].get("id"), int):
                 self.display_id = displays[0]["id"]
             target = d.get("target_app")

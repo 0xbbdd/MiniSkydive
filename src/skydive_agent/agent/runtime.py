@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+import math
 import time
 from typing import Any, Awaitable, Callable
 
@@ -18,6 +19,7 @@ from ..actions.executor import (
     ActionExecutor,
     DryRunExecutor,
     MacOSExecutor,
+    _catmull_rom_smooth,
     capture_macos_screen,
     check_macos_permissions,
 )
@@ -103,7 +105,8 @@ class SkyDiveRuntime:
         *,
         coord_space: str = "pixel",
     ) -> tuple[ScreenFrame | None, tuple[int, int] | None]:
-        """Draw a crisp red crosshair at the last pointer target for closed-loop visual servoing."""
+        """Draw a crisp red crosshair at the last pointer target and mirror desktop overlay ink strokes
+        so closed-loop verification sees `OverlayPanel` drawings excluded from ScreenCaptureKit."""
         if frame is None:
             return None, None
         pt: tuple[int, int] | None = None
@@ -116,26 +119,65 @@ class SkyDiveRuntime:
             if v == "drag" and "x2" in a and "y2" in a:
                 pt = (int(a["x2"]), int(a["y2"]))
                 break
-        if pt is None:
+        ink_cmds = [r.command for r in step_results if r.ok and r.command.verb.lower() in ("circle", "ellipse", "stroke")]
+        if pt is None and not ink_cmds:
             return frame, None
         try:
             with Image.open(io.BytesIO(frame.jpeg_bytes)) as raw_im:
                 im = raw_im.convert("RGB")
                 w, h = im.size
-                if coord_space == "pixel":
-                    cx = max(0, min(w - 1, pt[0]))
-                    cy = max(0, min(h - 1, pt[1]))
-                else:
-                    cx = max(0, min(w - 1, int(round(pt[0] / 1000.0 * max(1, w - 1)))))
-                    cy = max(0, min(h - 1, int(round(pt[1] / 1000.0 * max(1, h - 1)))))
                 draw = ImageDraw.Draw(im)
-                rad = 14
-                # White outer halo + vivid red crosshair so it stays visible on both dark & light UIs
-                draw.ellipse((cx - rad - 1, cy - rad - 1, cx + rad + 1, cy + rad + 1), outline=(255, 255, 255), width=2)
-                draw.ellipse((cx - rad, cy - rad, cx + rad, cy + rad), outline=(255, 32, 32), width=3)
-                draw.line((cx - rad - 7, cy, cx + rad + 7, cy), fill=(255, 32, 32), width=2)
-                draw.line((cx, cy - rad - 7, cx, cy + rad + 7), fill=(255, 32, 32), width=2)
-                draw.ellipse((cx - 3, cy - 3, cx + 3, cy + 3), fill=(255, 32, 32))
+
+                def _map_xy(x: float, y: float) -> tuple[float, float]:
+                    if coord_space == "pixel":
+                        return (max(0.0, min(float(w - 1), float(x))), max(0.0, min(float(h - 1), float(y))))
+                    return (
+                        max(0.0, min(1000.0, float(x))) / 1000.0 * max(1, w - 1),
+                        max(0.0, min(1000.0, float(y))) / 1000.0 * max(1, h - 1),
+                    )
+
+                for cmd in ink_cmds:
+                    cv = cmd.verb.lower()
+                    ca = cmd.args
+                    if cv == "circle":
+                        cx_f, cy_f = _map_xy(float(ca["cx"]), float(ca["cy"]))
+                        rx_f, _ = _map_xy(float(ca["cx"]) + float(ca["r"]), float(ca["cy"]))
+                        rad_f = max(2.0, abs(rx_f - cx_f))
+                        segs = max(16, min(72, int(ca.get("segments", 36))))
+                        pts = [(cx_f + rad_f * math.cos(2.0 * math.pi * i / segs), cy_f + rad_f * math.sin(2.0 * math.pi * i / segs)) for i in range(segs + 1)]
+                        draw.line(pts, fill=(252, 199, 46), width=5)
+                    elif cv == "ellipse":
+                        cx_f, cy_f = _map_xy(float(ca["cx"]), float(ca["cy"]))
+                        rx_f, _ = _map_xy(float(ca["cx"]) + float(ca["rx"]), float(ca["cy"]))
+                        _, ry_f = _map_xy(float(ca["cx"]), float(ca["cy"]) + float(ca["ry"]))
+                        rx_v, ry_v = max(2.0, abs(rx_f - cx_f)), max(2.0, abs(ry_f - cy_f))
+                        ang = math.radians(float(ca.get("angle", 0.0)))
+                        cs, sn = math.cos(ang), math.sin(ang)
+                        segs = max(16, min(72, int(ca.get("segments", 36))))
+                        pts = []
+                        for i in range(segs + 1):
+                            th = 2.0 * math.pi * i / segs
+                            lx, ly = rx_v * math.cos(th), ry_v * math.sin(th)
+                            pts.append((cx_f + lx * cs - ly * sn, cy_f + lx * sn + ly * cs))
+                        col = (46, 209, 122) if (cy_f > h * 0.56 and max(rx_v, ry_v) < min(w, h) * 0.11) else (245, 76, 138)
+                        draw.line(pts, fill=col, width=5)
+                    elif cv == "stroke":
+                        raw_pts = [_map_xy(float(p[0]), float(p[1])) for p in (ca.get("points") or []) if len(p) >= 2]
+                        smooth = _catmull_rom_smooth(raw_pts)
+                        if len(smooth) >= 2:
+                            dx = abs(raw_pts[-1][0] - raw_pts[0][0])
+                            dy = raw_pts[-1][1] - raw_pts[0][1]
+                            col = (46, 209, 122) if dy > max(40.0, dx * 1.1) else (56, 189, 248)
+                            draw.line(smooth, fill=col, width=5)
+
+                if pt is not None:
+                    cx_i, cy_i = int(round(_map_xy(pt[0], pt[1])[0])), int(round(_map_xy(pt[0], pt[1])[1]))
+                    rad = 14
+                    draw.ellipse((cx_i - rad - 1, cy_i - rad - 1, cx_i + rad + 1, cy_i + rad + 1), outline=(255, 255, 255), width=2)
+                    draw.ellipse((cx_i - rad, cy_i - rad, cx_i + rad, cy_i + rad), outline=(255, 32, 32), width=3)
+                    draw.line((cx_i - rad - 7, cy_i, cx_i + rad + 7, cy_i), fill=(255, 32, 32), width=2)
+                    draw.line((cx_i, cy_i - rad - 7, cx_i, cy_i + rad + 7), fill=(255, 32, 32), width=2)
+                    draw.ellipse((cx_i - 3, cy_i - 3, cx_i + 3, cy_i + 3), fill=(255, 32, 32))
                 buf = io.BytesIO()
                 im.save(buf, format="JPEG", quality=65)
                 return ScreenFrame(
