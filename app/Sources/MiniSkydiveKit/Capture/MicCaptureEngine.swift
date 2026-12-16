@@ -2,17 +2,22 @@ import AVFoundation
 import Foundation
 
 /// Clean-room AVAudioEngine microphone streamer outputting 24 kHz mono PCM16 chunks
-/// and live normalized RMS levels for the Floating Bar waveform.
+/// with macOS hardware Acoustic Echo Cancellation (AEC) and live RMS levels for the Floating Bar.
 public final class MicCaptureEngine {
     public var onPCMChunk: ((Data, Float) -> Void)?
     public var onError: ((String) -> Void)?
 
     public private(set) var isRunning: Bool = false
     public var isMuted: Bool = false
+    public var echoCancellation: Bool = true
+    public private(set) var voiceProcessingActive: Bool = false
 
     private let engine = AVAudioEngine()
     private let targetFormat: AVAudioFormat
     private var converter: AVAudioConverter?
+    private var monoSourceFormat: AVAudioFormat?
+    private var activeInputFormat: AVAudioFormat?
+    private var isRequestingPermission: Bool = false
     private let lock = NSLock()
 
     public init() {
@@ -26,31 +31,68 @@ public final class MicCaptureEngine {
 
     public func start() {
         lock.lock()
-        defer { lock.unlock() }
-        if isRunning { return }
+        if isRunning {
+            lock.unlock()
+            return
+        }
 
         let status = AVCaptureDevice.authorizationStatus(for: .audio)
-        if status == .denied || status == .restricted {
-            onError?("Microphone permission denied in System Settings")
+        switch status {
+        case .denied, .restricted:
+            lock.unlock()
+            onError?("Microphone permission denied — enable MiniSkydive in System Settings → Privacy & Security → Microphone")
             return
+        case .notDetermined:
+            if isRequestingPermission {
+                lock.unlock()
+                return
+            }
+            isRequestingPermission = true
+            lock.unlock()
+            AVCaptureDevice.requestAccess(for: .audio) { [weak self] granted in
+                guard let self else { return }
+                self.lock.lock()
+                self.isRequestingPermission = false
+                self.lock.unlock()
+                if granted {
+                    DispatchQueue.main.async { self.start() }
+                } else {
+                    self.onError?("Microphone permission denied — enable MiniSkydive in System Settings → Privacy & Security → Microphone")
+                }
+            }
+            return
+        case .authorized:
+            break
+        @unknown default:
+            break
         }
 
         let inputNode = engine.inputNode
+        if echoCancellation {
+            do {
+                try inputNode.setVoiceProcessingEnabled(true)
+                inputNode.isVoiceProcessingBypassed = false
+                inputNode.isVoiceProcessingAGCEnabled = true
+                inputNode.voiceProcessingOtherAudioDuckingConfiguration = AVAudioVoiceProcessingOtherAudioDuckingConfiguration(
+                    enableAdvancedDucking: false,
+                    duckingLevel: .min
+                )
+                voiceProcessingActive = true
+            } catch {
+                voiceProcessingActive = false
+                NSLog("MiniSkydive: VoiceProcessing AEC unavailable (%@); using raw mic", error.localizedDescription)
+            }
+        }
+
         let hwFormat = inputNode.outputFormat(forBus: 0)
-        guard hwFormat.sampleRate > 0, hwFormat.channelCount > 0 else {
-            onError?("No audio input device available")
-            return
+        let tapFormat: AVAudioFormat? = (hwFormat.sampleRate > 0 && hwFormat.channelCount > 0) ? hwFormat : nil
+        if let tf = tapFormat {
+            configureConverter(for: tf)
         }
 
-        guard let conv = AVAudioConverter(from: hwFormat, to: targetFormat) else {
-            onError?("Could not initialize 24 kHz audio resampler")
-            return
-        }
-        converter = conv
-
-        let tapBufferFrames = AVAudioFrameCount(max(512, Int(hwFormat.sampleRate * 0.04)))
+        let tapBufferFrames = AVAudioFrameCount(max(512, Int((tapFormat?.sampleRate ?? 48_000) * 0.04)))
         inputNode.removeTap(onBus: 0)
-        inputNode.installTap(onBus: 0, bufferSize: tapBufferFrames, format: hwFormat) { [weak self] buffer, _ in
+        inputNode.installTap(onBus: 0, bufferSize: tapBufferFrames, format: tapFormat) { [weak self] buffer, _ in
             self?.processInputBuffer(buffer)
         }
 
@@ -58,8 +100,10 @@ public final class MicCaptureEngine {
             engine.prepare()
             try engine.start()
             isRunning = true
+            lock.unlock()
         } catch {
             inputNode.removeTap(onBus: 0)
+            lock.unlock()
             onError?("Microphone engine failed to start: \(error.localizedDescription)")
         }
     }
@@ -73,15 +117,53 @@ public final class MicCaptureEngine {
         isRunning = false
     }
 
+    private func configureConverter(for input: AVAudioFormat) {
+        // Apple Silicon VoiceProcessingIO exposes multi-channel (e.g. 7-ch) deinterleaved Float32
+        // without a channel layout; AVAudioConverter silently outputs all zeros unless we extract
+        // channel 0 (the AEC-processed mono voice stream) first.
+        if input.channelCount > 1,
+           input.commonFormat == .pcmFormatFloat32,
+           !input.isInterleaved,
+           let mono = AVAudioFormat(standardFormatWithSampleRate: input.sampleRate, channels: 1),
+           let conv = AVAudioConverter(from: mono, to: targetFormat) {
+            activeInputFormat = input
+            monoSourceFormat = mono
+            converter = conv
+            return
+        }
+        if let conv = AVAudioConverter(from: input, to: targetFormat) {
+            if input.channelCount > 1 {
+                conv.channelMap = [0]
+            }
+            activeInputFormat = input
+            monoSourceFormat = nil
+            converter = conv
+        }
+    }
+
     private func processInputBuffer(_ inputBuffer: AVAudioPCMBuffer) {
         guard !isMuted else {
             onPCMChunk?(Data(), 0)
             return
         }
+        if converter == nil || activeInputFormat != inputBuffer.format {
+            configureConverter(for: inputBuffer.format)
+        }
         guard let converter else { return }
 
-        let ratio = targetFormat.sampleRate / max(1.0, inputBuffer.format.sampleRate)
-        let capacity = AVAudioFrameCount(max(256, Int(ceil(Double(inputBuffer.frameLength) * ratio)) + 64))
+        var source = inputBuffer
+        if let monoFmt = monoSourceFormat,
+           let src = inputBuffer.floatChannelData,
+           inputBuffer.frameLength > 0,
+           let monoBuf = AVAudioPCMBuffer(pcmFormat: monoFmt, frameCapacity: inputBuffer.frameLength),
+           let dst = monoBuf.floatChannelData {
+            monoBuf.frameLength = inputBuffer.frameLength
+            memcpy(dst[0], src[0], Int(inputBuffer.frameLength) * MemoryLayout<Float>.size)
+            source = monoBuf
+        }
+
+        let ratio = targetFormat.sampleRate / max(1.0, source.format.sampleRate)
+        let capacity = AVAudioFrameCount(max(256, Int(ceil(Double(source.frameLength) * ratio)) + 64))
         guard let outBuffer = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: capacity) else { return }
 
         var supplied = false
@@ -93,7 +175,7 @@ public final class MicCaptureEngine {
             }
             supplied = true
             outStatus.pointee = .haveData
-            return inputBuffer
+            return source
         }
 
         guard status != .error, convError == nil, outBuffer.frameLength > 0,
