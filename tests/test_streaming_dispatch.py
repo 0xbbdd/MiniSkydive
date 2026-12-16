@@ -88,3 +88,26 @@ def test_drawing_primitives_stroke_circle_and_mouse_hold() -> None:
     smoothed = _catmull_rom_smooth([(0.0, 0.0), (50.0, 50.0), (100.0, 0.0)])
     assert len(smoothed) > 6 and smoothed[0] == (0.0, 0.0) and smoothed[-1] == (100.0, 0.0)
 
+
+def test_annotate_pointer_marker_mirrors_overlay_ink_strokes() -> None:
+    """Post-action verification frames must mirror desktop overlay ink strokes (`circle`, `ellipse`, `stroke`)."""
+    import io
+    from PIL import Image
+    from skydive_agent.actions.parser import parse_action_line
+    from skydive_agent.types import ScreenFrame
+
+    buf = io.BytesIO()
+    Image.new("RGB", (600, 400), (20, 24, 32)).save(buf, format="JPEG", quality=80)
+    base = ScreenFrame(jpeg_bytes=buf.getvalue(), width=600, height=400, seq=1)
+
+    cmds = [
+        parse_action_line("circle 300 180 30"),
+        parse_action_line("ellipse 300 110 20 45 0"),
+        parse_action_line("stroke 300 210 300 340"),
+    ]
+    results = [ActionResult(command=c, ok=True) for c in cmds if c is not None]
+    annotated, pt = SkyDiveRuntime._annotate_pointer_marker(base, results, coord_space="pixel")
+    assert annotated is not None and pt is None
+    assert annotated.jpeg_bytes != base.jpeg_bytes
+
+

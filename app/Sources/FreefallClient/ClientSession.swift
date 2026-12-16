@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import FreefallCore
+import SwiftUI
 
 public struct SessionConfig {
     public var brainURL = URL(string: Freefall.defaultBrainURL)!
@@ -421,6 +422,18 @@ public final class ClientSession {
         let params = i.params
         let bounds = CGDisplayBounds(CGMainDisplayID())
         let mapping = latest
+
+        func frameMapping() -> Mapping {
+            let mainDisp = Displays.main
+            let fw = Int(params["frame_w"]?.double ?? 0)
+            let fh = Int(params["frame_h"]?.double ?? 0)
+            if fw > 0, fh > 0 {
+                return Mapping(shotW: fw, shotH: fh, display: mapping?.display ?? mainDisp)
+            }
+            if let mapping { return mapping }
+            return Mapping(shotW: Int(mainDisp.widthPt), shotH: Int(mainDisp.heightPt), display: mainDisp)
+        }
+
         switch i.shape {
         case "clear":
             o.clearInk()
@@ -440,6 +453,25 @@ public final class ClientSession {
             } else {
                 o.addMarkerStroke(globalPoints: points, color: i.color, width: width, ttlMs: i.ttl_ms)
             }
+        case "path":
+            guard let rawPts = params["points"]?.array else { return }
+            let m = frameMapping()
+            let pts: [CGPoint] = rawPts.compactMap { item in
+                guard let pair = item.array, pair.count >= 2,
+                      let px = pair[0].double, let py = pair[1].double, px.isFinite, py.isFinite else { return nil }
+                let g = m.toGlobal(px, py)
+                return CGPoint(x: g.x, y: g.y)
+            }
+            guard pts.count >= 2 else { return }
+            let lw = params["width"]?.double ?? 4.5
+            if o.hasMetalCanvas {
+                o.addPenStroke(globalPoints: pts, color: i.color, width: lw, ttlMs: i.ttl_ms)
+            } else {
+                let now = BuddyModel.now
+                let until = now + Double(i.ttl_ms ?? 12000) / 1000.0
+                o.model.draw(.init(shape: "path", rect: .zero, color: Color(nsColor: InkPalette.color(i.color)),
+                                   until: until, points: pts, start: now, lineWidth: CGFloat(lw)))
+            }
         case "label":
             guard let text = params["text"]?.string,
                   let x = params[mapping == nil ? "nx" : "x"]?.double,
@@ -448,14 +480,16 @@ public final class ClientSession {
                              text: text, color: i.color, bg: params["bg"]?.bool ?? true, ttlMs: i.ttl_ms)
         default:
             // Legacy circle, rect and text marks are specified in screenshot pixels.
-            guard let m = mapping else { return }
+            let m = frameMapping()
             let x = params["x"]?.double ?? 0, y = params["y"]?.double ?? 0
             let w = params["w"]?.double ?? params["r"].map { ($0.double ?? 10) * 2 } ?? 40
             let h = params["h"]?.double ?? w
             let a = m.toGlobal(x, y), b = m.toGlobal(x + w, y + h)
+            let now = BuddyModel.now
+            let until = now + Double(i.ttl_ms ?? 1200) / 1000.0
+            let col = i.color.map { Color(nsColor: InkPalette.color($0)) } ?? Theme.Palette.canopy
             o.model.draw(.init(shape: i.shape, rect: CGRect(x: a.x, y: a.y, width: b.x - a.x, height: b.y - a.y),
-                               color: Theme.Palette.canopy, until: BuddyModel.now + Double(i.ttl_ms ?? 1200) / 1000,
-                               text: params["text"]?.string))
+                               color: col, until: until, text: params["text"]?.string, start: now))
         }
     }
 
@@ -540,6 +574,7 @@ public final class ClientSession {
         if let o = overlay, let t = target, config.flyBeforeActing {
             o.model.fly(to: t) { run() }
         } else {
+            if let o = overlay, let t = target { o.model.clickRipple(at: t) }
             run()
         }
     }
@@ -595,6 +630,7 @@ public final class ClientSession {
     func halt(nack scope: NackScope?) {
         let ids = ([inFlight] + queue.map { Optional($0) }).compactMap { $0?.cmd_id }
         queue.removeAll()
+        overlay?.model.cancelFlight()
         if scope == .escape { voice.flush() }
         inFlight = nil
         busy = false

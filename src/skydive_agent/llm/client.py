@@ -238,7 +238,30 @@ class UnifiedDualModeLLM:
         choices = data.get("choices") or []
         msg = choices[0].get("message") if choices else {}
         content = (msg.get("content") or "").strip() if isinstance(msg, dict) else ""
-        reasoning = (msg.get("reasoning_content") or "").strip() if isinstance(msg, dict) else ""
+        reasoning = (msg.get("reasoning_content") or msg.get("reasoning") or "").strip() if isinstance(msg, dict) else ""
+        if not content:
+            # Reasoning hit reflect_max_tokens inside <think>; rescue strict JSON immediately with thinking disabled.
+            rescue_msgs = list(wire_msgs) + [
+                {
+                    "role": "user",
+                    "content": (
+                        f"[Completed reasoning excerpt]\n{reasoning[-2000:]}\n\n"
+                        "Output ONLY the final valid JSON object with exact keys: "
+                        "task_completed, should_continue, next_action_plan."
+                    ),
+                }
+            ]
+            rescue_payload = self.build_fast_action_payload(rescue_msgs)
+            rescue_payload["stream"] = False
+            rescue_payload.pop("stream_options", None)
+            rescue_payload["max_tokens"] = 512
+            rescue_payload["response_format"] = {"type": "json_object"}
+            r2 = await self._client.post(self._endpoint(), headers=self._headers(), json=rescue_payload)
+            if r2.status_code < 400:
+                c2 = r2.json().get("choices") or []
+                m2 = c2[0].get("message") if c2 else {}
+                content = (m2.get("content") or "").strip() if isinstance(m2, dict) else ""
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
         return LLMCallResult(
             content=content,
             reasoning_content=reasoning,

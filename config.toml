@@ -1,4 +1,4 @@
-# Skydive-Agent configuration
+# Mini-Skydive configuration
 # Compatible with any OpenAI-style Vision LLM API and ASR endpoint.
 # Every URL, model, and API token below can be set here, via `.env.local`,
 # via `POST /v1/config`, or directly inside the macOS App UI.
@@ -13,7 +13,7 @@ model = "your-vision-model"
 api_key_env = "SKYDIVE_API_TOKEN"
 timeout_s = 60.0
 action_max_tokens = 768
-reflect_max_tokens = 4096
+reflect_max_tokens = 6144
 reflect_reasoning_effort = "low"
 
 [context]
@@ -66,9 +66,9 @@ proactive_screen_watch = true
 watch_min_interval_s = 0.6
 watch_min_change_ratio = 0.03
 watch_post_action_cooldown_s = 0.8
-active_stream_min_interval_s = 0.15
-active_stream_min_change_ratio = 0.015
-think_frame_interval_ms = 250
+active_stream_min_interval_s = 0.12
+active_stream_min_change_ratio = 0.012
+think_frame_interval_ms = 180
 watch_max_edge = 1470
 jpeg_quality = 65
 # Streaming partial-speech speculative early action (start safe prep before user finishes speaking)

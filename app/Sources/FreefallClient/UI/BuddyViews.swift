@@ -10,7 +10,7 @@ public struct DropShape: Shape {
 }
 
 /// Accent color resolver for Mini-Skydive status phases (`Action`, `Planning`, `Search`, `Tool`, `Listening`).
-public func openSkydivePhaseColor(state: BuddyState, text: String) -> Color {
+public func miniSkydivePhaseColor(state: BuddyState, text: String) -> Color {
     let lower = text.lowercased()
     if lower.contains("plan") || state == .thinking {
         return Color(red: 0.545, green: 0.361, blue: 0.965) // Violet
@@ -52,7 +52,7 @@ public struct BuddyView: View {
     }
 
     public var body: some View {
-        let accent = openSkydivePhaseColor(state: state, text: phaseText)
+        let accent = miniSkydivePhaseColor(state: state, text: phaseText)
         let reduce = Theme.Motion.reduce
         ZStack {
             // Subtle ambient ring
@@ -124,7 +124,7 @@ public struct LabelPill: View {
     }
 
     public var body: some View {
-        let accent = openSkydivePhaseColor(state: state, text: text)
+        let accent = miniSkydivePhaseColor(state: state, text: text)
         let displayWord = text.isEmpty ? state.word : text
 
         HStack(spacing: 9) {

@@ -27,7 +27,7 @@ from PIL import Image
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from ..actions.esc_monitor import GlobalEscMonitor
-from ..actions.executor import MacOSExecutor, capture_macos_screen
+from ..actions.executor import MacOSExecutor, _catmull_rom_smooth, capture_macos_screen
 from ..actions.parser import match_instant_clear, match_instant_partial_prep
 from ..agent.runtime import SkyDiveRuntime, _OVERLAY_VERBS
 from ..context.history_store import HistoryStore
@@ -114,6 +114,7 @@ def translate_command_to_freefall(
     *,
     display_id: int = 0,
     coord_space: str = "normalized",
+    model_frame: ScreenFrame | None = None,
 ) -> tuple[str | None, dict[str, Any] | None]:
     """Translate an ActionCommand into Freefall Swift CommandParser grammar.
 
@@ -123,8 +124,14 @@ def translate_command_to_freefall(
     verb = cmd.verb.lower()
     args = cmd.args
     w, h = _frame_size(frame)
+    src_w = model_frame.width if model_frame and model_frame.width > 0 else w
+    src_h = model_frame.height if model_frame and model_frame.height > 0 else h
 
     def _px(nx: Any, ny: Any) -> tuple[int, int]:
+        if coord_space == "pixel":
+            sx = float(nx) * (w / float(src_w)) if src_w != w else float(nx)
+            sy = float(ny) * (h / float(src_h)) if src_h != h else float(ny)
+            return max(0, min(w - 1, int(round(sx)))), max(0, min(h - 1, int(round(sy))))
         return _pixel(float(nx), w, coord_space), _pixel(float(ny), h, coord_space)
 
     if verb in _OVERLAY_VERBS:
@@ -190,6 +197,65 @@ def translate_command_to_freefall(
     return None, None
 
 
+def _build_ink_stroke(
+    cmd: ActionCommand,
+    frame: ScreenFrame | None,
+    coord_space: str,
+) -> tuple[list[list[float]], str, int, int]:
+    """Build smoothed pixel-space polyline points and semantic brush color for live desktop overlay ink."""
+    fw = frame.width if frame and frame.width > 0 else 1470
+    fh = frame.height if frame and frame.height > 0 else 956
+
+    def _to_px(x: float, y: float) -> tuple[float, float]:
+        if coord_space == "pixel":
+            return (max(0.0, min(float(fw), float(x))), max(0.0, min(float(fh), float(y))))
+        return (
+            max(0.0, min(1000.0, float(x))) / 1000.0 * fw,
+            max(0.0, min(1000.0, float(y))) / 1000.0 * fh,
+        )
+
+    v = cmd.verb.lower()
+    a = cmd.args
+    if v == "circle":
+        cx, cy = _to_px(float(a["cx"]), float(a["cy"]))
+        rx_pt, _ = _to_px(float(a["cx"]) + float(a["r"]), float(a["cy"]))
+        r = max(2.0, abs(rx_pt - cx))
+        segs = max(16, min(72, int(a.get("segments", 36))))
+        pts = [[round(cx + r * math.cos(2.0 * math.pi * i / segs), 1), round(cy + r * math.sin(2.0 * math.pi * i / segs), 1)] for i in range(segs + 1)]
+        return pts, "gold", fw, fh
+
+    if v == "ellipse":
+        cx, cy = _to_px(float(a["cx"]), float(a["cy"]))
+        rx_pt, _ = _to_px(float(a["cx"]) + float(a["rx"]), float(a["cy"]))
+        _, ry_pt = _to_px(float(a["cx"]), float(a["cy"]) + float(a["ry"]))
+        rx, ry = max(2.0, abs(rx_pt - cx)), max(2.0, abs(ry_pt - cy))
+        rad = math.radians(float(a.get("angle", 0.0)))
+        ca, sa = math.cos(rad), math.sin(rad)
+        segs = max(16, min(72, int(a.get("segments", 36))))
+        pts = []
+        for i in range(segs + 1):
+            th = 2.0 * math.pi * i / segs
+            lx, ly = rx * math.cos(th), ry * math.sin(th)
+            pts.append([round(cx + lx * ca - ly * sa, 1), round(cy + lx * sa + ly * ca, 1)])
+        # Lower-canvas small angled ellipses (e.g. leaves along a stem) render in emerald; petals in rose
+        col = "emerald" if (cy > fh * 0.56 and max(rx, ry) < min(fw, fh) * 0.11) else "rose"
+        return pts, col, fw, fh
+
+    if v == "stroke":
+        raw_pts = [_to_px(float(p[0]), float(p[1])) for p in (a.get("points") or []) if len(p) >= 2]
+        smooth = _catmull_rom_smooth(raw_pts)
+        pts = [[round(px, 1), round(py, 1)] for px, py in smooth]
+        if len(raw_pts) >= 2:
+            dx = abs(raw_pts[-1][0] - raw_pts[0][0])
+            dy = raw_pts[-1][1] - raw_pts[0][1]
+            col = "emerald" if dy > max(40.0, dx * 1.1) else "sky"
+        else:
+            col = "sky"
+        return pts, col, fw, fh
+
+    return [], "sky", fw, fh
+
+
 class _FreefallWireExecutor:
     """ActionExecutor bridging `SkyDiveRuntime` fast-action stream -> `Skydive-Agent.app`."""
 
@@ -242,9 +308,23 @@ class _FreefallWireExecutor:
             return res
 
         if verb in ("stroke", "circle", "ellipse", "mouse_down", "mouse_up"):
+            use_frame = self._session.latest_app_frame or frame
+            if verb in ("stroke", "circle", "ellipse"):
+                pts, color, fw, fh = _build_ink_stroke(
+                    cmd,
+                    use_frame,
+                    self._session.runtime.cfg.agent.coord_space,
+                )
+                if len(pts) >= 2:
+                    await self._session.emit(
+                        "ink.draw",
+                        shape="path",
+                        color=color,
+                        ttl_ms=14000,
+                        params={"points": pts, "frame_w": fw, "frame_h": fh, "width": 4.8},
+                    )
             if self._session.mode == "dry-run":
                 return ActionResult(command=cmd, ok=True, elapsed_ms=(time.perf_counter() - t0) * 1000.0, simulated=True)
-            use_frame = self._session.latest_app_frame or frame
             return await self._local_macos.execute(cmd, use_frame)
 
         # If the App hasn't streamed ScreenCaptureKit frames (e.g. App TCC not pre-granted),
@@ -262,6 +342,7 @@ class _FreefallWireExecutor:
             use_frame,
             display_id=self._session.display_id,
             coord_space=self._session.runtime.cfg.agent.coord_space,
+            model_frame=frame,
         )
         if wire_line is None:
             return ActionResult(command=cmd, ok=True, elapsed_ms=(time.perf_counter() - t0) * 1000.0)
@@ -364,6 +445,7 @@ class FreefallAppSession:
         self._active_task_id: str | None = None
         self._tasks: dict[str, dict[str, Any]] = {}
         self._step_fast_said: bool = False
+        self._has_emitted_ink: bool = False
         self._esc_monitor: GlobalEscMonitor | None = None
 
         # Build a session-scoped SkyDiveRuntime with isolated KV memory, history, VAD,
@@ -423,6 +505,8 @@ class FreefallAppSession:
         return ScreenFrame(jpeg_bytes=buf.getvalue(), width=896, height=560, seq=seq)
 
     async def emit(self, kind: str, **data: Any) -> None:
+        if kind == "ink.draw":
+            self._has_emitted_ink = data.get("shape") != "clear"
         payload = json.dumps(
             {
                 "type": kind,
@@ -563,6 +647,8 @@ class FreefallAppSession:
         # Stop any previous active task/watch FIRST so its `task.stopped` closes the OLD task_id, not the new one!
         if not self.runtime.is_idle:
             await self.runtime.stop_current(reason="superseded_by_new_input")
+        if self._has_emitted_ink and not match_instant_clear(goal):
+            await self.emit("ink.draw", shape="clear", params={})
         # Only wait for App ScreenCaptureKit frame on non-macOS or dry-run; on macOS live drive,
         # local capture_macos_screen grabs the Retina screen in ~70ms without a 1.5s stall!
         if (
@@ -746,6 +832,8 @@ class FreefallAppSession:
             req_mode = str(d.get("mode") or "drive")
             self.mode = req_mode if req_mode in self.modes else "drive"
             self.runtime.cfg.agent.dry_run = self.mode == "dry-run"
+            if self.mode == "dry-run":
+                self.runtime.cfg.agent.allow_slow_bash = False
             if displays and isinstance(displays[0], dict) and isinstance(displays[0].get("id"), int):
                 self.display_id = displays[0]["id"]
             target = d.get("target_app")

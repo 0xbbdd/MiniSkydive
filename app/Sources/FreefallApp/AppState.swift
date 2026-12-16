@@ -335,6 +335,9 @@ final class AppState: ObservableObject {
         if let u = URL(string: brainURL) { cfg.brainURL = u }
         cfg.mode = effectiveMode
         cfg.driveConsent = driveConsent
+        cfg.flyBeforeActing = false
+        cfg.staleMs = 3000
+        cfg.capture.maxFPS = 8
         cfg.capture.includeOwnWindows = letModelSeeFreefall
         overlay.setVisibleToCapture(letModelSeeFreefall)
         cfg.speakLive = true

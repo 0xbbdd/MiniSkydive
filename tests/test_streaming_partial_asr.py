@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import struct
 from io import BytesIO
 from pathlib import Path
@@ -296,6 +297,7 @@ def test_slow_think_records_live_frames_and_attaches_freshest_frame_after_reflec
     """While slow thinking runs, live changing frames are archived continuously and the freshest frame
     is attached to the very next fast step so real-time games never act on stale pre-think frames."""
     from skydive_agent.types import ScreenFrame
+    import json
 
     class _SlowThinkMotionLLM:
         def __init__(self) -> None:
@@ -368,6 +370,69 @@ def test_slow_think_records_live_frames_and_attaches_freshest_frame_after_reflec
         # Intermediate frames during thinking MUST be archived in history.txt for `recall_history`
         hist = rt.history.history_path.read_text(encoding="utf-8")
         assert "during_think" in hist
+        await rt.aclose()
+
+    asyncio.run(_run())
+
+
+def test_fast_loop_attaches_chronological_motion_sequence_during_animation(tmp_path: Path) -> None:
+    """When multiple distinct frames arrive during fast inference / wait, the next fast step receives
+    up to 3 evenly sampled chronological frames (`t_early -> t_mid -> t_now`)."""
+    from skydive_agent.types import ScreenFrame
+    import json
+
+    class _MotionBurstLLM:
+        def __init__(self) -> None:
+            self.last_usage: dict[str, Any] = {}
+            self.last_ttft_ms: float | None = 5.0
+            self.fast_calls = 0
+            self.second_msg: dict[str, Any] | None = None
+
+        async def stream_fast_action(self, messages: list[dict[str, Any]]) -> AsyncIterator[str]:
+            self.fast_calls += 1
+            if self.fast_calls == 1:
+                yield "wait 350\n"
+                return
+            self.second_msg = messages[-1]
+            yield 'done "tracked"\n'
+
+        async def reflect_low_thinking(self, messages: list[dict[str, Any]]) -> LLMCallResult:
+            return LLMCallResult(
+                content=json.dumps({"task_completed": True, "should_continue": False, "next_action_plan": ""}),
+                elapsed_ms=5.0,
+            )
+
+        async def aclose(self) -> None:
+            return None
+
+    async def _run() -> None:
+        cfg = AppConfig()
+        cfg.context.runs_dir = str(tmp_path / "runs")
+        cfg.agent.dry_run = True
+        cfg.agent.auto_capture_screen = False
+
+        llm = _MotionBurstLLM()
+        rt = SkyDiveRuntime(cfg, llm=llm, asr=MockASR())
+        rt.update_frame(_color_jpeg((10, 10, 10)), 320, 180, label="init")
+
+        task = asyncio.create_task(rt.submit_text("Observe animation", source="text", wait=True))
+        await asyncio.sleep(0.03)
+        for idx, rgb in enumerate([(200, 30, 30), (30, 200, 30), (30, 30, 200), (200, 200, 30)], start=1):
+            rt.push_live_stream_update(
+                frame=ScreenFrame(jpeg_bytes=_color_jpeg(rgb), width=320, height=180, seq=100 + idx),
+                change_ratio=0.15,
+            )
+            await asyncio.sleep(0.02)
+
+        res = await task
+        assert res["status"] == "completed"
+        assert llm.second_msg is not None
+        parts = llm.second_msg["content"]
+        assert isinstance(parts, list)
+        imgs = [p for p in parts if p.get("type") == "image_url"]
+        assert len(imgs) == 4  # All 4 chronological motion frames attached (up to max_frames=5)
+        txt = " ".join(p.get("text", "") for p in parts if p.get("type") == "text")
+        assert "Motion sequence attached (4 chronological frames:" in txt
         await rt.aclose()
 
     asyncio.run(_run())

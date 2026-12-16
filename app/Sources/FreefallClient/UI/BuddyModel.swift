@@ -17,14 +17,14 @@ public enum InkPalette {
             return NSColor(hex: hex)
         }
         switch name {
-        case "amber", "yellow": return NSColor(hex: 0xFFD451)
-        case "sky", "blue": return NSColor(hex: 0x45B8FF)
-        case "mint", "green": return NSColor(hex: 0x43DCA4)
+        case "amber", "yellow", "gold": return NSColor(hex: 0xFFD451)
+        case "sky", "blue", "cyan": return NSColor(hex: 0x45B8FF)
+        case "mint", "green", "emerald": return NSColor(hex: 0x43DCA4)
         case "violet", "purple": return NSColor(hex: 0xAC8BFF)
         case "white": return .white
         case "ink": return NSColor(hex: 0x162235)
         case "red": return NSColor(hex: 0xFF4149)
-        case "pink": return NSColor(hex: 0xFF78AE)
+        case "pink", "rose": return NSColor(hex: 0xFF78AE)
         case "orange": return NSColor(hex: 0xFF923F)
         default: return NSColor(hex: 0xFF685C)
         }
@@ -109,6 +109,29 @@ public final class BuddyModel: ObservableObject {
         public var color: Color
         public var until: Double
         public var text: String?
+        public var points: [CGPoint] = []
+        public var start: Double = 0
+        public var lineWidth: CGFloat = 4.2
+
+        public init(
+            shape: String,
+            rect: CGRect,
+            color: Color,
+            until: Double,
+            text: String? = nil,
+            points: [CGPoint] = [],
+            start: Double = 0,
+            lineWidth: CGFloat = 4.2
+        ) {
+            self.shape = shape
+            self.rect = rect
+            self.color = color
+            self.until = until
+            self.text = text
+            self.points = points
+            self.start = start
+            self.lineWidth = lineWidth
+        }
     }
 
     @Published public var state: BuddyState = .idle
@@ -171,6 +194,7 @@ public final class BuddyModel: ObservableObject {
         // when transitioning back to .idle after a typed command finishes!
         if s == .paused {
             bubble = nil
+            ink.removeAll()
         }
         if s == .paused {
             stateReset = Self.now + 1.5
@@ -233,6 +257,11 @@ public final class BuddyModel: ObservableObject {
     }
 
     public func clickRipple(at p: CGPoint) { ripple = (p, Self.now) }
+
+    public func cancelFlight() {
+        flight = nil
+        landing.removeAll()
+    }
 
     // MARK: - Frame step
 
