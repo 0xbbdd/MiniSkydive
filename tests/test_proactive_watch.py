@@ -335,6 +335,14 @@ def test_idle_watch_backoff_prevents_noop_bloat_and_resets_on_user_input(tmp_pat
             ws.send_json({"type": "input.text.append", "id": "t1", "ts": 1.0, "data": {"text": "请实时输出画面的变化"}})
             for _ in range(25):
                 ev = ws.receive_json()
+                if ev["type"] == "computer.commands":
+                    for c in ev["data"]["cmds"]:
+                        ws.send_json({
+                            "type": "computer.command.results",
+                            "id": "ack_" + c["cmd_id"],
+                            "ts": 1.05,
+                            "data": {"results": [{"cmd_id": c["cmd_id"], "ok": True, "at": 1.05}]},
+                        })
                 if ev["type"] == "task.updated" and ev["data"]["state"] == "done":
                     break
 
@@ -346,3 +354,63 @@ def test_idle_watch_backoff_prevents_noop_bloat_and_resets_on_user_input(tmp_pat
                     break
                 time.sleep(0.02)
             assert len(calls) > before
+
+
+def test_idle_watch_noop_never_sticks_ui_label_on_action(tmp_path):
+    """Background watch returning `noop` must NEVER flip the Floating Bar into Working/Action."""
+
+    class OnlyNoopLLM:
+        last_usage = {}
+        last_ttft_ms = 2.0
+
+        async def stream_fast_action(self, messages):
+            yield "noop\n"
+
+        async def reflect_low_thinking(self, messages) -> LLMCallResult:
+            return LLMCallResult(content='{"task_completed": true, "should_continue": false, "next_action_plan": ""}', elapsed_ms=2.0)
+
+        async def aclose(self):
+            return None
+
+    cfg = AppConfig(
+        vad=VADConfig(backend="energy"),
+        agent=AgentConfig(
+            dry_run=True,
+            proactive_screen_watch=True,
+            watch_min_interval_s=0.01,
+            watch_min_change_ratio=0.02,
+            watch_post_action_cooldown_s=0.0,
+        ),
+    )
+    cfg.context.runs_dir = str(tmp_path)
+    rt = SkyDiveRuntime(cfg, llm=OnlyNoopLLM(), asr=MockASR(), history=HistoryStore(tmp_path, session_id="label-state"))
+    app = create_app(runtime=rt)
+
+    with TestClient(app) as client:
+        with client.websocket_connect("/v1/session") as ws:
+            ws.send_json({
+                "type": "session.create",
+                "id": "c1",
+                "ts": 0.0,
+                "data": {"client": "MiniSkydive/0.2", "displays": [], "modes": ["drive"], "mode": "drive", "drive_consent": True},
+            })
+            ev1 = ws.receive_json()
+            ev2 = ws.receive_json()
+            assert ev1["type"] == "session.created"
+            assert ev2["type"] == "computer.label.updated" and ev2["data"]["label"] == "Listening"
+
+            # Trigger watch -> noop, then send single-Esc user stop, then live.stop:
+            # NO `Working/Action` or `Paused` label may EVER be emitted!
+            ws.send_bytes(MEDIA_HEADER.pack(1, 0.1, 1) + _jpeg(color=(180, 40, 40)))
+            ws.send_json({"type": "media.frame.meta", "id": "m1", "ts": 0.1, "data": {"seq": 1, "width": 800, "height": 500, "display": 1, "scale": 2.0, "change_ratio": 0.30}})
+            time.sleep(0.15)
+            ws.send_json({"type": "computer.input.nack", "id": "n1", "ts": 0.3, "data": {"scope": "user"}})
+            ws.send_json({"type": "live.stop", "id": "lstop", "ts": 0.35, "data": {}})
+            seen_labels: list[tuple[str, str | None]] = []
+            for _ in range(10):
+                ev = ws.receive_json()
+                if ev["type"] == "computer.label.updated":
+                    seen_labels.append((ev["data"]["label"], ev["data"].get("detail")))
+                    if ev["data"]["label"] == "Idle":
+                        break
+            assert seen_labels == [("Idle", None)], f"Unexpected label transitions during watch noop / user stop: {seen_labels}"

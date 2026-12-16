@@ -613,13 +613,15 @@ class SkydiveAppSession:
                     await self.emit("task.updated", **rec)
                 await self.set_label("Working", detail="Action")
             elif ev.type == "action.emit":
+                verb = str(ev.data.get("verb") or "").lower()
                 print(f"[FAST step={ev.data.get('step')}] {ev.data.get('raw')}", flush=True)
                 if self.runtime._state == "watching":
-                    if ev.data.get("verb") == "noop":
+                    if verb == "noop":
                         self._consecutive_watch_noops += 1
                     else:
                         self._consecutive_watch_noops = 0
-                await self.set_label("Working", detail="Action")
+                if verb != "noop":
+                    await self.set_label("Working", detail="Action")
             elif ev.type == "reflection.started":
                 await self.set_label("Working", detail="Planning")
             elif ev.type == "history.recalling":
@@ -660,6 +662,8 @@ class SkydiveAppSession:
             elif ev.type == "task.completed":
                 status = ev.data.get("status", "completed")
                 if status in ("early_acted", "early_noop"):
+                    if not self.runtime.vad.in_speech and self._asr_in_flight == 0:
+                        await self.set_label("Listening" if self.live_on else "Idle")
                     return
                 if self._active_task_id and self._active_task_id in self._tasks:
                     rec = self._tasks[self._active_task_id]
@@ -673,7 +677,7 @@ class SkydiveAppSession:
                         rec["state"] = "stopped"
                         await self.emit("task.updated", **rec)
                 if ev.data.get("reason") not in ("superseded_by_new_input", "superseded_by_partial_speech"):
-                    await self.set_label("Paused")
+                    await self.set_label("Listening" if self.live_on else "Paused")
             elif ev.type == "error":
                 msg = str(ev.data.get("message") or "Unknown error")[:200]
                 await self.emit("error", code=str(ev.data.get("stage", "runtime")), message=msg)
@@ -1002,7 +1006,9 @@ class SkydiveAppSession:
                     self.live_on = False
                     self.runtime.vad.reset()
                     await self.emit("live.state", on=False)
-            await self.set_label("Paused")
+                await self.set_label("Paused")
+            else:
+                await self.set_label("Listening" if self.live_on else "Idle")
             return
 
         if etype in ("task.activate", "task.dismiss", "task.finish"):
