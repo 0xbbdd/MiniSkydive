@@ -30,7 +30,7 @@ mkdir -p "$DMG_ROOT"
 
 echo "==> Step 2/4: Staging $APP_NAME with embedded Python backend"
 DEST_APP="$DMG_ROOT/$APP_NAME"
-cp -R "$APP_DIR/build/Skydive-Agent.app" "$DEST_APP"
+cp -R "$APP_DIR/build/MiniSkydive.app" "$DEST_APP"
 
 BACKEND_DIR="$DEST_APP/Contents/Resources/backend"
 mkdir -p "$BACKEND_DIR" "$BACKEND_DIR/models"

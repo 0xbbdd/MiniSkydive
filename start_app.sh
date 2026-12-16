@@ -11,7 +11,7 @@ if [ -f "$ROOT/.env.local" ]; then
   set +a
 fi
 
-APP="$ROOT/app/build/Skydive-Agent.app"
+APP="$ROOT/app/build/MiniSkydive.app"
 LOG_DIR="$HOME/Library/Logs/Skydive-Agent"
 LOG_FILE="$LOG_DIR/brain.log"
 CONFIG_FILE="${SKYDIVE_CONFIG_FILE:-$ROOT/config.toml}"
@@ -119,13 +119,14 @@ case "$MODE" in
     ensure_remote_tunnel
     check_services
     if [ ! -d "$APP" ]; then
-      echo "[..] Building Skydive-Agent.app..."
+      echo "[..] Building MiniSkydive.app..."
       "$ROOT/app/scripts/bundle.sh"
     fi
     ensure_brain
+    pkill -x MiniSkydive 2>/dev/null || true
     pkill -x Skydive-Agent 2>/dev/null || true
     sleep 0.3
-    echo "[OK] Launching Skydive-Agent.app..."
+    echo "[OK] Launching MiniSkydive.app..."
     open "$APP"
     ;;
   brain)
@@ -140,15 +141,16 @@ case "$MODE" in
     check_services
     ;;
   stop)
+    pkill -x MiniSkydive 2>/dev/null || true
     pkill -x Skydive-Agent 2>/dev/null || true
     pkill -f "skydive_agent\.cli serve|skydive-agent serve" 2>/dev/null || true
     if [ "${2:-}" = "--all" ]; then
       pkill -f "127.0.0.1:8000:127.0.0.1:8000" 2>/dev/null || true
       pkill -f "127.0.0.1:8002:127.0.0.1:8002" 2>/dev/null || true
       pkill -f "127.0.0.1:${PORT_ASR}:127.0.0.1:8001" 2>/dev/null || true
-      echo "[OK] Stopped Skydive-Agent.app, brain, and SSH tunnel."
+      echo "[OK] Stopped MiniSkydive.app, brain, and SSH tunnel."
     else
-      echo "[OK] Stopped Skydive-Agent.app and brain (run '$0 stop --all' to also close SSH tunnel)."
+      echo "[OK] Stopped MiniSkydive.app and brain (run '$0 stop --all' to also close SSH tunnel)."
     fi
     ;;
   doctor)

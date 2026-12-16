@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build Skydive-Agent.app into app/build/ and register the local Python brain path.
+# Build MiniSkydive.app into app/build/ and register the local Python brain path.
 set -eu
 cd "$(dirname "$0")/.."
 ROOT="$(cd .. && pwd)"
@@ -65,10 +65,10 @@ else
     -framework QuartzCore -framework CoreText -framework NaturalLanguage -o "$BIN/MiniSkydiveApp"
 fi
 
-APP="$OUT/Skydive-Agent.app"
-rm -rf "$APP"
+APP="$OUT/MiniSkydive.app"
+rm -rf "$APP" "$OUT/Skydive-Agent.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp "$BIN/MiniSkydiveApp" "$APP/Contents/MacOS/Skydive-Agent"
+cp "$BIN/MiniSkydiveApp" "$APP/Contents/MacOS/MiniSkydive"
 cp "Resources/MiniSkydive-Info.plist" "$APP/Contents/Info.plist"
 if [ ! -f "Resources/AppIcon.icns" ] && [ -x "$ROOT/.venv/bin/python" ]; then
   "$ROOT/.venv/bin/python" "scripts/make_icon.py"
@@ -89,7 +89,7 @@ fi
 codesign --verify --strict "$APP"
 plutil -lint "$APP/Contents/Info.plist" >/dev/null
 
-# Register the project root & venv Python so Skydive-Agent.app always finds its brain
+# Register the project root & venv Python so MiniSkydive.app always finds its brain
 SUPPORT_DIR="$HOME/Library/Application Support/Skydive-Agent"
 mkdir -p "$SUPPORT_DIR"
 cat > "$SUPPORT_DIR/brain.json" <<JSON
