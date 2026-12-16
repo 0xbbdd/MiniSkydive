@@ -15,6 +15,10 @@
   </p>
 </div>
 
+<p align="center">
+  <img src="assets/demo.gif" alt="MiniSkydive 演示动图" width="100%" />
+</p>
+
 <br />
 
 <p align="center">
