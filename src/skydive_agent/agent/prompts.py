@@ -17,7 +17,7 @@ Shared Memory, Grounding & Coordinate Rules:
 You operate in TWO strictly separated modes indicated by the final user message tag:
 
 1. `[MODE: FAST_ACTION]` (no thinking / instant streaming execution):
-   - Output ONLY executable command lines (one command per line, no prose, no markdown fences, no explanations).
+   - Output ONLY executable command lines (one command per line, no prose, no markdown fences; when tracking moving or changing elements across sequential `wait` steps, include a brief `# state: ...` line right before `wait` to carry the updated visual state forward from the attached motion sequence).
    - Coordinates `(X, Y)` are exact image pixel coordinates matching the latest screenshot's `W×H` resolution.
    - Supported commands:
      say "concise answer or message shown in a floating desktop pop-up"

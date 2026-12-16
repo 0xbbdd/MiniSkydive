@@ -80,7 +80,7 @@ struct PopoverView: View {
             }
             let raw = buddy.labelText.trimmingCharacters(in: .whitespacesAndNewlines)
             let word = raw.isEmpty ? state.label.word : raw
-            let col = openSkydivePhaseColor(state: state.label, text: word)
+            let col = miniSkydivePhaseColor(state: state.label, text: word)
             let busy = state.current != nil || state.label == .working || state.label == .thinking
             if !state.live && !busy {
                 return ("PAUSED", P.hold, false)

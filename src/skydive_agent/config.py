@@ -23,7 +23,7 @@ class LLMConfig:
     api_key_value: str = ""
     timeout_s: float = 60.0
     action_max_tokens: int = 768
-    reflect_max_tokens: int = 4096
+    reflect_max_tokens: int = 6144
     reflect_reasoning_effort: str = "low"
     reflect_effort_int: int | None = 25
 
@@ -100,9 +100,9 @@ class AgentConfig:
     watch_min_interval_s: float = 0.6
     watch_min_change_ratio: float = 0.03
     watch_post_action_cooldown_s: float = 0.8
-    active_stream_min_interval_s: float = 0.15
-    active_stream_min_change_ratio: float = 0.015
-    think_frame_interval_ms: int = 250
+    active_stream_min_interval_s: float = 0.12
+    active_stream_min_change_ratio: float = 0.012
+    think_frame_interval_ms: int = 180
     watch_max_edge: int = 1470
     jpeg_quality: int = 65
     # Streaming partial-speech speculative early execution

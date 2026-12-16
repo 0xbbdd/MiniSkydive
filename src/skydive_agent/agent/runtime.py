@@ -84,8 +84,9 @@ class SkyDiveRuntime:
         self._early_instant_history: set[str] = set()
         self._last_visual_seq_seen: int = -1
         self._live_stream_notes: list[str] = []
-        self._live_stream_frame: ScreenFrame | None = None
+        self._live_stream_frames: list[ScreenFrame] = []
         self._live_stream_event = asyncio.Event()
+        self._live_speech_event = asyncio.Event()
 
     @property
     def session_id(self) -> str:
@@ -405,8 +406,9 @@ class SkyDiveRuntime:
         self._pending_partial_text = None
         self._early_instant_history.clear()
         self._live_stream_notes.clear()
-        self._live_stream_frame = None
+        self._live_stream_frames.clear()
         self._live_stream_event.clear()
+        self._live_speech_event.clear()
         self._current_goal = goal
         self._state = "running"
         self.history.log_user_input(goal, source=source)
@@ -505,6 +507,48 @@ class SkyDiveRuntime:
         self._latest_frame = saved
         return saved
 
+    def _drain_live_frames(self, *, label: str) -> list[ScreenFrame]:
+        """Archive and return all distinct queued live frames in chronological order."""
+        if not self._live_stream_frames:
+            return []
+        raw_list = list(self._live_stream_frames)
+        self._live_stream_frames.clear()
+        archived: list[ScreenFrame] = []
+        for raw in raw_list:
+            prev_seq = self._frame_seq
+            saved = self._ingest_live_frame(raw, label=label)
+            if saved.seq != prev_seq or not archived:
+                if not archived or saved.seq != archived[-1].seq:
+                    archived.append(saved)
+        return archived
+
+    @classmethod
+    def _sample_motion_frames(
+        cls,
+        frames: list[ScreenFrame],
+        max_frames: int = 5,
+    ) -> tuple[ScreenFrame | None, list[ScreenFrame]]:
+        """Select up to `max_frames` chronological frames (`primary`, `extras`) for temporal motion grounding.
+
+        Intermediate trajectory frames are compacted to 768px max-edge to minimize token overhead while
+        keeping the final live frame at full resolution for exact pixel coordinate grounding.
+        """
+        if not frames:
+            return None, []
+        if len(frames) == 1 or max_frames <= 1:
+            return frames[-1], []
+        if len(frames) <= max_frames:
+            picked = list(frames)
+        else:
+            indices = [round(i * (len(frames) - 1) / (max_frames - 1)) for i in range(max_frames)]
+            seen: set[int] = set()
+            picked = []
+            for idx in indices:
+                if idx not in seen:
+                    seen.add(idx)
+                    picked.append(frames[idx])
+        return picked[0], picked[1:]
+
     def push_live_stream_update(
         self,
         *,
@@ -516,9 +560,13 @@ class SkyDiveRuntime:
         updated = False
         if speech and speech.strip():
             self._live_stream_notes.append(f"Live partial speech: {speech.strip()}")
+            self._live_speech_event.set()
             updated = True
         if frame is not None:
-            self._live_stream_frame = frame
+            if not self._live_stream_frames or frame.jpeg_bytes != self._live_stream_frames[-1].jpeg_bytes:
+                self._live_stream_frames.append(frame)
+                if len(self._live_stream_frames) > 24:
+                    self._live_stream_frames = self._live_stream_frames[-24:]
             if change_ratio > 0:
                 self._live_stream_notes.append(f"Live screen changed ({change_ratio * 100:.1f}%, seq={frame.seq})")
             updated = True
@@ -694,6 +742,8 @@ class SkyDiveRuntime:
                 #     `fast_burst_max_steps`!
                 # ============================================================
                 attach_frame: ScreenFrame | None = None
+                attach_extra_frames: list[ScreenFrame] = []
+                had_live_motion = False
                 pin_turn = False
 
                 def _res_note(fr: ScreenFrame | None) -> str:
@@ -759,25 +809,42 @@ class SkyDiveRuntime:
                     )
                 elif not from_reflect:
                     # Fast closed-loop continuation: feed the freshly captured post-action screenshot
-                    # AND any live audio/visual stream updates that arrived while acting!
-                    if self._live_stream_frame is not None:
-                        attach_frame = self._ingest_live_frame(self._live_stream_frame, label=f"live_step_{step}")
-                        self._live_stream_frame = None
-                    else:
-                        attach_frame = pending_fast_frame
+                    # AND any chronological motion frames + live audio updates that arrived while acting/waiting!
+                    live_frames = self._drain_live_frames(label=f"live_step_{step}")
+                    if pending_fast_frame is not None and (
+                        not live_frames or pending_fast_frame.seq > live_frames[-1].seq
+                    ):
+                        live_frames.append(pending_fast_frame)
                     pending_fast_frame = None
+                    motion_note = ""
+                    if len(live_frames) >= 2:
+                        had_live_motion = True
+                        attach_frame, attach_extra_frames = self._sample_motion_frames(live_frames, max_frames=5)
+                        shown_frames = ([attach_frame] if attach_frame else []) + attach_extra_frames
+                        seq_desc = " -> ".join(f"seq={f.seq}@{f.ts_str}" for f in shown_frames)
+                        motion_note = (
+                            f"Motion sequence attached ({len(shown_frames)} chronological frames: {seq_desc}; "
+                            "the last attached image is the current live screen).\n"
+                        )
+                    elif len(live_frames) == 1:
+                        attach_frame = live_frames[0]
+                    else:
+                        attach_frame = None
                     stream_notes = ""
                     if self._live_stream_notes:
                         stream_notes = "Live stream updates:\n- " + "\n- ".join(self._live_stream_notes) + "\n"
                         self._live_stream_notes.clear()
+                    self._live_speech_event.clear()
                     plan_line = f"Active plan from planner: {active_plan}\n" if active_plan else ""
+                    res_frame = attach_extra_frames[-1] if attach_extra_frames else attach_frame
                     fast_user_text = (
                         f"[MODE: FAST_ACTION]\n"
                         f"Timestamp: {format_ts()}\n"
                         f"Goal: {goal}\n"
-                        f"{_res_note(attach_frame)}"
+                        f"{_res_note(res_frame)}"
                         f"Step: {step}/{self.cfg.agent.max_steps_per_task} (fast {burst_steps}/{self.cfg.agent.fast_burst_max_steps})\n"
                         f"Previous action: {pending_fast_summary}\n"
+                        f"{motion_note}"
                         f"{stream_notes}"
                         f"{plan_line}"
                         "Inspect the updated screenshot and any live stream updates. Emit EXACTLY ONE next executable command line to advance the goal/plan, "
@@ -786,21 +853,20 @@ class SkyDiveRuntime:
                     pending_fast_summary = ""
                 else:
                     # Previous reflect turn already appended the pre-think screenshot & JSON plan.
-                    # If the screen kept changing in real time while planning, attach the freshest post-think
-                    # live frame so the fast executor never acts on a stale pre-think screen state!
+                    # If the screen kept changing in real time while planning, attach up to 3 chronological
+                    # post-think frames ending with the freshest live frame!
                     from_reflect = False
-                    if self._live_stream_frame is not None:
-                        fresh = self._ingest_live_frame(self._live_stream_frame, label=f"after_think_{step}")
-                        self._live_stream_frame = None
+                    for fresh in self._drain_live_frames(label=f"after_think_{step}"):
                         if not post_think_frames or fresh.seq != post_think_frames[-1].seq:
                             post_think_frames.append(fresh)
                     think_update_note = ""
                     if post_think_frames:
-                        attach_frame = post_think_frames[-1]
+                        had_live_motion = len(post_think_frames) >= 2
+                        attach_frame, attach_extra_frames = self._sample_motion_frames(post_think_frames, max_frames=5)
                         seq_span = (
                             f"seq={post_think_frames[0].seq}..{post_think_frames[-1].seq}"
                             if len(post_think_frames) > 1
-                            else f"seq={attach_frame.seq}"
+                            else f"seq={post_think_frames[-1].seq}"
                         )
                         think_update_note = (
                             f"Live screen updated while planning ({len(post_think_frames)} frame(s) archived: {seq_span}). "
@@ -811,16 +877,18 @@ class SkyDiveRuntime:
                     if self._live_stream_notes:
                         stream_notes = "Live stream updates during planning:\n- " + "\n- ".join(self._live_stream_notes) + "\n"
                         self._live_stream_notes.clear()
+                    self._live_speech_event.clear()
                     recall_block = (
                         f"\nRecalled excerpts from {self.history.history_path}:\n{recalled_history}\n"
                         if recalled_history
                         else "\n"
                     )
+                    res_frame = attach_extra_frames[-1] if attach_extra_frames else attach_frame
                     fast_user_text = (
                         f"[MODE: FAST_ACTION]\n"
                         f"Timestamp: {format_ts()}\n"
                         f"Goal: {goal}\n"
-                        f"{_res_note(attach_frame)}"
+                        f"{_res_note(res_frame)}"
                         f"Step: {step}/{self.cfg.agent.max_steps_per_task}\n"
                         f"{think_update_note}"
                         f"{stream_notes}"
@@ -830,11 +898,13 @@ class SkyDiveRuntime:
                     )
                     recalled_history = ""
 
-                if attach_frame is not None:
-                    self._last_visual_seq_seen = attach_frame.seq
+                latest_attached = attach_extra_frames[-1] if attach_extra_frames else attach_frame
+                if latest_attached is not None:
+                    self._last_visual_seq_seen = latest_attached.seq
                 evicted_fast = self.memory.append_user(
                     fast_user_text,
                     frame=attach_frame,
+                    extra_frames=attach_extra_frames or None,
                     tag="initial_fast_action" if pin_turn else f"fast_prompt_step_{step}",
                     pinned=pin_turn,
                 )
@@ -873,15 +943,31 @@ class SkyDiveRuntime:
                             continue
                         await self._emit("action.emit", step=step, raw=cmd.raw, verb=cmd.verb, args=cmd.args)
                         if cmd.verb == "wait":
-                            # Event-driven interruptible wait: wakes immediately (<1ms) if new live audio OR screen change arrives!
+                            # Event-driven interruptible wait:
+                            # - Wakes immediately (<1ms) when live speech arrives.
+                            # - For visual animations, collects a compact multi-frame motion burst rather than aborting on 1 frame.
                             t_w0 = time.perf_counter()
                             wait_ms = max(50, min(int(cmd.args.get("ms", 500)), 2500))
-                            if not self._live_stream_notes and self._live_stream_frame is None:
-                                self._live_stream_event.clear()
-                                try:
-                                    await asyncio.wait_for(self._live_stream_event.wait(), timeout=wait_ms / 1000.0)
-                                except TimeoutError:
-                                    pass
+                            if not self._live_speech_event.is_set() and not self._cancel_event.is_set():
+                                if not self._live_stream_frames and not self._live_stream_notes:
+                                    self._live_stream_event.clear()
+                                    try:
+                                        await asyncio.wait_for(self._live_stream_event.wait(), timeout=wait_ms / 1000.0)
+                                    except TimeoutError:
+                                        pass
+                                    # If woken by visual motion (not speech), allow up to 180ms coalesce to capture trajectory frames
+                                    rem_s = (wait_ms / 1000.0) - (time.perf_counter() - t_w0)
+                                    if not self._live_speech_event.is_set() and self._live_stream_frames and rem_s > 0.04:
+                                        try:
+                                            await asyncio.wait_for(self._live_speech_event.wait(), timeout=min(0.18, rem_s))
+                                        except TimeoutError:
+                                            pass
+                                elif self._live_stream_frames:
+                                    # Ongoing continuous animation: observe up to min(wait_ms, 550ms), waking instantly on speech
+                                    try:
+                                        await asyncio.wait_for(self._live_speech_event.wait(), timeout=min(wait_ms, 550) / 1000.0)
+                                    except TimeoutError:
+                                        pass
                             res = ActionResult(
                                 command=cmd,
                                 ok=True,
@@ -988,7 +1074,11 @@ class SkyDiveRuntime:
                 if had_gui_action and not is_pure_wait and self.cfg.agent.post_action_settle_ms > 0 and not self.cfg.agent.dry_run:
                     await asyncio.sleep(self.cfg.agent.post_action_settle_ms / 1000.0)
 
-                post_frame = self._capture_if_enabled(f"after_step_{step}") if had_gui_action else None
+                post_frame = (
+                    self._capture_if_enabled(f"after_step_{step}")
+                    if (had_gui_action and not (is_pure_wait and self._live_stream_frames))
+                    else None
+                )
                 marker_pt: tuple[int, int] | None = None
                 if post_frame is not None and had_gui_action and not is_pure_wait:
                     post_frame, marker_pt = self._annotate_pointer_marker(
@@ -1000,11 +1090,15 @@ class SkyDiveRuntime:
 
                 step_signature = "|".join(r.command.raw.strip().lower() for r in step_results)
                 if is_pure_wait:
-                    # Consecutive `wait` steps are normal when observing live motion; do not trigger
-                    # pointer-oscillation cycle detection until 6 consecutive waits with no action.
+                    # Consecutive `wait` steps are normal when observing live motion; allow extended fast observation
+                    # while frames are actively changing so slow reflection never interrupts mid-animation.
                     consecutive_waits += 1
                     cycle_len = 0
-                    repeated_same_action = consecutive_waits >= 6
+                    active_motion_now = had_live_motion or bool(self._live_stream_frames) or (attach_frame is not None and step > 1)
+                    wait_cap = 16 if (had_live_motion or bool(self._live_stream_frames)) else 8
+                    repeated_same_action = consecutive_waits >= wait_cap
+                    if active_motion_now and burst_steps >= self.cfg.agent.fast_burst_max_steps - 1 and consecutive_waits < wait_cap:
+                        burst_steps = max(1, self.cfg.agent.fast_burst_max_steps - 2)
                 else:
                     consecutive_waits = 0
                     if had_gui_action and step_signature:
@@ -1094,6 +1188,11 @@ class SkyDiveRuntime:
                 else:
                     loop_note = ""
 
+                if post_frame is None and self._live_stream_frames:
+                    drained_pre_reflect = self._drain_live_frames(label=f"pre_reflect_{step}")
+                    if drained_pre_reflect:
+                        post_frame = drained_pre_reflect[-1]
+
                 think_captured_frames: list[ScreenFrame] = []
                 think_stop = asyncio.Event()
 
@@ -1101,7 +1200,7 @@ class SkyDiveRuntime:
                     interval_s = max(0.08, self.cfg.agent.think_frame_interval_ms / 1000.0)
                     last_raw_bytes: bytes | None = self._latest_frame.jpeg_bytes if self._latest_frame is not None else None
                     while not think_stop.is_set() and not self._cancel_event.is_set():
-                        if self._live_stream_frame is None:
+                        if not self._live_stream_frames:
                             self._live_stream_event.clear()
                             try:
                                 await asyncio.wait_for(self._live_stream_event.wait(), timeout=interval_s)
@@ -1109,22 +1208,25 @@ class SkyDiveRuntime:
                                 pass
                         if think_stop.is_set() or self._cancel_event.is_set():
                             break
-                        cand: ScreenFrame | None = None
-                        if self._live_stream_frame is not None:
-                            cand = self._live_stream_frame
-                            self._live_stream_frame = None
+                        candidates: list[ScreenFrame] = []
+                        if self._live_stream_frames:
+                            candidates.extend(self._live_stream_frames)
+                            self._live_stream_frames.clear()
                         elif self._frame_provider is not None:
                             try:
                                 cand = self._frame_provider(self._frame_seq + 1)
+                                if cand is not None:
+                                    candidates.append(cand)
                             except Exception:
-                                cand = None
-                        if cand is None or cand.jpeg_bytes == last_raw_bytes:
-                            continue
-                        last_raw_bytes = cand.jpeg_bytes
-                        prev_seq = self._frame_seq
-                        saved = self._ingest_live_frame(cand, label="during_think")
-                        if saved.seq != prev_seq:
-                            think_captured_frames.append(saved)
+                                pass
+                        for cand in candidates:
+                            if cand.jpeg_bytes == last_raw_bytes:
+                                continue
+                            last_raw_bytes = cand.jpeg_bytes
+                            prev_seq = self._frame_seq
+                            saved = self._ingest_live_frame(cand, label="during_think")
+                            if saved.seq != prev_seq:
+                                think_captured_frames.append(saved)
 
                 think_recorder = asyncio.create_task(_record_frames_during_think())
                 try:
@@ -1248,13 +1350,11 @@ class SkyDiveRuntime:
                     think_recorder.cancel()
                     await asyncio.gather(think_recorder, return_exceptions=True)
 
-                # Grab one final post-think frame if the screen changed right as thinking finished
-                if self._live_stream_frame is not None:
-                    prev_seq = self._frame_seq
-                    saved_end = self._ingest_live_frame(self._live_stream_frame, label="during_think")
-                    self._live_stream_frame = None
-                    if saved_end.seq != prev_seq:
-                        think_captured_frames.append(saved_end)
+                # Grab any final post-think frames if the screen changed right as thinking finished
+                if self._live_stream_frames:
+                    for saved_end in self._drain_live_frames(label="during_think"):
+                        if not think_captured_frames or saved_end.seq != think_captured_frames[-1].seq:
+                            think_captured_frames.append(saved_end)
                 elif self._frame_provider is not None:
                     try:
                         end_cand = self._frame_provider(self._frame_seq + 1)

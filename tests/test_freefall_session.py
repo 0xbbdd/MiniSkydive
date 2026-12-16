@@ -327,3 +327,23 @@ def test_parser_robustness_and_fresh_frame_per_task(tmp_path):
     asyncio.run(_run())
 
 
+def test_translate_command_to_freefall_scales_downscaled_pixel_frame() -> None:
+    """Pixel coordinates emitted on a downscaled model frame must scale cleanly to the App's capture frame."""
+    from skydive_agent.actions.parser import parse_action_line
+
+    app_frame = ScreenFrame(jpeg_bytes=b"x", width=1280, height=800, seq=10)
+    model_frame = ScreenFrame(jpeg_bytes=b"y", width=640, height=400, seq=10)
+    cmd = parse_action_line("click 320 200")
+    assert cmd is not None
+    wire, target = translate_command_to_freefall(
+        cmd,
+        app_frame,
+        display_id=1,
+        coord_space="pixel",
+        model_frame=model_frame,
+    )
+    assert wire == "click 640 400"
+    assert target == {"x": 640, "y": 400, "display": 1}
+
+
+

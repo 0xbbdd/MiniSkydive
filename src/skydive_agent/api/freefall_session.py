@@ -69,6 +69,7 @@ def translate_command_to_freefall(
     *,
     display_id: int = 0,
     coord_space: str = "normalized",
+    model_frame: ScreenFrame | None = None,
 ) -> tuple[str | None, dict[str, Any] | None]:
     """Translate an ActionCommand into Freefall Swift CommandParser grammar.
 
@@ -79,11 +80,15 @@ def translate_command_to_freefall(
     args = cmd.args
     w = frame.width if frame and frame.width > 0 else 1470
     h = frame.height if frame and frame.height > 0 else 956
+    src_w = model_frame.width if model_frame and model_frame.width > 0 else w
+    src_h = model_frame.height if model_frame and model_frame.height > 0 else h
 
     def _px(nx: Any, ny: Any) -> tuple[int, int]:
         if coord_space == "pixel":
-            x = max(0, min(w - 1, int(round(float(nx)))))
-            y = max(0, min(h - 1, int(round(float(ny)))))
+            sx = float(nx) * (w / float(src_w)) if src_w != w else float(nx)
+            sy = float(ny) * (h / float(src_h)) if src_h != h else float(ny)
+            x = max(0, min(w - 1, int(round(sx))))
+            y = max(0, min(h - 1, int(round(sy))))
             return x, y
         x = max(0, min(w - 1, int(round(float(nx) / 1000.0 * max(1, w - 1)))))
         y = max(0, min(h - 1, int(round(float(ny) / 1000.0 * max(1, h - 1)))))
@@ -195,6 +200,7 @@ class _FreefallWireExecutor:
             use_frame,
             display_id=self._session.display_id,
             coord_space=self._session.runtime.cfg.agent.coord_space,
+            model_frame=frame,
         )
         if wire_line is None:
             return ActionResult(command=cmd, ok=True, elapsed_ms=(time.perf_counter() - t0) * 1000.0)

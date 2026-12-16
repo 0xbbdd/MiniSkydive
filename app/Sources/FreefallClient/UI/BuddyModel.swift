@@ -200,6 +200,11 @@ public final class BuddyModel: ObservableObject {
 
     public func clickRipple(at p: CGPoint) { ripple = (p, Self.now) }
 
+    public func cancelFlight() {
+        flight = nil
+        landing.removeAll()
+    }
+
     // MARK: - Frame step
 
     public func advance(pointer: CGPoint, now t: Double = BuddyModel.now) {

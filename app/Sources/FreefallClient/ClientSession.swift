@@ -457,6 +457,7 @@ public final class ClientSession {
         if let o = overlay, let t = target, config.flyBeforeActing {
             o.model.fly(to: t) { run() }
         } else {
+            if let o = overlay, let t = target { o.model.clickRipple(at: t) }
             run()
         }
     }
@@ -512,6 +513,7 @@ public final class ClientSession {
     func halt(nack scope: NackScope?) {
         let ids = ([inFlight] + queue.map { Optional($0) }).compactMap { $0?.cmd_id }
         queue.removeAll()
+        overlay?.model.cancelFlight()
         if scope == .escape { voice.flush() }
         inFlight = nil
         busy = false

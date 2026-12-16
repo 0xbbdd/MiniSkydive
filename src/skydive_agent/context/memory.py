@@ -50,7 +50,12 @@ def _compact_turn_snippet(turn: "MemoryTurn") -> str:
     body = re.sub(r"\s+", " ", body)
     if len(body) > 160:
         body = body[:157] + "..."
-    img_tag = f" [img seq={turn.frame.seq}]" if turn.frame is not None else ""
+    if turn.frame is not None and turn.extra_frames:
+        img_tag = f" [img seq={turn.frame.seq}..{turn.extra_frames[-1].seq}]"
+    elif turn.frame is not None:
+        img_tag = f" [img seq={turn.frame.seq}]"
+    else:
+        img_tag = ""
     return f"- [{ts_str}] ({turn.role}){img_tag}: {body}"
 
 
