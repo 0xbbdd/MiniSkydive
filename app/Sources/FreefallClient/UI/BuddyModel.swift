@@ -22,7 +22,8 @@ public enum InkPalette {
         case "mint", "green", "emerald": return NSColor(hex: 0x43DCA4)
         case "violet", "purple": return NSColor(hex: 0xAC8BFF)
         case "white": return .white
-        case "ink": return NSColor(hex: 0x162235)
+        case "ink", "black": return NSColor(hex: 0x162235)
+        case "gray", "grey": return NSColor(hex: 0x94A3B8)
         case "red": return NSColor(hex: 0xFF4149)
         case "pink", "rose": return NSColor(hex: 0xFF78AE)
         case "orange": return NSColor(hex: 0xFF923F)

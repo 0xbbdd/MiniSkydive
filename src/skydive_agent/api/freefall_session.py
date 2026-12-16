@@ -76,7 +76,12 @@ def _pixel(value: float, size: int, coord_space: str) -> int:
     return max(0, min(size - 1, round(px)))
 
 
-def _ink_payload(cmd: ActionCommand, frame: ScreenFrame | None, coord_space: str) -> dict[str, Any]:
+def _ink_payload(
+    cmd: ActionCommand,
+    frame: ScreenFrame | None,
+    coord_space: str,
+    model_frame: ScreenFrame | None = None,
+) -> dict[str, Any]:
     """Send both screenshot pixels and unit coordinates for clients without a capture mapping."""
     shape, args = cmd.verb.lower(), cmd.args
     params: dict[str, Any] = {}
@@ -91,18 +96,30 @@ def _ink_payload(cmd: ActionCommand, frame: ScreenFrame | None, coord_space: str
         return payload
 
     w, h = _frame_size(frame)
+    src_w = model_frame.width if model_frame and model_frame.width > 0 else w
+    src_h = model_frame.height if model_frame and model_frame.height > 0 else h
     params.update(frame_w=w, frame_h=h)
 
-    def norm(value: float, size: int) -> float:
-        return min(1.0, max(0.0, value / (size if coord_space == "pixel" else 1000.0)))
+    def _scaled_px(value: float, size: int, src_size: int) -> int:
+        if coord_space == "pixel" and src_size != size:
+            return _pixel(float(value) * (size / float(src_size)), size, "pixel")
+        return _pixel(float(value), size, coord_space)
+
+    def norm(value: float, src_size: int) -> float:
+        return min(1.0, max(0.0, float(value) / (src_size if coord_space == "pixel" else 1000.0)))
 
     if shape == "label":
         x, y = args["x"], args["y"]
-        params.update(x=_pixel(x, w, coord_space), y=_pixel(y, h, coord_space),
-                      nx=norm(x, w), ny=norm(y, h), bg=args.get("bg", True))
+        params.update(
+            x=_scaled_px(x, w, src_w),
+            y=_scaled_px(y, h, src_h),
+            nx=norm(x, src_w),
+            ny=norm(y, src_h),
+            bg=args.get("bg", True),
+        )
     else:
-        params["points"] = [[_pixel(x, w, coord_space), _pixel(y, h, coord_space)] for x, y in args["points"]]
-        params["norm_points"] = [[norm(x, w), norm(y, h)] for x, y in args["points"]]
+        params["points"] = [[_scaled_px(x, w, src_w), _scaled_px(y, h, src_h)] for x, y in args["points"]]
+        params["norm_points"] = [[norm(x, src_w), norm(y, src_h)] for x, y in args["points"]]
         if "width" in args:
             params["width"] = args["width"]
     return payload
@@ -201,14 +218,19 @@ def _build_ink_stroke(
     cmd: ActionCommand,
     frame: ScreenFrame | None,
     coord_space: str,
+    model_frame: ScreenFrame | None = None,
 ) -> tuple[list[list[float]], str, int, int]:
     """Build smoothed pixel-space polyline points and semantic brush color for live desktop overlay ink."""
     fw = frame.width if frame and frame.width > 0 else 1470
     fh = frame.height if frame and frame.height > 0 else 956
+    src_w = model_frame.width if model_frame and model_frame.width > 0 else fw
+    src_h = model_frame.height if model_frame and model_frame.height > 0 else fh
 
     def _to_px(x: float, y: float) -> tuple[float, float]:
         if coord_space == "pixel":
-            return (max(0.0, min(float(fw), float(x))), max(0.0, min(float(fh), float(y))))
+            sx = float(x) * (fw / float(src_w)) if src_w != fw else float(x)
+            sy = float(y) * (fh / float(src_h)) if src_h != fh else float(y)
+            return (max(0.0, min(float(fw), sx)), max(0.0, min(float(fh), sy)))
         return (
             max(0.0, min(1000.0, float(x))) / 1000.0 * fw,
             max(0.0, min(1000.0, float(y))) / 1000.0 * fh,
@@ -274,7 +296,7 @@ class _FreefallWireExecutor:
         # even in dry-run or before the first ScreenCaptureKit frame.
         if verb in _OVERLAY_VERBS:
             use_frame = self._session.latest_app_frame or frame
-            payload = _ink_payload(cmd, use_frame, self._session.runtime.cfg.agent.coord_space)
+            payload = _ink_payload(cmd, use_frame, self._session.runtime.cfg.agent.coord_space, model_frame=frame)
             await self._session.emit("ink.draw", **payload)
             if verb == "caption":
                 self._session.append_task_note(cmd.args["text"])
@@ -314,6 +336,7 @@ class _FreefallWireExecutor:
                     cmd,
                     use_frame,
                     self._session.runtime.cfg.agent.coord_space,
+                    model_frame=frame,
                 )
                 if len(pts) >= 2:
                     await self._session.emit(

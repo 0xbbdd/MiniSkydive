@@ -273,3 +273,31 @@ def test_styled_circle_and_ellipse_convert_to_overlay_polylines():
     assert styled_e is not None and styled_e.verb == "marker"
     assert styled_e.args["color"] == "coral" and styled_e.args["width"] == 20.0 and styled_e.args["ttl"] == 12000
     assert len(styled_e.args["points"]) == 25
+
+    kw_e = parse_action_line("ellipse 448 160 22 40 angle=30 color=rose width=18")
+    assert kw_e is not None and kw_e.verb == "marker" and kw_e.args["color"] == "rose" and len(kw_e.args["points"]) == 25
+
+    dsml_p = parse_action_line('<｜DSML｜ invoke name="pen" 448 330 448 210 color=mint width=5 ttl=6000</｜DSML｜ parameter>')
+    assert dsml_p is not None and dsml_p.verb == "pen" and dsml_p.args["color"] == "mint"
+
+
+def test_ink_payload_scales_downscaled_model_frame_and_accepts_extended_colors():
+    from skydive_agent.api.freefall_session import _build_ink_stroke, _ink_payload
+
+    app_frame = ScreenFrame(jpeg_bytes=b"", width=1470, height=956)
+    model_frame = ScreenFrame(jpeg_bytes=b"", width=896, height=583)
+    for col in ("gold", "emerald", "rose", "cyan", "gray", "black"):
+        cmd = parse_action_line(f"pen 448 291 896 583 color={col} width=5")
+        assert cmd is not None and cmd.args["color"] == col
+
+    pen = parse_action_line("pen 448 291 896 583 color=rose width=5")
+    payload = _ink_payload(pen, app_frame, "pixel", model_frame=model_frame)
+    assert payload["params"]["frame_w"] == 1470 and payload["params"]["frame_h"] == 956
+    assert payload["params"]["points"][0] == [735, 477]
+    assert payload["params"]["points"][1] == [1469, 955]
+    assert payload["params"]["norm_points"][0] == pytest.approx([0.5, 291 / 583])
+
+    circ = parse_action_line("circle 448 291 20 16")
+    pts, c_col, fw, fh = _build_ink_stroke(circ, app_frame, "pixel", model_frame=model_frame)
+    assert (fw, fh, c_col) == (1470, 956, "gold")
+    assert pts[0][0] == pytest.approx(735 + 20 * (1470 / 896), abs=0.5)

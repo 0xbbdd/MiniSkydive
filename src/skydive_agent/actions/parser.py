@@ -10,6 +10,8 @@ from ..types import ActionCommand
 
 _STRING_VERBS = {"say", "reply", "answer", "popup", "speak", "type", "open_app", "open_url", "done", "escalate", "plan"}
 _PREFIX_RE = re.compile(r"^(?:[-*•>]+\s*|\d+[.)]\s+|`+)")
+_DSML_INVOKE_RE = re.compile(r'^<[｜|]DSML[｜|]\s*invoke\s+name=["\']([A-Za-z_]+)["\']\s*>?\s*')
+_DSML_CLOSE_RE = re.compile(r"</?[｜|]DSML[｜|][^>]*>")
 
 
 _OVERLAY_ALIASES = {
@@ -28,6 +30,7 @@ _OVERLAY_OPTIONS = {
 _INK_COLORS = {
     "coral", "amber", "sky", "mint", "violet", "white", "ink",
     "red", "yellow", "blue", "green", "purple", "pink", "orange",
+    "gold", "emerald", "rose", "cyan", "gray", "grey", "black",
 }
 
 
@@ -49,6 +52,9 @@ def _parse_xy(raw_x: str, raw_y: str) -> tuple[int, int]:
 
 def _clean_line(raw: str) -> str:
     s = raw.strip()
+    if "<｜DSML｜" in s or "<|DSML|" in s:
+        s = _DSML_INVOKE_RE.sub(r"\1 ", s)
+        s = _DSML_CLOSE_RE.sub("", s).strip()
     for a, b in (("“", '"'), ("”", '"'), ("„", '"'), ("‘", "'"), ("’", "'")):
         s = s.replace(a, b)
     s = _PREFIX_RE.sub("", s).strip()
@@ -116,7 +122,16 @@ def _sample_overlay_shape(verb: str, body: str, line: str) -> ActionCommand | No
     coord_body, opts = parsed
     if not opts:
         return None
-    nums = [p for tok in coord_body.split() for p in re.split(r"[,;]+", tok) if p.strip().strip("()[]")]
+    raw_tokens = [p for tok in coord_body.split() for p in re.split(r"[,;]+", tok) if p.strip().strip("()[]")]
+    nums: list[str] = []
+    for tok in raw_tokens:
+        t = tok.strip().strip("()[]")
+        if "=" in t:
+            k, v = t.split("=", 1)
+            if k.lower() in ("cx", "cy", "x", "y", "r", "rx", "ry", "angle", "deg", "segments", "segs"):
+                t = v.strip().strip("()[]")
+        if t:
+            nums.append(t)
     if verb == "circle" and len(nums) >= 3:
         cx, cy = _parse_xy(nums[0], nums[1])
         r = max(2, min(2000, int(round(float(nums[2].strip("()[]"))))))

@@ -308,6 +308,7 @@ extension CommandParser {
     private static let inkColors: Set<String> = [
         "coral", "amber", "sky", "mint", "violet", "white", "ink",
         "red", "yellow", "blue", "green", "purple", "pink", "orange",
+        "gold", "emerald", "rose", "cyan", "gray", "grey", "black",
     ]
 
     private static func overlay(_ verb: String, _ rest: String, width: Int?, height: Int?) -> Command? {
