@@ -16,10 +16,10 @@
 </div>
 
 <p align="center">
-  [<a href="https://miniskydive.github.io">🌐 项目主页</a>] &nbsp;|&nbsp; [<a href="https://youtu.be/qmbuZ-vZGl4">📽️ MiniSkydive 完整演示视频！前往 YouTube 观看 🔥</a>]
+  [<a href="https://miniskydive.github.io">🌐 项目主页</a>] &nbsp;|&nbsp; [<a href="https://youtu.be/d3icdHYXgNI">📽️ 完整演示（中文）</a>] &nbsp;|&nbsp; [<a href="https://youtu.be/8TUHeB0NAtU">📽️ Full Demo (English)</a>]
 </p>
 <p align="center">
-  <a href="https://youtu.be/qmbuZ-vZGl4"><img src="assets/demo.gif" alt="MiniSkydive 演示动图" width="100%" /></a>
+  <a href="https://youtu.be/d3icdHYXgNI"><img src="assets/demo.gif" alt="MiniSkydive 演示动图" width="100%" /></a>
 </p>
 
 <br />
