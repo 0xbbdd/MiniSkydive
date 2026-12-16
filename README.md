@@ -30,9 +30,9 @@
   <img src="assets/method.svg" alt="MiniSkydive Method Overview" width="100%" />
 </p>
 
-- **Proactive Real-Time Streaming (Act Before You Finish)**: Driven continuously by live voice and screen changes — acting mid-speech before you finish talking, waking proactively on visual events, and supporting instant barge-in.
-- **Zero-Blind-Spot Dual-Speed Synergy**: A fast reactive loop executes desktop actions and replies in real time, while a slow strategic planner verifies completion, invokes shell &amp; history tools, and continuously archives live frames in the background so execution always resumes on the freshest screen state.
-- **Computer Memory**: *The boundary of memory is the boundary of your computer* — breaking app silos so everything your computer can access (browsers, local files, docs, chats, terminals, and IDEs) becomes isolated, recallable long-horizon memory.
+- **Real-Time Streaming (Act Before You Finish)**: Listens to your voice and watches screen changes continuously — starting actions before you finish speaking, reacting automatically when the screen updates, and stopping immediately whenever you interrupt.
+- **Fast Action &amp; Deep Planning**: Fast mode executes GUI actions and voice replies immediately without thinking delay; planning mode checks whether the task actually succeeded, recalls past screens, and runs shell tools while new frames keep recording in the background.
+- **Computer Memory**: *The boundary of memory is the boundary of your computer* — breaking app silos so anything accessible on your Mac (browsers, local files, docs, chats, terminals, and IDEs) can be remembered and recalled by time range.
 
 <br />
 
