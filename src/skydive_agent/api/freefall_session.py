@@ -28,7 +28,8 @@ from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from ..actions.esc_monitor import GlobalEscMonitor
 from ..actions.executor import MacOSExecutor, _catmull_rom_smooth, capture_macos_screen
-from ..agent.runtime import SkyDiveRuntime
+from ..actions.parser import match_instant_clear, match_instant_partial_prep
+from ..agent.runtime import SkyDiveRuntime, _OVERLAY_VERBS
 from ..context.history_store import HistoryStore
 from ..types import ActionCommand, ActionResult, EngineEvent, ScreenFrame
 
@@ -63,6 +64,50 @@ def resample_pcm16(pcm: bytes, src_rate: int, dst_rate: int) -> bytes:
     return np.clip(np.round(out), -32768, 32767).astype(np.int16).tobytes()
 
 
+def _frame_size(frame: ScreenFrame | None) -> tuple[int, int]:
+    return (
+        frame.width if frame and frame.width > 0 else 1470,
+        frame.height if frame and frame.height > 0 else 956,
+    )
+
+
+def _pixel(value: float, size: int, coord_space: str) -> int:
+    px = value if coord_space == "pixel" else value / 1000.0 * (size - 1)
+    return max(0, min(size - 1, round(px)))
+
+
+def _ink_payload(cmd: ActionCommand, frame: ScreenFrame | None, coord_space: str) -> dict[str, Any]:
+    """Send both screenshot pixels and unit coordinates for clients without a capture mapping."""
+    shape, args = cmd.verb.lower(), cmd.args
+    params: dict[str, Any] = {}
+    payload: dict[str, Any] = {"shape": shape, "params": params}
+    if "color" in args:
+        payload["color"] = args["color"]
+    if "ttl" in args:
+        payload["ttl_ms"] = int(args["ttl"])
+    if shape in ("caption", "label"):
+        params["text"] = args["text"]
+    if shape in ("clear", "caption"):
+        return payload
+
+    w, h = _frame_size(frame)
+    params.update(frame_w=w, frame_h=h)
+
+    def norm(value: float, size: int) -> float:
+        return min(1.0, max(0.0, value / (size if coord_space == "pixel" else 1000.0)))
+
+    if shape == "label":
+        x, y = args["x"], args["y"]
+        params.update(x=_pixel(x, w, coord_space), y=_pixel(y, h, coord_space),
+                      nx=norm(x, w), ny=norm(y, h), bg=args.get("bg", True))
+    else:
+        params["points"] = [[_pixel(x, w, coord_space), _pixel(y, h, coord_space)] for x, y in args["points"]]
+        params["norm_points"] = [[norm(x, w), norm(y, h)] for x, y in args["points"]]
+        if "width" in args:
+            params["width"] = args["width"]
+    return payload
+
+
 def translate_command_to_freefall(
     cmd: ActionCommand,
     frame: ScreenFrame | None,
@@ -78,8 +123,7 @@ def translate_command_to_freefall(
     """
     verb = cmd.verb.lower()
     args = cmd.args
-    w = frame.width if frame and frame.width > 0 else 1470
-    h = frame.height if frame and frame.height > 0 else 956
+    w, h = _frame_size(frame)
     src_w = model_frame.width if model_frame and model_frame.width > 0 else w
     src_h = model_frame.height if model_frame and model_frame.height > 0 else h
 
@@ -87,12 +131,27 @@ def translate_command_to_freefall(
         if coord_space == "pixel":
             sx = float(nx) * (w / float(src_w)) if src_w != w else float(nx)
             sy = float(ny) * (h / float(src_h)) if src_h != h else float(ny)
-            x = max(0, min(w - 1, int(round(sx))))
-            y = max(0, min(h - 1, int(round(sy))))
-            return x, y
-        x = max(0, min(w - 1, int(round(float(nx) / 1000.0 * max(1, w - 1)))))
-        y = max(0, min(h - 1, int(round(float(ny) / 1000.0 * max(1, h - 1)))))
-        return x, y
+            return max(0, min(w - 1, int(round(sx)))), max(0, min(h - 1, int(round(sy))))
+        return _pixel(float(nx), w, coord_space), _pixel(float(ny), h, coord_space)
+
+    if verb in _OVERLAY_VERBS:
+        parts = [verb]
+        if verb in ("pen", "marker"):
+            parts.extend(f"{x} {y}" for x, y in (_px(*point) for point in args["points"]))
+        if verb == "label":
+            x, y = _px(args["x"], args["y"])
+            parts.append(f"{x} {y}")
+        if verb in ("caption", "label"):
+            parts.append(json.dumps(args["text"], ensure_ascii=False))
+        if "color" in args:
+            parts.append(f"color={args['color']}")
+        if "width" in args:
+            parts.append(f"width={args['width']:g}")
+        if verb == "label":
+            parts.append("bg=on" if args.get("bg", True) else "bg=off")
+        if "ttl" in args:
+            parts.append(f"ttl={args['ttl']}")
+        return " ".join(parts), None
 
     if verb == "move":
         px, py = _px(args["x"], args["y"])
@@ -210,6 +269,16 @@ class _FreefallWireExecutor:
 
         if verb in ("noop", "escalate"):
             return ActionResult(command=cmd, ok=True, elapsed_ms=0.0, simulated=(self._session.mode == "dry-run"))
+
+        # Visual-only commands never wait for an OS command acknowledgement,
+        # even in dry-run or before the first ScreenCaptureKit frame.
+        if verb in _OVERLAY_VERBS:
+            use_frame = self._session.latest_app_frame or frame
+            payload = _ink_payload(cmd, use_frame, self._session.runtime.cfg.agent.coord_space)
+            await self._session.emit("ink.draw", **payload)
+            if verb == "caption":
+                self._session.append_task_note(cmd.args["text"])
+            return ActionResult(command=cmd, ok=True, elapsed_ms=(time.perf_counter() - t0) * 1000.0, simulated=False)
 
         if verb == "say":
             text = str(cmd.args.get("text", "")).strip()
@@ -376,6 +445,7 @@ class FreefallAppSession:
         self._active_task_id: str | None = None
         self._tasks: dict[str, dict[str, Any]] = {}
         self._step_fast_said: bool = False
+        self._has_emitted_ink: bool = False
         self._esc_monitor: GlobalEscMonitor | None = None
 
         # Build a session-scoped SkyDiveRuntime with isolated KV memory, history, VAD,
@@ -435,6 +505,8 @@ class FreefallAppSession:
         return ScreenFrame(jpeg_bytes=buf.getvalue(), width=896, height=560, seq=seq)
 
     async def emit(self, kind: str, **data: Any) -> None:
+        if kind == "ink.draw":
+            self._has_emitted_ink = data.get("shape") != "clear"
         payload = json.dumps(
             {
                 "type": kind,
@@ -575,10 +647,14 @@ class FreefallAppSession:
         # Stop any previous active task/watch FIRST so its `task.stopped` closes the OLD task_id, not the new one!
         if not self.runtime.is_idle:
             await self.runtime.stop_current(reason="superseded_by_new_input")
-        await self.emit("ink.draw", shape="clear", params={})
+        if self._has_emitted_ink and not match_instant_clear(goal):
+            await self.emit("ink.draw", shape="clear", params={})
         # Only wait for App ScreenCaptureKit frame on non-macOS or dry-run; on macOS live drive,
         # local capture_macos_screen grabs the Retina screen in ~70ms without a 1.5s stall!
-        if self.latest_app_frame is None and (sys.platform != "darwin" or self.runtime.cfg.agent.dry_run):
+        if (
+            self.latest_app_frame is None and (sys.platform != "darwin" or self.runtime.cfg.agent.dry_run)
+            and not match_instant_clear(goal)
+        ):
             try:
                 await asyncio.wait_for(self._frame_ready.wait(), timeout=0.4)
             except TimeoutError:
@@ -616,7 +692,6 @@ class FreefallAppSession:
 
                 cleaned_len = len(partial.strip("。，！？,.!?…~～、 "))
                 cfg_a = self.runtime.cfg.agent
-                from ..actions.parser import match_instant_partial_prep
                 has_instant = match_instant_partial_prep(partial) is not None
                 if (
                     cfg_a.early_action_on_partial

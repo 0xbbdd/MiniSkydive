@@ -105,6 +105,7 @@ public final class ClientSession {
         }
         // Connect only after the takeover tap is installed in drive mode.
         let t = UserInputTap(clock: clock)
+        t.overlay = overlay
         let interrupts = config.interruptsOnInput
         t.agentBusy = { [weak self] in
             guard let self, interrupts else { return false }
@@ -346,6 +347,7 @@ public final class ClientSession {
         case EventType.say:
             if let s = try? env.payload(SayEvent.self) {
                 overlay?.model.say(s.text)
+                if overlay?.captionsEnabled == true { overlay?.showCaption(s.text, role: "say") }
                 events.say(s.text)
             }
         case EventType.taskUpdated:
@@ -365,7 +367,14 @@ public final class ClientSession {
             }
         case EventType.liveTranscript:
             if let t = try? env.payload(LiveTranscript.self) {
-                if t.role == "user" { overlay?.model.transcript(t.text) } else { overlay?.model.say(t.text) }
+                if overlay?.captionsEnabled == true {
+                    overlay?.model.transcript(t.text)
+                    overlay?.showCaption(t.text, role: "transcript")
+                } else if t.role == "user" {
+                    overlay?.model.transcript(t.text)
+                } else {
+                    overlay?.model.say(t.text)
+                }
                 events.liveTranscript(t)
             }
         case EventType.liveActivity:
@@ -396,54 +405,118 @@ public final class ClientSession {
         }
     }
 
+    /// The brain can capture locally before ScreenCaptureKit has a mapping.
+    /// Both paths produce Quartz global points with the origin at the top left.
+    static func inkPoint(_ x: Double, _ y: Double, mapping: Mapping?, bounds: CGRect) -> CGPoint {
+        if let mapping {
+            let p = mapping.toGlobal(x, y)
+            return CGPoint(x: p.x, y: p.y)
+        }
+        // Keep 1.0 inside the display, whose max edges are exclusive.
+        return CGPoint(x: min(bounds.maxX.nextDown, bounds.minX + max(0, x) * bounds.width),
+                       y: min(bounds.maxY.nextDown, bounds.minY + max(0, y) * bounds.height))
+    }
+
     func ink(_ i: InkDraw) {
         guard let o = overlay else { return }
-        if i.shape == "clear" {
-            o.model.ink.removeAll()
-            return
-        }
-        let mainDisp = Displays.main
-        let fw = Int(i.params["frame_w"]?.double ?? 0)
-        let fh = Int(i.params["frame_h"]?.double ?? 0)
-        let m: Mapping
-        if fw > 0, fh > 0 {
-            m = Mapping(shotW: fw, shotH: fh, display: latest?.display ?? mainDisp)
-        } else if let latest {
-            m = latest
-        } else {
-            m = Mapping(shotW: Int(mainDisp.widthPt), shotH: Int(mainDisp.heightPt), display: mainDisp)
+        let params = i.params
+        let bounds = CGDisplayBounds(CGMainDisplayID())
+        let mapping = latest
+
+        func frameMapping() -> Mapping {
+            let mainDisp = Displays.main
+            let fw = Int(params["frame_w"]?.double ?? 0)
+            let fh = Int(params["frame_h"]?.double ?? 0)
+            if fw > 0, fh > 0 {
+                return Mapping(shotW: fw, shotH: fh, display: mapping?.display ?? mainDisp)
+            }
+            if let mapping { return mapping }
+            return Mapping(shotW: Int(mainDisp.widthPt), shotH: Int(mainDisp.heightPt), display: mainDisp)
         }
 
-        let color: Color
-        switch (i.color ?? "").lowercased() {
-        case "rose", "pink": color = Color(red: 0.96, green: 0.30, blue: 0.54)
-        case "gold", "yellow": color = Color(red: 0.99, green: 0.78, blue: 0.18)
-        case "emerald", "green": color = Color(red: 0.18, green: 0.82, blue: 0.48)
-        case "sky", "cyan": color = Theme.Palette.sky
-        default: color = Theme.Palette.canopyHi
-        }
-        let now = BuddyModel.now
-        let until = now + Double(i.ttl_ms ?? 12000) / 1000.0
-
-        if i.shape == "path", let rawPts = i.params["points"]?.array {
+        switch i.shape {
+        case "clear":
+            o.clearInk()
+        case "caption":
+            if let text = params["text"]?.string { o.showCaption(text, ttlMs: i.ttl_ms) }
+        case "pen", "marker":
+            guard let pairs = params[mapping == nil ? "norm_points" : "points"]?.array else { return }
+            let points = pairs.compactMap { value -> CGPoint? in
+                guard let pair = value.array, pair.count == 2,
+                      let x = pair[0].double, let y = pair[1].double, x.isFinite, y.isFinite else { return nil }
+                return Self.inkPoint(x, y, mapping: mapping, bounds: bounds)
+            }
+            guard points.count == pairs.count, points.count >= 2 else { return }
+            let width = params["width"]?.double
+            if i.shape == "pen" {
+                o.addPenStroke(globalPoints: points, color: i.color, width: width, ttlMs: i.ttl_ms)
+            } else {
+                o.addMarkerStroke(globalPoints: points, color: i.color, width: width, ttlMs: i.ttl_ms)
+            }
+        case "path":
+            guard let rawPts = params["points"]?.array else { return }
+            let m = frameMapping()
             let pts: [CGPoint] = rawPts.compactMap { item in
                 guard let pair = item.array, pair.count >= 2,
-                      let px = pair[0].double, let py = pair[1].double else { return nil }
+                      let px = pair[0].double, let py = pair[1].double, px.isFinite, py.isFinite else { return nil }
                 let g = m.toGlobal(px, py)
                 return CGPoint(x: g.x, y: g.y)
             }
             guard pts.count >= 2 else { return }
-            let lw = CGFloat(i.params["width"]?.double ?? 4.5)
-            o.model.draw(.init(shape: "path", rect: .zero, color: color, until: until, points: pts, start: now, lineWidth: lw))
-            return
+            let lw = params["width"]?.double ?? 4.5
+            if o.hasMetalCanvas {
+                o.addPenStroke(globalPoints: pts, color: i.color, width: lw, ttlMs: i.ttl_ms)
+            } else {
+                let now = BuddyModel.now
+                let until = now + Double(i.ttl_ms ?? 12000) / 1000.0
+                o.model.draw(.init(shape: "path", rect: .zero, color: Color(nsColor: InkPalette.color(i.color)),
+                                   until: until, points: pts, start: now, lineWidth: CGFloat(lw)))
+            }
+        case "label":
+            guard let text = params["text"]?.string,
+                  let x = params[mapping == nil ? "nx" : "x"]?.double,
+                  let y = params[mapping == nil ? "ny" : "y"]?.double, x.isFinite, y.isFinite else { return }
+            o.addScreenLabel(at: Self.inkPoint(x, y, mapping: mapping, bounds: bounds),
+                             text: text, color: i.color, bg: params["bg"]?.bool ?? true, ttlMs: i.ttl_ms)
+        default:
+            // Legacy circle, rect and text marks are specified in screenshot pixels.
+            let m = frameMapping()
+            let x = params["x"]?.double ?? 0, y = params["y"]?.double ?? 0
+            let w = params["w"]?.double ?? params["r"].map { ($0.double ?? 10) * 2 } ?? 40
+            let h = params["h"]?.double ?? w
+            let a = m.toGlobal(x, y), b = m.toGlobal(x + w, y + h)
+            let now = BuddyModel.now
+            let until = now + Double(i.ttl_ms ?? 1200) / 1000.0
+            let col = i.color.map { Color(nsColor: InkPalette.color($0)) } ?? Theme.Palette.canopy
+            o.model.draw(.init(shape: i.shape, rect: CGRect(x: a.x, y: a.y, width: b.x - a.x, height: b.y - a.y),
+                               color: col, until: until, text: params["text"]?.string, start: now))
         }
+    }
 
-        let x = i.params["x"]?.double ?? 0, y = i.params["y"]?.double ?? 0
-        let w = i.params["w"]?.double ?? i.params["r"].map { ($0.double ?? 10) * 2 } ?? 40
-        let h = i.params["h"]?.double ?? w
-        let a = m.toGlobal(x, y), b = m.toGlobal(x + w, y + h)
-        o.model.draw(.init(shape: i.shape, rect: CGRect(x: a.x, y: a.y, width: b.x - a.x, height: b.y - a.y), color: color,
-                           until: until, text: i.params["text"]?.string, start: now))
+    /// The line protocol also supports visual commands. With no frame, its
+    /// coordinates use the parser's 0...1000 grid on the main display.
+    private func renderOverlay(_ command: Command, mapping: Mapping?) -> Bool {
+        lazy var bounds = CGDisplayBounds(CGMainDisplayID())
+        func point(_ p: InkPoint) -> CGPoint {
+            let scale = mapping == nil ? 1000.0 : 1.0
+            return Self.inkPoint(Double(p.x) / scale, Double(p.y) / scale, mapping: mapping,
+                                 bounds: bounds)
+        }
+        switch command {
+        case .pen(let points, let color, let width, let ttl):
+            overlay?.addPenStroke(globalPoints: points.map(point), color: color, width: width, ttlMs: ttl)
+        case .marker(let points, let color, let width, let ttl):
+            overlay?.addMarkerStroke(globalPoints: points.map(point), color: color, width: width, ttlMs: ttl)
+        case .label(let x, let y, let text, let color, let bg, let ttl):
+            overlay?.addScreenLabel(at: point(InkPoint(x: x, y: y)), text: text, color: color, bg: bg, ttlMs: ttl)
+        case .caption(let text, let ttl):
+            overlay?.showCaption(text, ttlMs: ttl)
+        case .clearInk:
+            overlay?.clearInk()
+        default:
+            return false
+        }
+        return true
     }
 
     // MARK: - Commands
@@ -465,6 +538,10 @@ public final class ClientSession {
             var reason = "unparsed"
             if case .rejected(let r)? = parsed?.result { reason = r }
             finish(cmd, ExecOutcome(ok: false, error: "bad_command: \(reason)", via: "none"))
+            return
+        }
+        if renderOverlay(command, mapping: mapping) {
+            finish(cmd, ExecOutcome(ok: true, via: "overlay", postedAt: clock.now()))
             return
         }
         if let pt = command.point, history.isStale(seq: cmd.frame_seq, now: clock.now(), point: pt) {

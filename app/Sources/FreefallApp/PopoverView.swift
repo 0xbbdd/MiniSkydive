@@ -4,7 +4,7 @@ import SwiftUI
 
 /// Mini-Skydive Floating Companion Bar (Skydive-style minimalist draggable glass capsule).
 /// Anchored cleanly above the macOS Dock by default (draggable anywhere):
-///   - Single slim horizontal bar: Live Voice toggle + Inline text input + Phase badge + Stop/Send + API/Activity/Settings
+///   - Single slim horizontal bar: Live Voice toggle + Inline text input + Phase badge + Stop/Send + Ink/API/Activity/Settings
 ///   - Cards (replies, live transcripts, API config, active steps) expand smoothly UPWARD above the bar with zero overlap.
 struct PopoverView: View {
     @ObservedObject var state: AppState
@@ -16,7 +16,7 @@ struct PopoverView: View {
     @FocusState private var inputFocused: Bool
     @State private var drawer: DrawerMode = .none
 
-    enum DrawerMode { case none, api, activity }
+    enum DrawerMode { case none, ink, api, activity }
 
     private let barWidth: CGFloat = 560
 
@@ -32,14 +32,17 @@ struct PopoverView: View {
                 confirmCard(c)
             }
 
-            // 3. Live Voice transcript OR Mini-Skydive assistant reply card (expands upward above bar)
-            if let b = buddy.bubble {
+            // 3. Keep detailed answers selectable. Short replies and transcripts use the platter.
+            if let b = buddy.bubble, !state.showScreenCaptions || !b.usesScreenCaption {
                 liveResponseCard(b)
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
 
-            // 4. Optional expandable inline drawer (API config OR Activity/Recent runs)
-            if drawer == .api {
+            // 4. Optional expandable inline drawer
+            if drawer == .ink {
+                inkDrawerCard
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+            } else if drawer == .api {
                 apiDrawerCard
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
             } else if drawer == .activity {
@@ -92,7 +95,7 @@ struct PopoverView: View {
         }
     }
 
-    // MARK: - Main Slim Skydive Floating Bar (54pt capsule)
+    // MARK: - Main Slim Skydive Floating Bar (52pt capsule)
 
     var mainFloatingBar: some View {
         let info = phaseDisplay
@@ -124,19 +127,23 @@ struct PopoverView: View {
                     Text(info.label)
                         .font(.system(size: 10, weight: .bold, design: .monospaced))
                         .foregroundStyle(state.live ? info.color : .secondary)
+                        .lineLimit(1)
+                        .frame(maxWidth: 116, alignment: .leading)
+                        .fixedSize(horizontal: true, vertical: false)
                         .padding(.trailing, 4)
                 }
                 .padding(.leading, 3)
                 .padding(.trailing, 6)
                 .frame(height: 36)
                 .background(Capsule().fill(state.live ? info.color.opacity(0.15) : Color.primary.opacity(0.08)))
-                .overlay(Capsule().stroke(state.live ? info.color.opacity(0.72) : Color.primary.opacity(0.30), lineWidth: 1.2))
+                .overlay(Capsule().strokeBorder(state.live ? info.color.opacity(0.72) : Color.primary.opacity(0.30), lineWidth: 1.2))
+                .clipShape(Capsule())
             }
             .buttonStyle(.plain)
             .help(state.live ? "Click to pause 24/7 voice & vision (⌃Space)" : "Click to start 24/7 voice & vision (⌃Space)")
 
             // Center: Direct inline prompt input
-            TextField("Ask Mini-Skydive, or just speak...", text: $state.draft)
+            TextField(info.busy ? "Ask Mini-Skydive…" : "Ask Mini-Skydive, or just speak…", text: $state.draft)
                 .textFieldStyle(.plain)
                 .font(.system(size: 13.5, weight: .regular))
                 .foregroundStyle(.primary)
@@ -157,7 +164,7 @@ struct PopoverView: View {
                     .background(Capsule().fill(P.cutaway))
                 }
                 .buttonStyle(.plain)
-                .help("Stop current action (Esc)")
+                .help("Stop current action (Esc twice)")
             } else if hasText {
                 Button { state.ask(state.draft) } label: {
                     Image(systemName: "arrow.up")
@@ -178,8 +185,12 @@ struct PopoverView: View {
                 .fill(Color.primary.opacity(0.12))
                 .frame(width: 0.8, height: 20)
 
-            // Right: Compact drawer toggles (API / Activity / Settings)
+            // Right: Compact drawer toggles
             HStack(spacing: 4) {
+                barIconButton("paintbrush.pointed", active: drawer == .ink || buddy.drawModeActive || buddy.hasVisibleInk,
+                              help: "Screen ink and captions (⌥D to draw)") {
+                    drawer = (drawer == .ink) ? .none : .ink
+                }
                 barIconButton("key.horizontal", active: drawer == .api, help: "API URL, Model & Token") {
                     drawer = (drawer == .api) ? .none : .api
                 }
@@ -249,8 +260,7 @@ struct PopoverView: View {
                 .buttonStyle(.plain)
             }
 
-            // Reserve exact final text height via hidden full-text placeholder so typewriter never jitters;
-            // automatically switches to a scrollable 240pt viewport only for very long replies.
+            // Reserve the final text height so the card stays steady as the reply appears.
             let bodyBlock = ZStack(alignment: .topLeading) {
                 Text(b.text)
                     .font(.system(size: 13.5, weight: .regular))
@@ -267,7 +277,7 @@ struct PopoverView: View {
                     .textSelection(.enabled)
             }
 
-            if b.text.count > 260 {
+            if state.showScreenCaptions || b.text.count > 260 {
                 ScrollView { bodyBlock }
                     .frame(height: 220)
             } else {
@@ -288,6 +298,72 @@ struct PopoverView: View {
                 .stroke(accent.opacity(0.72), lineWidth: 1.4)
         )
         .opacity(b.opacity(at: buddy.pose.time))
+    }
+
+    // MARK: - Screen ink and captions
+
+    var inkDrawerCard: some View {
+        VStack(spacing: 10) {
+            HStack(spacing: 12) {
+                Toggle("Draw on Screen (⌥D)", isOn: Binding(
+                    get: { buddy.drawModeActive },
+                    set: { state.overlay.setDrawMode($0) }
+                ))
+                .frame(width: 184)
+                Spacer(minLength: 0)
+                Picker("Tool", selection: Binding(get: { buddy.inkTool }, set: state.setInkTool)) {
+                    Text("Pen").tag(InkTool.pen)
+                    Text("Marker").tag(InkTool.marker)
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .tint(P.canopy)
+                .frame(width: 118)
+                HStack(spacing: 4) {
+                    ForEach(InkPalette.names, id: \.self) { name in
+                        inkSwatch(name)
+                    }
+                }
+            }
+            Divider()
+            HStack(spacing: 10) {
+                Toggle("Captions for Replies", isOn: $state.showScreenCaptions)
+                    .frame(width: 196)
+                Spacer()
+                Button(action: state.clearScreenInk) {
+                    Label("Clear Ink", systemImage: "eraser")
+                }
+                .buttonStyle(SecondaryButton())
+                .help("Clear screen ink, labels and captions (Esc)")
+            }
+        }
+        .font(.system(size: 12, weight: .medium))
+        .toggleStyle(CanopySwitch())
+        .padding(14)
+        .frame(width: barWidth)
+        .background(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(.regularMaterial)
+                .shadow(color: Color.black.opacity(0.20), radius: 10, y: 4)
+        )
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(P.canopy.opacity(0.58), lineWidth: 1.4))
+    }
+
+    func inkSwatch(_ name: String) -> some View {
+        let selected = buddy.inkColor == name
+        return Button { state.setInkColor(name) } label: {
+            Circle()
+                .fill(Color(nsColor: InkPalette.color(name)))
+                .overlay(Circle().stroke(.primary.opacity(0.2), lineWidth: 0.8))
+                .frame(width: 17, height: 17)
+                .frame(width: 24, height: 24)
+                .overlay(Circle().stroke(selected ? P.canopy : .clear, lineWidth: 2))
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(name.capitalized)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .help(name.capitalized)
     }
 
     // MARK: - Risky Confirmation Card

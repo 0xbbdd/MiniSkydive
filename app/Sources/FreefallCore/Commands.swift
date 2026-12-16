@@ -9,9 +9,19 @@ import Foundation
 ///     inspect X Y W H     say "short spoken reply"                done "summary"
 ///     task add "..." | task activate ID | task done ID | note "..."
 ///
+///     pen|marker X1 Y1 X2 Y2 ... [color=...] [width=N] [ttl=MS]
+///     label X Y "text" [color=...] [bg=on|off] [ttl=MS]   caption "text" [ttl=MS]   clear
+///
 /// Lenient like the Python parser: bullets, numbering, backticks, commas,
 /// `click(10, 20)` and smart quotes are accepted; prose returns nil.
 public enum MouseButton: String, Codable, Sendable { case left, right, middle }
+
+/// One screenshot pixel. Overlay points are never pointer targets.
+public struct InkPoint: Codable, Equatable, Sendable {
+    public let x: Int
+    public let y: Int
+    public init(x: Int, y: Int) { self.x = x; self.y = y }
+}
 
 public enum Command: Equatable, Sendable {
     case move(x: Int, y: Int)
@@ -27,6 +37,11 @@ public enum Command: Equatable, Sendable {
     case releaseMouse
     case wait(ms: Int)
     case inspect(x: Int, y: Int, w: Int, h: Int)
+    case pen(points: [InkPoint], color: String?, width: Double?, ttlMs: Int?)
+    case marker(points: [InkPoint], color: String?, width: Double?, ttlMs: Int?)
+    case label(x: Int, y: Int, text: String, color: String?, bg: Bool, ttlMs: Int?)
+    case caption(text: String, ttlMs: Int?)
+    case clearInk
     case say(text: String)
     case done(text: String)
     case note(text: String)
@@ -47,6 +62,11 @@ public enum Command: Equatable, Sendable {
         case .release, .releaseMouse: return "release"
         case .wait: return "wait"
         case .inspect: return "inspect"
+        case .pen: return "pen"
+        case .marker: return "marker"
+        case .label: return "label"
+        case .caption: return "caption"
+        case .clearInk: return "clear"
         case .say: return "say"
         case .done: return "done"
         case .note: return "note"
@@ -86,12 +106,16 @@ public enum CommandParser {
     static let verbs: Set<String> = [
         "move", "click", "double", "drag", "scroll", "type", "press", "hold", "release",
         "wait", "inspect", "say", "done", "task", "note",
+        "pen", "marker", "label", "caption", "clear",
     ]
     static let verbAliases: [String: String] = [
         "doubleclick": "double", "double_click": "double", "dblclick": "double",
         "rightclick": "click", "right_click": "click", "mouse_move": "move", "hover": "move",
         "key": "press", "hotkey": "press", "keypress": "press", "sleep": "wait",
         "finish": "done", "write": "type",
+        "draw": "pen", "ink_pen": "pen", "highlight": "marker", "ink_marker": "marker",
+        "annotate": "label", "subtitle": "caption", "clear_ink": "clear",
+        "clear_overlay": "clear", "clear_draw": "clear",
     ]
     static let stringVerbs: Set<String> = ["type", "say", "done", "note"]
 
@@ -174,6 +198,14 @@ public enum CommandParser {
         func inBounds(_ x: Int, _ y: Int) -> Bool {
             guard let w = width, let h = height else { return x >= 0 && y >= 0 }
             return x >= 0 && x < w && y >= 0 && y < h
+        }
+
+        if verb == "clear" { return rest.isEmpty ? ok(.clearInk) : bad("clear takes no arguments") }
+        if ["pen", "marker", "label", "caption"].contains(verb) {
+            guard let command = overlay(verb, rest, width: width, height: height) else {
+                return bad("invalid \(verb) arguments")
+            }
+            return ok(command)
         }
 
         if stringVerbs.contains(verb) {
@@ -269,6 +301,81 @@ public enum CommandParser {
         default:
             return nil
         }
+    }
+}
+
+extension CommandParser {
+    private static let inkColors: Set<String> = [
+        "coral", "amber", "sky", "mint", "violet", "white", "ink",
+        "red", "yellow", "blue", "green", "purple", "pink", "orange",
+    ]
+
+    private static func overlay(_ verb: String, _ rest: String, width: Int?, height: Int?) -> Command? {
+        // Peel off trailing options only. Keep spaces, commas, apostrophes and
+        // option-like words inside quoted strings intact until unquoting.
+        var body = rest[...]
+        var color: String?, diameter: Double?, ttl: Int?, background: Bool?
+        while let split = body.lastIndex(where: { $0.isWhitespace }) {
+            let suffix = body[body.index(after: split)...]
+            guard let eq = suffix.firstIndex(of: "="), suffix.last != "\"", suffix.last != "'" else { break }
+            let value = String(suffix[suffix.index(after: eq)...])
+            switch suffix[..<eq].lowercased() {
+            case "ttl":
+                guard ttl == nil, let ms = Int(value), ms >= 0 else { return nil }
+                ttl = ms
+            case "color" where verb != "caption":
+                guard color == nil else { return nil }
+                if inkColors.contains(value.lowercased()) { color = value.lowercased() }
+                else if value.range(of: #"^#[0-9A-Fa-f]{6}$"#, options: .regularExpression) != nil { color = value }
+                else { return nil }
+            case "bg" where verb == "label":
+                guard background == nil, ["on", "off"].contains(value.lowercased()) else { return nil }
+                background = value.lowercased() == "on"
+            case "width" where verb == "pen" || verb == "marker":
+                guard diameter == nil, let d = Double(value), d.isFinite, d > 0 else { return nil }
+                diameter = d
+            default: return nil
+            }
+            body = body[..<split]
+            while body.last?.isWhitespace == true { body.removeLast() }
+        }
+
+        func point(_ sx: Substring, _ sy: Substring) -> InkPoint? {
+            guard var x = Double(sx), var y = Double(sy), x.isFinite, y.isFinite else { return nil }
+            if sx.contains("."), sy.contains("."), (0...1).contains(x), (0...1).contains(y) {
+                x *= Double(width ?? 1001) - 1
+                y *= Double(height ?? 1001) - 1
+            }
+            guard let px = Int(exactly: x.rounded(.toNearestOrEven)),
+                  let py = Int(exactly: y.rounded(.toNearestOrEven)),
+                  px >= 0, py >= 0, px < (width ?? Int.max), py < (height ?? Int.max) else { return nil }
+            return InkPoint(x: px, y: py)
+        }
+        func separator(_ c: Character) -> Bool { c.isWhitespace || "(),，[];".contains(c) }
+        if verb == "pen" || verb == "marker" {
+            let numbers = body.split(whereSeparator: separator)
+            guard numbers.count >= 4, numbers.count.isMultiple(of: 2) else { return nil }
+            var points: [InkPoint] = []
+            for i in stride(from: 0, to: numbers.count, by: 2) {
+                guard let p = point(numbers[i], numbers[i + 1]) else { return nil }
+                points.append(p)
+            }
+            return verb == "pen" ? .pen(points: points, color: color, width: diameter, ttlMs: ttl)
+                                 : .marker(points: points, color: color, width: diameter, ttlMs: ttl)
+        }
+
+        func message(_ raw: Substring) -> String? {
+            if let first = raw.first, first == "\"" || first == "'", raw.last != first { return nil }
+            let text = unquote(String(raw))
+            return text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : text
+        }
+        if verb == "caption" {
+            guard let text = message(body) else { return nil }
+            return .caption(text: text, ttlMs: ttl)
+        }
+        let fields = body.split(maxSplits: 2, whereSeparator: separator)
+        guard fields.count == 3, let p = point(fields[0], fields[1]), let text = message(fields[2]) else { return nil }
+        return .label(x: p.x, y: p.y, text: text, color: color, bg: background ?? true, ttlMs: ttl)
     }
 }
 

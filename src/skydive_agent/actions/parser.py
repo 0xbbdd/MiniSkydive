@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 import shlex
 
@@ -9,6 +10,25 @@ from ..types import ActionCommand
 
 _STRING_VERBS = {"say", "reply", "answer", "popup", "speak", "type", "open_app", "open_url", "done", "escalate", "plan"}
 _PREFIX_RE = re.compile(r"^(?:[-*•>]+\s*|\d+[.)]\s+|`+)")
+
+
+_OVERLAY_ALIASES = {
+    "draw": "pen", "ink_pen": "pen",
+    "highlight": "marker", "ink_marker": "marker",
+    "annotate": "label", "subtitle": "caption",
+    "clear_ink": "clear", "clear_overlay": "clear", "clear_draw": "clear",
+}
+_OVERLAY_OPTIONS = {
+    "pen": {"color", "width", "ttl"},
+    "marker": {"color", "width", "ttl"},
+    "label": {"color", "bg", "ttl"},
+    "caption": {"ttl"},
+    "clear": set(),
+}
+_INK_COLORS = {
+    "coral", "amber", "sky", "mint", "violet", "white", "ink",
+    "red", "yellow", "blue", "green", "purple", "pink", "orange",
+}
 
 
 def _clamp(raw: str) -> int:
@@ -51,6 +71,108 @@ def _unquote(s: str) -> str:
     return t
 
 
+def _parse_overlay_options(body: str, allowed: set[str]) -> tuple[str, dict] | None:
+    """Peel trailing key=value overlay options from the right (stops at closing quotes)."""
+    args: dict = {}
+    while body and not body.endswith(('"', "'")):
+        pieces = body.rsplit(None, 1)
+        key, sep, value = pieces[-1].partition("=")
+        key = key.lower()
+        if not sep or key not in allowed:
+            break
+        if len(pieces) < 2 or key in args:
+            return None
+        body = pieces[0]
+        if key == "color":
+            if value.lower() in _INK_COLORS:
+                value = value.lower()
+            elif not re.fullmatch(r"#[0-9a-fA-F]{6}", value):
+                return None
+            args[key] = value
+        elif key == "width":
+            width = float(value)
+            if not math.isfinite(width) or width <= 0:
+                return None
+            args[key] = width
+        elif key == "ttl":
+            ttl = int(value)
+            if ttl < 0:
+                return None
+            args[key] = ttl
+        elif key == "bg":
+            if value.lower() not in ("on", "off"):
+                return None
+            args[key] = value.lower() == "on"
+    return body, args
+
+
+def _sample_overlay_shape(verb: str, body: str, line: str) -> ActionCommand | None:
+    """If a model emits `circle`/`ellipse` WITH overlay options (`color=`/`width=`/`ttl=`),
+    convert it into a smooth closed `pen`/`marker` overlay polyline so it renders on the
+    transparent GPU canvas instead of dragging the OS mouse or getting dropped."""
+    parsed = _parse_overlay_options(body, {"color", "width", "ttl"})
+    if parsed is None:
+        return None
+    coord_body, opts = parsed
+    if not opts:
+        return None
+    nums = [p for tok in coord_body.split() for p in re.split(r"[,;]+", tok) if p.strip().strip("()[]")]
+    if verb == "circle" and len(nums) >= 3:
+        cx, cy = _parse_xy(nums[0], nums[1])
+        r = max(2, min(2000, int(round(float(nums[2].strip("()[]"))))))
+        segs = max(12, min(48, int(round(float(nums[3].strip("()[]")))))) if len(nums) >= 4 else 24
+        pts = [
+            [int(round(cx + r * math.cos(2.0 * math.pi * i / segs))), int(round(cy + r * math.sin(2.0 * math.pi * i / segs)))]
+            for i in range(segs + 1)
+        ]
+    elif verb == "ellipse" and len(nums) >= 4:
+        cx, cy = _parse_xy(nums[0], nums[1])
+        rx = max(2, min(2000, int(round(float(nums[2].strip("()[]"))))))
+        ry = max(2, min(2000, int(round(float(nums[3].strip("()[]"))))))
+        angle = float(nums[4].strip("()[]")) if len(nums) >= 5 else 0.0
+        segs = max(12, min(48, int(round(float(nums[5].strip("()[]")))))) if len(nums) >= 6 else 24
+        rad = math.radians(angle)
+        ca, sa = math.cos(rad), math.sin(rad)
+        pts = []
+        for i in range(segs + 1):
+            theta = 2.0 * math.pi * i / segs
+            lx, ly = rx * math.cos(theta), ry * math.sin(theta)
+            pts.append([int(round(cx + lx * ca - ly * sa)), int(round(cy + lx * sa + ly * ca))])
+    else:
+        return None
+    target_verb = "marker" if float(opts.get("width", 0.0)) >= 14.0 else "pen"
+    opts["points"] = pts
+    return ActionCommand(verb=target_verb, args=opts, raw=line)
+
+
+def _parse_overlay(verb: str, body: str, line: str) -> ActionCommand | None:
+    if verb == "clear":
+        return ActionCommand(verb=verb, args={}, raw=line) if not body else None
+
+    # Peel options from the right. Stop at the closing quote so even literal
+    # "ttl=500" inside a subtitle survives, along with spaces and contractions.
+    parsed = _parse_overlay_options(body, _OVERLAY_OPTIONS[verb])
+    if parsed is None:
+        return None
+    body, args = parsed
+
+    if verb in ("pen", "marker"):
+        nums = re.split(r"[\s,;，]+", body)
+        if len(nums) < 4 or len(nums) % 2:
+            return None
+        args["points"] = [list(_parse_xy(x, y)) for x, y in zip(nums[::2], nums[1::2])]
+    else:
+        if verb == "label":
+            x, y, body = re.split(r"[\s,;，]+", body, maxsplit=2)
+            args["x"], args["y"] = _parse_xy(x, y)
+            args.setdefault("bg", True)
+        text = _unquote(body)
+        if not text.strip():
+            return None
+        args["text"] = text
+    return ActionCommand(verb=verb, args=args, raw=line)
+
+
 def parse_action_line(raw_line: str) -> ActionCommand | None:
     line = _clean_line(raw_line)
     if not line or line.startswith("#") or line.startswith("```"):
@@ -67,6 +189,18 @@ def parse_action_line(raw_line: str) -> ActionCommand | None:
     # Handle string-argument verbs BEFORE shlex.split so contractions (It's) or unclosed quotes never drop replies!
     parts = line.split(None, 1)
     first_verb = parts[0].lower()
+    overlay_verb = _OVERLAY_ALIASES.get(first_verb, first_verb)
+    if overlay_verb in _OVERLAY_OPTIONS:
+        try:
+            return _parse_overlay(overlay_verb, parts[1] if len(parts) == 2 else "", line)
+        except (ValueError, OverflowError):
+            return None
+    if first_verb in ("circle", "ellipse") and len(parts) == 2 and "=" in parts[1]:
+        try:
+            if (sampled := _sample_overlay_shape(first_verb, parts[1], line)) is not None:
+                return sampled
+        except (ValueError, OverflowError):
+            return None
     if first_verb in _STRING_VERBS and len(parts) == 2:
         text = _unquote(parts[1])
         if text:
@@ -187,6 +321,11 @@ class LineActionParser:
         return [cmd] if cmd is not None else []
 
 
+_INSTANT_CLEAR_RE = re.compile(
+    r"(?:请?(?:帮我)?(?:(?:清除|清空|清屏|擦掉)(?:一下)?(?:画笔|涂鸦|字幕)|擦掉画)(?:一下)?"
+    r"|(?:please\s+)?clear\s+(?:the\s+)?(?:ink|drawing|overlay|captions))[\s。.!！]*",
+    re.IGNORECASE,
+)
 _DESTRUCTIVE_PARTIAL_RE = re.compile(
     r"(?:删|清空|卸载|发送|发出|提交|付款|支付|关闭|退出|重启|关机|"
     r"\b(?:delete|remove|rm|send|submit|pay|purchase|close|quit|exit|kill|shutdown)\b)",
@@ -221,9 +360,18 @@ _INSTANT_APPS: tuple[tuple[re.Pattern[str], str], ...] = (
 )
 
 
+def match_instant_clear(text: str) -> ActionCommand | None:
+    """Match only a standalone request to clear the overlay, never a general erase request."""
+    if _INSTANT_CLEAR_RE.fullmatch(text.strip()):
+        return ActionCommand(verb="clear", args={}, raw="clear")
+    return None
+
+
 def match_instant_partial_prep(partial_text: str) -> ActionCommand | None:
-    """Zero-LLM (<5ms) speculative pre-launcher for unambiguous, reversible app/site opens mid-sentence."""
+    """Zero-LLM overlay clear or speculative reversible app/site open mid-sentence."""
     text = (partial_text or "").strip()
+    if clear := match_instant_clear(text):
+        return clear
     if not text or _DESTRUCTIVE_PARTIAL_RE.search(text):
         return None
     if not _OPEN_VERB_RE.search(text):

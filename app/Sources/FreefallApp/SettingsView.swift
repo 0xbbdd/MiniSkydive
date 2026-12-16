@@ -162,6 +162,7 @@ struct SettingsView: View {
                 }
                 Toggle("Show Dynamic Island HUD", isOn: $state.showBuddy)
                 Toggle("Highlight active display", isOn: $state.followCursor)
+                Toggle("Show replies in Liquid-Glass captions", isOn: $state.showScreenCaptions)
             }
             safetySection
         }
@@ -222,6 +223,8 @@ struct SettingsView: View {
             Section(header: FormHeader("Keys")) {
                 LabeledContent("Mute / resume voice") { Keycap(text: "⌃Space") }
                 LabeledContent("Show / hide panel") { Keycap(text: "⌥Space") }
+                LabeledContent("Toggle screen draw") { Keycap(text: "⌥D") }
+                LabeledContent("Clear screen ink") { Keycap(text: "Esc") }
                 LabeledContent("Stop everything") { Keycap(text: "Esc Esc") }
             }
         }

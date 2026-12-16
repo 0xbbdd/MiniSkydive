@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/bin/bash
 # Build Skydive-Agent.app into app/build/ and register the local Python brain path.
 set -eu
 cd "$(dirname "$0")/.."
@@ -14,11 +14,57 @@ if [ -z "$SIGN_ID" ]; then
 fi
 OUT="build"
 
-echo "==> swift build -c $CONFIG (FreefallApp -> Skydive-Agent.app)"
-swift build -c "$CONFIG" --product FreefallApp
-BIN="$(swift build -c "$CONFIG" --show-bin-path)"
-
 mkdir -p "$OUT"
+stage="$(mktemp -d "$PWD/$OUT/.bundle.XXXXXXXX")"
+trap 'rm -rf "$stage"' EXIT
+build_with_swiftpm() {
+  echo "==> Building FreefallApp with SwiftPM ($CONFIG)"
+  swift build -c "$CONFIG" --product FreefallApp &&
+    BIN="$(swift build -c "$CONFIG" --show-bin-path)"
+}
+
+if [[ ${SKYDIVE_USE_SWIFTC:-0} != 1 ]] && build_with_swiftpm 2>"$stage/swiftpm.log"; then
+  cat "$stage/swiftpm.log" >&2
+else
+  if [[ -s "$stage/swiftpm.log" ]]; then
+    if grep -q '^dyld\[' "$stage/swiftpm.log"; then
+      echo "==> SwiftPM failed to load (dyld). Falling back to the Swift compiler." >&2
+    else
+      cat "$stage/swiftpm.log" >&2
+    fi
+  fi
+  echo "==> Building FreefallApp with swiftc ($CONFIG)"
+  BIN="$stage"
+  target="$(uname -m)-apple-macosx14.0"
+  SDKROOT="$(xcrun --show-sdk-path)"
+  # CLT can have a newer, incompatible beta SDK next to its supported SDK.
+  # Use the toolchain's default symlink if xcrun selected that newer SDK.
+  default_sdk="$(dirname "$SDKROOT")/MacOSX.sdk"
+  if [[ -d "$default_sdk" && ! "$SDKROOT" -ef "$default_sdk" ]] &&
+     ! swiftc -sdk "$SDKROOT" -target "$target" -typecheck - </dev/null >/dev/null 2>&1; then
+    SDKROOT="$default_sdk"
+  fi
+  export SDKROOT
+  flags=(-sdk "$SDKROOT" -target "$target" -swift-version 5 -I "$BIN")
+  if [[ "$CONFIG" == debug ]]; then
+    flags+=(-Onone -g -D DEBUG)
+  else
+    flags+=(-O)
+  fi
+  shopt -s nullglob
+  for module in FreefallCore FreefallClient; do
+    echo "==> Compiling $module"
+    swiftc "${flags[@]}" -module-name "$module" -parse-as-library \
+      -emit-module -emit-module-path "$BIN/$module.swiftmodule" \
+      -emit-library -static -o "$BIN/lib$module.a" Sources/"$module"/*.swift Sources/"$module"/*/*.swift
+  done
+  swiftc "${flags[@]}" -module-name FreefallApp Sources/FreefallApp/*.swift \
+    -L "$BIN" -lFreefallClient -lFreefallCore -framework ScreenCaptureKit \
+    -framework AVFoundation -framework ApplicationServices -framework AppKit \
+    -framework Carbon -framework Security -framework Metal -framework MetalKit \
+    -framework QuartzCore -framework CoreText -framework NaturalLanguage -o "$BIN/FreefallApp"
+fi
+
 APP="$OUT/Skydive-Agent.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"

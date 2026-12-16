@@ -39,7 +39,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var windows: [String: NSWindow] = [:]
     var hotkey: Hotkey?
     var askHotkey: Hotkey?
+    var drawHotkey: Hotkey?
     var labelObserver: Any?
+    var drawingObserver: Any?
 
     func applicationDidFinishLaunching(_ n: Notification) {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
@@ -67,7 +69,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         state.overlay.model.visible = state.showBuddy
         state.overlay.model.followPointer = state.followCursor
+        state.overlay.floatingBar = barPanel
         state.overlay.show()
+        // Keep the bar controls reachable while the full-screen canvas takes clicks.
+        drawingObserver = state.overlay.model.$drawModeActive.sink { [weak self] drawing in
+            self?.barPanel.level = drawing ? .init(rawValue: NSWindow.Level.screenSaver.rawValue + 1) : .floating
+        }
         labelObserver = state.$label.sink { [weak self] s in
             self?.statusItem?.button?.image = StatusIcon.image(running: s != .idle)
             self?.statusItem?.button?.setAccessibilityLabel(s == .idle ? "Mini-Skydive" : "Mini-Skydive, \(s.word)")
@@ -83,6 +90,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         askHotkey = Hotkey(id: 2, keyCode: UInt32(kVK_Space), modifiers: UInt32(optionKey),
                            down: { [weak self] in self?.toggleBar(focus: true) },
                            up: {})
+        drawHotkey = Hotkey(id: 3, keyCode: UInt32(kVK_ANSI_D), modifiers: UInt32(optionKey),
+                            down: { [weak self] in self?.state.toggleDrawMode() },
+                            up: {})
 
         state.connect()
     }
@@ -182,6 +192,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         menu.addItem(.separator())
 
+        let draw = NSMenuItem(title: "Toggle Screen Draw", action: #selector(menuToggleDraw), keyEquivalent: "d")
+        draw.keyEquivalentModifierMask = .option
+        draw.state = state.overlay.model.drawModeActive ? .on : .off
+        draw.target = self
+        menu.addItem(draw)
+        menu.addItem(withTitle: "Clear Screen Ink", action: #selector(menuClearInk), keyEquivalent: "").target = self
+        menu.addItem(.separator())
+
         let settingsItem = NSMenuItem(title: "Settings...", action: #selector(menuOpenSettings), keyEquivalent: ",")
         settingsItem.target = self
         menu.addItem(settingsItem)
@@ -211,6 +229,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc func menuToggleBar() { toggleBar(focus: false) }
+    @objc func menuToggleDraw() { state.toggleDrawMode() }
+    @objc func menuClearInk() { state.clearScreenInk() }
     @objc func menuResetBar() { positionBarBottomCenter(height: barPanel.frame.height); barPanel.orderFrontRegardless() }
     @objc func menuOpenSettings() { showWindow("settings") }
     @objc func menuOpenHistory() { showWindow("history") }
