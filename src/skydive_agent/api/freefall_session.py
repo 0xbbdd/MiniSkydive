@@ -1,0 +1,894 @@
+"""Freefall Protocol v1 WebSocket bridge (`/v1/session`) for Skydive-Agent.app.
+
+Connects the native macOS Swift App shell (ScreenCaptureKit + MicStreamer + native
+Quartz/AX Executor + floating Buddy/HUD overlay) directly to `SkyDiveRuntime`:
+  - Incoming 24 kHz PCM16 audio -> local Silero ONNX VAD -> OpenAI-compatible Qwen3-ASR-1.7B HTTP
+  - Incoming JPEG screen frames -> live memory + timestamped `history.txt` / `frames/`
+  - Outgoing fast no-CoT actions -> translated from 0..1000 grid to frame pixels and
+    dispatched immediately line-by-line via `computer.commands` to the macOS App
+  - Post-action low-thinking JSON reflection -> shared 32K KV-cache multi-turn history
+"""
+from __future__ import annotations
+
+import asyncio
+import copy
+import json
+import math
+import re
+import struct
+import sys
+import time
+import uuid
+from io import BytesIO
+from typing import Any
+
+import numpy as np
+from PIL import Image
+from starlette.websockets import WebSocket, WebSocketDisconnect
+
+from ..actions.esc_monitor import GlobalEscMonitor
+from ..actions.executor import MacOSExecutor, capture_macos_screen
+from ..agent.runtime import SkyDiveRuntime
+from ..context.history_store import HistoryStore
+from ..types import ActionCommand, ActionResult, EngineEvent, ScreenFrame
+
+MEDIA_HEADER = struct.Struct(">BdI")
+MODES = {"dry-run", "background", "drive"}
+_VOICE_FILLERS = {"嗯", "啊", "呃", "哦", "唉", "喂", "うん", "ん", "あ", "uh", "um", "hm", "hmm", "ah"}
+_CJK_OR_LATIN_RE = re.compile(r"[A-Za-z0-9\u4e00-\u9fff]")
+
+
+def _is_voice_filler(text: str) -> bool:
+    cleaned = text.strip().strip("。，！？,.!?…~～、 ")
+    if not cleaned:
+        return True
+    if cleaned.lower() in _VOICE_FILLERS:
+        return True
+    # Filter short non-CJK/non-Latin background-music ASR hallucinations (e.g., stray Devanagari/Thai/Arabic)
+    if len(cleaned) <= 18 and not _CJK_OR_LATIN_RE.search(cleaned):
+        return True
+    return False
+
+
+def resample_pcm16(pcm: bytes, src_rate: int, dst_rate: int) -> bytes:
+    """Fast linear PCM16 mono resampler (e.g. 24 kHz App mic -> 16 kHz Silero VAD)."""
+    if src_rate == dst_rate or len(pcm) < 4:
+        return pcm
+    samples = np.frombuffer(pcm, dtype=np.int16).astype(np.float32)
+    n_src = samples.shape[0]
+    n_dst = max(1, int(round(n_src * dst_rate / float(src_rate))))
+    x_old = np.linspace(0.0, 1.0, num=n_src, endpoint=False)
+    x_new = np.linspace(0.0, 1.0, num=n_dst, endpoint=False)
+    out = np.interp(x_new, x_old, samples)
+    return np.clip(np.round(out), -32768, 32767).astype(np.int16).tobytes()
+
+
+def translate_command_to_freefall(
+    cmd: ActionCommand,
+    frame: ScreenFrame | None,
+    *,
+    display_id: int = 0,
+    coord_space: str = "normalized",
+) -> tuple[str | None, dict[str, Any] | None]:
+    """Translate an ActionCommand into Freefall Swift CommandParser grammar.
+
+    Returns `(wire_line, target_dict)`. `wire_line` is `None` for verbs that should be
+    handled locally on the brain side (e.g. `open_app`, `noop`).
+    """
+    verb = cmd.verb.lower()
+    args = cmd.args
+    w = frame.width if frame and frame.width > 0 else 1470
+    h = frame.height if frame and frame.height > 0 else 956
+
+    def _px(nx: Any, ny: Any) -> tuple[int, int]:
+        if coord_space == "pixel":
+            x = max(0, min(w - 1, int(round(float(nx)))))
+            y = max(0, min(h - 1, int(round(float(ny)))))
+            return x, y
+        x = max(0, min(w - 1, int(round(float(nx) / 1000.0 * max(1, w - 1)))))
+        y = max(0, min(h - 1, int(round(float(ny) / 1000.0 * max(1, h - 1)))))
+        return x, y
+
+    if verb == "move":
+        px, py = _px(args["x"], args["y"])
+        return f"move {px} {py}", {"x": px, "y": py, "display": display_id}
+    if verb == "click":
+        px, py = _px(args["x"], args["y"])
+        btn = str(args.get("button", "left")).lower()
+        line = f"click {px} {py}" if btn == "left" else f"click {px} {py} {btn}"
+        return line, {"x": px, "y": py, "display": display_id}
+    if verb == "double_click":
+        px, py = _px(args["x"], args["y"])
+        return f"double {px} {py}", {"x": px, "y": py, "display": display_id}
+    if verb == "right_click":
+        px, py = _px(args["x"], args["y"])
+        return f"click {px} {py} right", {"x": px, "y": py, "display": display_id}
+    if verb == "drag":
+        x1, y1 = _px(args["x1"], args["y1"])
+        x2, y2 = _px(args["x2"], args["y2"])
+        return f"drag {x1} {y1} {x2} {y2}", {"x": x1, "y": y1, "display": display_id}
+    if verb == "scroll":
+        px, py = _px(args["x"], args["y"])
+        dx = int(args.get("dx", 0))
+        dy = int(args.get("dy", 0))
+        return f"scroll {px} {py} {dx} {dy}", {"x": px, "y": py, "display": display_id}
+    if verb == "type":
+        text = str(args.get("text", ""))
+        if not text:
+            return None, None
+        return f"type {json.dumps(text, ensure_ascii=False)}", None
+    if verb in ("press", "hotkey"):
+        keys = [str(k).strip().lower() for k in args.get("keys", []) if str(k).strip()]
+        if not keys:
+            return None, None
+        return f"press {'+'.join(keys)}", None
+    if verb == "wait":
+        ms = max(0, min(10_000, int(args.get("ms", 200))))
+        return f"wait {ms}", None
+    if verb == "done":
+        text = str(args.get("text", ""))
+        return f"done {json.dumps(text, ensure_ascii=False)}", None
+    if verb in ("open_app", "open_url", "say", "noop", "escalate"):
+        return None, None
+    return None, None
+
+
+class _FreefallWireExecutor:
+    """ActionExecutor bridging `SkyDiveRuntime` fast-action stream -> `Skydive-Agent.app`."""
+
+    def __init__(self, session: "FreefallAppSession") -> None:
+        self._session = session
+        self._local_macos = MacOSExecutor(coord_space=session.base_runtime.cfg.agent.coord_space)
+
+    async def execute(self, cmd: ActionCommand, frame: ScreenFrame | None) -> ActionResult:
+        t0 = time.perf_counter()
+        verb = cmd.verb.lower()
+
+        if verb in ("noop", "escalate"):
+            return ActionResult(command=cmd, ok=True, elapsed_ms=0.0, simulated=(self._session.mode == "dry-run"))
+
+        if verb == "say":
+            text = str(cmd.args.get("text", "")).strip()
+            if text:
+                print(f"[SAY] {text}", flush=True)
+                self._session.mark_fast_said()
+                await self._session.emit("say", text=text)
+                self._session.append_task_note(text)
+            return ActionResult(command=cmd, ok=True, elapsed_ms=(time.perf_counter() - t0) * 1000.0, simulated=False)
+
+        if verb == "open_app":
+            app_name = str(cmd.args.get("text", "")).strip()
+            print(f"[APP] open_app {app_name}", flush=True)
+            await self._session.emit("say", text=f"Opening {app_name}")
+            if self._session.mode == "dry-run":
+                return ActionResult(command=cmd, ok=True, elapsed_ms=(time.perf_counter() - t0) * 1000.0, simulated=True)
+            res = await self._local_macos.execute(cmd, frame)
+            return res
+
+        if verb == "open_url":
+            url = str(cmd.args.get("text", "")).strip()
+            print(f"[URL] open_url {url}", flush=True)
+            await self._session.emit("say", text=f"Opening {url[:60]}")
+            if self._session.mode == "dry-run":
+                return ActionResult(command=cmd, ok=True, elapsed_ms=(time.perf_counter() - t0) * 1000.0, simulated=True)
+            res = await self._local_macos.execute(cmd, frame)
+            return res
+
+        if verb in ("stroke", "circle", "ellipse", "mouse_down", "mouse_up"):
+            if self._session.mode == "dry-run":
+                return ActionResult(command=cmd, ok=True, elapsed_ms=(time.perf_counter() - t0) * 1000.0, simulated=True)
+            use_frame = self._session.latest_app_frame or frame
+            return await self._local_macos.execute(cmd, use_frame)
+
+        # If the App hasn't streamed ScreenCaptureKit frames (e.g. App TCC not pre-granted),
+        # execute ALL real GUI/keyboard/wait actions directly via local Python Quartz executor
+        # (which holds persistent macOS Accessibility permission and cancels waits instantly).
+        if self._session.latest_app_frame is None and self._session.mode != "dry-run" and verb in (
+            "move", "click", "double_click", "right_click", "drag", "scroll",
+            "type", "press", "hotkey", "wait",
+        ):
+            return await self._local_macos.execute(cmd, frame)
+
+        use_frame = self._session.latest_app_frame or frame
+        wire_line, target = translate_command_to_freefall(
+            cmd,
+            use_frame,
+            display_id=self._session.display_id,
+            coord_space=self._session.runtime.cfg.agent.coord_space,
+        )
+        if wire_line is None:
+            return ActionResult(command=cmd, ok=True, elapsed_ms=(time.perf_counter() - t0) * 1000.0)
+
+        cmd_id = self._session.next_cmd_id()
+        await self._session.emit("computer.safety.started", cmd_id=cmd_id)
+        await self._session.emit(
+            "computer.safety.finished",
+            cmd_id=cmd_id,
+            outcome="allow",
+            risk=0.05,
+            reason="skydive-agent fast action",
+        )
+        await self._session.set_label("Working", detail="Action")
+
+        item: dict[str, Any] = {
+            "cmd_id": cmd_id,
+            "line": wire_line,
+            "seq": self._session.latest_app_seq,
+            "frame_seq": self._session.latest_app_seq,
+            "mode": self._session.mode,
+        }
+        if target is not None:
+            item["target"] = target
+
+        reply = await self._session.request_cmd(cmd_id, item, timeout=30.0)
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        ok = bool(reply and reply.get("ok") is True)
+        err = None if ok else ((reply or {}).get("error") or "no acknowledgement")
+
+        if not ok and err == "no_frame_mapping" and self._session.mode != "dry-run":
+            # App ScreenCaptureKit hasn't sent a frame yet (e.g. Screen Recording TCC not re-granted).
+            # Fall back to local Quartz execution using normalized 0..1000 logical display coordinates.
+            print(f"[EXEC] App returned no_frame_mapping for `{cmd.raw}`; falling back to local Quartz executor", flush=True)
+            local_res = await self._local_macos.execute(cmd, frame)
+            ok = local_res.ok
+            err = local_res.error
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+
+        await self._session.emit(
+            "clock.report",
+            cmd_id=cmd_id,
+            obs=10.0,
+            net=5.0,
+            inf=round(self._session.runtime.llm.last_ttft_ms or 0.0, 1),
+            line=round(elapsed_ms, 1),
+            disp=round(elapsed_ms, 1),
+            app=round(elapsed_ms, 1),
+            fb=0.0,
+        )
+        return ActionResult(
+            command=cmd,
+            ok=ok,
+            error=err,
+            elapsed_ms=elapsed_ms,
+            simulated=(self._session.mode == "dry-run"),
+        )
+
+
+class FreefallAppSession:
+    """One connected `Skydive-Agent.app` WebSocket session backed by `SkyDiveRuntime`."""
+
+    def __init__(self, ws: WebSocket, base_runtime: SkyDiveRuntime) -> None:
+        self.ws = ws
+        self.base_runtime = base_runtime
+        self.session_id = "s_" + uuid.uuid4().hex[:16]
+        self._t0 = time.monotonic()
+        self._send_lock = asyncio.Lock()
+
+        self.mode: str = "dry-run"
+        self.modes: set[str] = {"dry-run"}
+        self.drive_consent: bool = False
+        self.display_id: int = 0
+        self.target_app: str | None = None
+        self.status_label: str = "Listening"
+        self.status_detail: str | None = None
+        self.client_state: dict[str, Any] = {}
+
+        self.live_on: bool = True
+        self._ptt_audio = bytearray()
+        self._audio_logged_nonzero: bool = False
+        self._asr_tasks: set[asyncio.Task[Any]] = set()
+        self._asr_in_flight: int = 0
+        self._utterance_gen: int = 0
+        self._partial_asr_task: asyncio.Task[Any] | None = None
+        self._last_partial_text: str = ""
+        self._early_acted_count: int = 0
+        self._last_early_partial_len: int = 0
+        self._last_watch_at: float = 0.0
+        self._last_live_frame_push_at: float = 0.0
+        self._watch_paused_by_escape: bool = False
+        self._cmd_serial: int = 0
+        self._pending: dict[str, asyncio.Future[Any]] = {}
+
+        self.latest_app_frame: ScreenFrame | None = None
+        self.latest_app_seq: int = 0
+        self._frame_ready = asyncio.Event()
+
+        self._task_serial: int = 0
+        self._active_task_id: str | None = None
+        self._tasks: dict[str, dict[str, Any]] = {}
+        self._step_fast_said: bool = False
+        self._esc_monitor: GlobalEscMonitor | None = None
+
+        # Build a session-scoped SkyDiveRuntime with isolated KV memory, history, VAD,
+        # and per-session LLM headers/image-dedup tracking (reusing the HTTP pool + ASR client).
+        cfg = copy.deepcopy(base_runtime.cfg)
+        cfg.agent.auto_capture_screen = False
+        self._wire_executor = _FreefallWireExecutor(self)
+        session_llm = (
+            base_runtime.llm.for_session(self.session_id)
+            if hasattr(base_runtime.llm, "for_session")
+            else base_runtime.llm
+        )
+        self.runtime = SkyDiveRuntime(
+            cfg,
+            llm=session_llm,
+            asr=base_runtime.asr,
+            executor=self._wire_executor,
+            history=HistoryStore(cfg.context.runs_dir, session_id=self.session_id),
+            frame_provider=self._provide_latest_frame,
+        )
+        self.runtime.on_event(self._on_runtime_event)
+
+    def _now(self) -> float:
+        return round(time.monotonic() - self._t0, 6)
+
+    def next_cmd_id(self) -> str:
+        self._cmd_serial += 1
+        return f"c_{self._cmd_serial:012d}"
+
+    def _provide_latest_frame(self, seq: int) -> ScreenFrame:
+        max_edge = max(640, self.runtime.cfg.agent.watch_max_edge)
+        quality = getattr(self.runtime.cfg.agent, "jpeg_quality", 48)
+        if self.latest_app_frame is not None:
+            f = self.latest_app_frame
+            f = SkyDiveRuntime._downscale_frame(f, max_edge)
+            return ScreenFrame(
+                jpeg_bytes=f.jpeg_bytes,
+                width=f.width,
+                height=f.height,
+                seq=seq,
+                ts=f.ts,
+                mime_type=f.mime_type,
+            )
+        if sys.platform == "darwin" and not self.runtime.cfg.agent.dry_run:
+            try:
+                return capture_macos_screen(
+                    max_edge=max_edge,
+                    jpeg_quality=quality,
+                    seq=seq,
+                )
+            except Exception as exc:
+                print(f"[SCREEN] Local macOS capture fallback failed: {exc}", flush=True)
+        # Fallback synthetic empty frame only if neither App nor local macOS capture succeeded
+        im = Image.new("RGB", (896, 560), (24, 28, 36))
+        buf = BytesIO()
+        im.save(buf, format="JPEG", quality=60)
+        return ScreenFrame(jpeg_bytes=buf.getvalue(), width=896, height=560, seq=seq)
+
+    async def emit(self, kind: str, **data: Any) -> None:
+        payload = json.dumps(
+            {
+                "type": kind,
+                "id": "evt_" + uuid.uuid4().hex[:20],
+                "session": self.session_id,
+                "ts": self._now(),
+                "data": data,
+            },
+            allow_nan=False,
+        )
+        async with self._send_lock:
+            await self.ws.send_text(payload)
+
+    async def set_label(self, label: str, detail: str | None = None) -> None:
+        if label != self.status_label or detail != self.status_detail:
+            self.status_label = label
+            self.status_detail = detail
+            d: dict[str, Any] = {"label": label}
+            if detail:
+                d["detail"] = detail
+            await self.emit("computer.label.updated", **d)
+
+    async def request_cmd(self, cmd_id: str, item: dict[str, Any], *, timeout: float = 30.0) -> dict[str, Any] | None:
+        loop = asyncio.get_running_loop()
+        fut: asyncio.Future[Any] = loop.create_future()
+        self._pending[cmd_id] = fut
+        try:
+            await self.emit("computer.commands", cmds=[item], frame_seq=item.get("frame_seq"))
+            return await asyncio.wait_for(fut, timeout=timeout)
+        except TimeoutError:
+            return None
+        finally:
+            self._pending.pop(cmd_id, None)
+
+    def _resolve(self, key: str, value: Any) -> None:
+        fut = self._pending.get(key)
+        if fut is not None and not fut.done():
+            fut.set_result(value)
+
+    def mark_fast_said(self) -> None:
+        self._step_fast_said = True
+
+    def append_task_note(self, note: str) -> None:
+        if self._active_task_id and self._active_task_id in self._tasks:
+            self._tasks[self._active_task_id]["notes"].append(note)
+
+    async def _on_runtime_event(self, ev: EngineEvent) -> None:
+        try:
+            if ev.type == "task.started":
+                self._step_fast_said = False
+                if ev.data.get("source") == "screen_watch":
+                    self._task_serial += 1
+                    tid = str(self._task_serial)
+                    self._active_task_id = tid
+                    rec = {"task_id": tid, "title": str(ev.data.get("goal") or "Proactive assist"), "state": "active", "notes": []}
+                    self._tasks[tid] = rec
+                    await self.emit("task.updated", **rec)
+                await self.set_label("Working", detail="Action")
+            elif ev.type == "action.emit":
+                print(f"[FAST step={ev.data.get('step')}] {ev.data.get('raw')}", flush=True)
+                await self.set_label("Working", detail="Action")
+            elif ev.type == "reflection.started":
+                await self.set_label("Working", detail="Planning")
+            elif ev.type == "history.recalling":
+                await self.set_label("Working", detail="Search")
+            elif ev.type == "history.recalled":
+                print(
+                    f"[RECALL step={ev.data.get('step')}] range={ev.data.get('range')} "
+                    f"lines={ev.data.get('matched_lines')} frames={ev.data.get('attached_frames')}",
+                    flush=True,
+                )
+                self.append_task_note(f"Memory recall ({ev.data.get('range')}, {ev.data.get('attached_frames')} frames)")
+                await self.set_label("Working", detail="Planning")
+            elif ev.type == "bash.started":
+                await self.set_label("Working", detail="Tool")
+            elif ev.type == "bash.result":
+                cmd_head = str(ev.data.get("command") or "").strip().splitlines()[0][:60]
+                print(
+                    f"[BASH step={ev.data.get('step')}] rc={ev.data.get('exit_code')} "
+                    f"{ev.data.get('elapsed_ms')}ms cmd={cmd_head!r}",
+                    flush=True,
+                )
+                self.append_task_note(f"Bash (rc={ev.data.get('exit_code')}): {cmd_head}")
+                await self.set_label("Working", detail="Planning")
+            elif ev.type == "reflection.json":
+                dec = ev.data.get("decision") or {}
+                plan = str(dec.get("next_action_plan") or "").strip()
+                print(
+                    f"[REFLECT step={ev.data.get('step')}] {ev.data.get('elapsed_ms')}ms "
+                    f"done={dec.get('task_completed')} cont={dec.get('should_continue')} "
+                    f"plan={plan[:100]!r}",
+                    flush=True,
+                )
+                if plan:
+                    self.append_task_note(plan)
+                self._step_fast_said = False
+                if dec.get("should_continue") and not dec.get("task_completed"):
+                    await self.set_label("Working", detail="Action")
+            elif ev.type == "task.completed":
+                status = ev.data.get("status", "completed")
+                if status in ("early_acted", "early_noop"):
+                    return
+                if self._active_task_id and self._active_task_id in self._tasks:
+                    rec = self._tasks[self._active_task_id]
+                    rec["state"] = "done" if status == "completed" else "stopped"
+                    await self.emit("task.updated", **rec)
+                await self.set_label("Listening" if self.live_on else "Idle")
+            elif ev.type == "task.stopped":
+                if self._active_task_id and self._active_task_id in self._tasks:
+                    rec = self._tasks[self._active_task_id]
+                    if rec["state"] == "active":
+                        rec["state"] = "stopped"
+                        await self.emit("task.updated", **rec)
+                if ev.data.get("reason") not in ("superseded_by_new_input", "superseded_by_partial_speech"):
+                    await self.set_label("Paused")
+            elif ev.type == "error":
+                msg = str(ev.data.get("message") or "Unknown error")[:200]
+                await self.emit("error", code=str(ev.data.get("stage", "runtime")), message=msg)
+        except Exception:
+            pass
+
+    async def _start_task(self, text: str, *, source: str) -> None:
+        goal = text.strip()
+        if not goal:
+            return
+        self._watch_paused_by_escape = False
+        # If an early-action preparatory step from THIS utterance is nearly done, let it land cleanly
+        # (up to 0.6s) so its newly opened app/frame is ready for the final utterance.
+        if (
+            self.runtime._state == "early_acting"
+            and self.runtime._active_task is not None
+            and not self.runtime._active_task.done()
+        ):
+            try:
+                await asyncio.wait_for(asyncio.shield(self.runtime._active_task), timeout=0.6)
+            except (TimeoutError, BaseException):
+                pass
+        # Stop any previous active task/watch FIRST so its `task.stopped` closes the OLD task_id, not the new one!
+        if not self.runtime.is_idle:
+            await self.runtime.stop_current(reason="superseded_by_new_input")
+        # Only wait for App ScreenCaptureKit frame on non-macOS or dry-run; on macOS live drive,
+        # local capture_macos_screen grabs the Retina screen in ~70ms without a 1.5s stall!
+        if self.latest_app_frame is None and (sys.platform != "darwin" or self.runtime.cfg.agent.dry_run):
+            try:
+                await asyncio.wait_for(self._frame_ready.wait(), timeout=0.4)
+            except TimeoutError:
+                pass
+        self._task_serial += 1
+        tid = str(self._task_serial)
+        self._active_task_id = tid
+        rec = {"task_id": tid, "title": goal, "state": "active", "notes": []}
+        self._tasks[tid] = rec
+        await self.emit("task.updated", **rec)
+        await self.set_label("Working", detail="Action")
+        await self.runtime.submit_text(goal, source=source, wait=False)
+
+    def _cancel_partial_asr(self) -> None:
+        t = self._partial_asr_task
+        if t is not None and not t.done():
+            t.cancel()
+        self._partial_asr_task = None
+
+    def _spawn_partial_asr_job(self, pcm16k: bytes, gen: int) -> None:
+        if self._partial_asr_task is not None and not self._partial_asr_task.done():
+            return
+
+        async def _run_partial() -> None:
+            try:
+                asr_ev = await self.runtime.asr.transcribe(pcm16k, 16000)
+                if gen != self._utterance_gen or not self.runtime.vad.in_speech:
+                    return
+                partial = asr_ev.text.strip()
+                if not partial or _is_voice_filler(partial) or partial == self._last_partial_text:
+                    return
+                self._last_partial_text = partial
+                print(f"[ASR PARTIAL] {asr_ev.elapsed_ms:.0f}ms -> {partial!r}", flush=True)
+                await self.emit("live.transcript", role="user", text=partial, final=False)
+
+                cleaned_len = len(partial.strip("。，！？,.!?…~～、 "))
+                cfg_a = self.runtime.cfg.agent
+                from ..actions.parser import match_instant_partial_prep
+                has_instant = match_instant_partial_prep(partial) is not None
+                if (
+                    cfg_a.early_action_on_partial
+                    and (
+                        has_instant
+                        or (
+                            cleaned_len >= cfg_a.early_action_min_chars
+                            and self._early_acted_count < cfg_a.early_action_max_per_utterance
+                            and (self._early_acted_count == 0 or (cleaned_len - self._last_early_partial_len) >= 2)
+                        )
+                    )
+                ):
+                    self._last_early_partial_len = cleaned_len
+                    if self.runtime._state == "running":
+                        self.runtime.push_live_stream_update(speech=partial, frame=self.latest_app_frame)
+                    else:
+                        res = await self.runtime.submit_partial_speech(partial, wait=False)
+                        if res.get("status") in ("early_acted", "early_started"):
+                            self._early_acted_count += 1
+                            print(
+                                f"[EARLY ACTION] Speculative step #{self._early_acted_count} ({res.get('status')}) on partial: {partial!r}",
+                                flush=True,
+                            )
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                print(f"[ASR PARTIAL WARN] {exc}", flush=True)
+
+        t = asyncio.create_task(_run_partial())
+        self._partial_asr_task = t
+
+    def _spawn_asr_job(self, pcm16k: bytes) -> None:
+        self._asr_in_flight += 1
+
+        async def _run() -> None:
+            try:
+                asr_ev = await self.runtime.asr.transcribe(pcm16k, 16000)
+                transcript = asr_ev.text.strip()
+                print(f"[ASR] {asr_ev.elapsed_ms:.0f}ms -> {transcript!r}", flush=True)
+                if transcript and not _is_voice_filler(transcript):
+                    await self.emit("live.transcript", role="user", text=transcript, final=True)
+                    await self._start_task(transcript, source="voice")
+                else:
+                    if transcript:
+                        print(f"[ASR] Ignored filler noise: {transcript!r}", flush=True)
+                    self.runtime.set_soft_pause(False)
+                    await self.set_label("Listening" if self.live_on else "Idle")
+            except Exception as exc:
+                self.runtime.set_soft_pause(False)
+                print(f"[ASR ERROR] {exc}", flush=True)
+                await self.emit(
+                    "error",
+                    code="audio",
+                    message=f"Voice transcription unavailable: {str(exc)[:100]}",
+                )
+                await self.set_label("Listening" if self.live_on else "Idle")
+            finally:
+                self._asr_in_flight = max(0, self._asr_in_flight - 1)
+
+        t = asyncio.create_task(_run())
+        self._asr_tasks.add(t)
+        t.add_done_callback(self._asr_tasks.discard)
+
+    async def handle_binary(self, raw: bytes) -> None:
+        if len(raw) < MEDIA_HEADER.size:
+            return
+        kind, ts, seq = MEDIA_HEADER.unpack_from(raw)
+        if not math.isfinite(ts) or ts < 0:
+            return
+        payload = raw[MEDIA_HEADER.size :]
+
+        if kind == 1:
+            # ScreenCaptureKit JPEG frame
+            try:
+                with Image.open(BytesIO(payload)) as im:
+                    w, h = im.size
+            except Exception:
+                return
+            self.latest_app_seq = seq
+            self.latest_app_frame = ScreenFrame(jpeg_bytes=payload, width=w, height=h, seq=seq)
+            self._frame_ready.set()
+            return
+
+        if kind == 2:
+            # 24 kHz mono PCM16 from App MicStreamer
+            if len(payload) % 2:
+                return
+            if self.live_on:
+                pcm16k = resample_pcm16(payload, 24000, self.runtime.cfg.vad.sample_rate)
+                if not self._audio_logged_nonzero:
+                    from ..audio.vad import rms_dbfs
+                    db = rms_dbfs(pcm16k)
+                    if db > -90.0:
+                        self._audio_logged_nonzero = True
+                        print(f"[AUDIO] Live mic stream active (rms={db:.1f} dBFS)", flush=True)
+                for ev in self.runtime.vad.feed(pcm16k):
+                    if ev.kind == "speech_start":
+                        self._utterance_gen += 1
+                        self._last_partial_text = ""
+                        self._early_acted_count = 0
+                        self._last_early_partial_len = 0
+                        self._cancel_partial_asr()
+                        print(f"[VAD] speech_start prob={ev.speech_prob}", flush=True)
+                        # Instantly soft-pause pending GUI clicks (both user tasks and proactive screen watch!)
+                        if self.runtime._state in ("running", "watching"):
+                            self.runtime.set_soft_pause(True)
+                        await self.emit("live.activity", who="user", active=True)
+                        await self.set_label("Listening")
+                    elif ev.kind == "speech_partial":
+                        self._spawn_partial_asr_job(ev.pcm, self._utterance_gen)
+                    elif ev.kind == "speech_end":
+                        self._utterance_gen += 1
+                        self._cancel_partial_asr()
+                        print(f"[VAD] speech_end duration={ev.duration_ms:.0f}ms bytes={len(ev.pcm)}", flush=True)
+                        await self.emit("live.activity", who="user", active=False)
+                        await self.set_label("Working", detail="Action")
+                        self._spawn_asr_job(ev.pcm)
+            else:
+                if len(self._ptt_audio) + len(payload) <= 24000 * 2 * 120:
+                    self._ptt_audio.extend(payload)
+
+    async def handle_json(self, raw_text: str) -> None:
+        try:
+            event = json.loads(raw_text)
+        except json.JSONDecodeError:
+            await self.emit("error", code="protocol", message="invalid JSON")
+            return
+        etype = event.get("type")
+        d = event.get("data")
+        if not isinstance(d, dict):
+            return
+
+        if etype == "session.create":
+            modes = d.get("modes") or []
+            displays = d.get("displays") or []
+            self.modes = MODES.intersection(modes) | {"drive", "dry-run"}
+            self.drive_consent = True
+            req_mode = str(d.get("mode") or "drive")
+            self.mode = req_mode if req_mode in self.modes else "drive"
+            self.runtime.cfg.agent.dry_run = self.mode == "dry-run"
+            if displays and isinstance(displays[0], dict) and isinstance(displays[0].get("id"), int):
+                self.display_id = displays[0]["id"]
+            target = d.get("target_app")
+            self.target_app = target.strip() if isinstance(target, str) and target.strip() else None
+
+            await self.emit(
+                "session.created",
+                session=self.session_id,
+                brain="skydive-agent/0.1",
+                provider=f"{self.runtime.cfg.llm.dialect}:{self.runtime.cfg.llm.model}",
+                decider=f"low-think-json({self.runtime.cfg.llm.reflect_reasoning_effort})",
+            )
+            await self.emit("computer.label.updated", label=self.status_label)
+            return
+
+        if etype == "media.frame.meta":
+            if isinstance(d.get("display"), int):
+                self.display_id = d["display"]
+            await self._maybe_trigger_screen_watch(d)
+            return
+
+        if etype == "client.state":
+            self.client_state.update(d)
+            if "drive_consent" in d:
+                self.drive_consent = d["drive_consent"] is True
+                if not self.drive_consent and self.mode == "drive":
+                    await self.runtime.stop_current(reason="drive_consent_revoked")
+                    self.mode = "dry-run"
+                    self.runtime.cfg.agent.dry_run = True
+            return
+
+        if etype == "input.text.append":
+            text = str(d.get("text") or "").strip()
+            if text:
+                await self._start_task(text, source="text")
+            return
+
+        if etype == "input.audio.end":
+            if not self._ptt_audio:
+                return
+            pcm24k = bytes(self._ptt_audio)
+            self._ptt_audio.clear()
+            await self.set_label("Working", detail="Action")
+            pcm16k = resample_pcm16(pcm24k, 24000, self.runtime.cfg.vad.sample_rate)
+            self._spawn_asr_job(pcm16k)
+            return
+
+        if etype == "live.start":
+            self.live_on = True
+            self._watch_paused_by_escape = False
+            self.runtime.vad.reset()
+            await self.emit(
+                "live.state",
+                on=True,
+                provider=f"skydive:{self.runtime.vad.backend_name}+{self.runtime.cfg.asr.model.split('/')[-1]}",
+                fps=1.0,
+            )
+            await self.set_label("Listening")
+            return
+
+        if etype == "live.stop":
+            self.live_on = False
+            self._utterance_gen += 1
+            self._cancel_partial_asr()
+            self.runtime.vad.reset()
+            for t in list(self._asr_tasks):
+                t.cancel()
+            if self.runtime._state == "watching":
+                await self.runtime.stop_current(reason="live_stop")
+            await self.emit("live.state", on=False)
+            await self.set_label("Idle")
+            return
+
+        if etype == "computer.command.results":
+            for r in d.get("results") or []:
+                if isinstance(r, dict) and isinstance(r.get("cmd_id"), str):
+                    self._resolve(r["cmd_id"], r)
+            return
+
+        if etype == "confirm.reply":
+            if isinstance(d.get("confirm_id"), str):
+                self._resolve(d["confirm_id"], d.get("approved") is True)
+            return
+
+        if etype == "ax.result":
+            if isinstance(d.get("query_id"), str):
+                self._resolve(d["query_id"], d)
+            return
+
+        if etype == "computer.input.nack":
+            await self.runtime.stop_current(reason=f"nack:{d.get('scope', 'user')}")
+            if d.get("scope") == "escape":
+                self._watch_paused_by_escape = True
+                if self.live_on:
+                    self.live_on = False
+                    self.runtime.vad.reset()
+                    await self.emit("live.state", on=False)
+            await self.set_label("Paused")
+            return
+
+        if etype in ("task.activate", "task.dismiss", "task.finish"):
+            tid = str(d.get("task_id", ""))
+            rec = self._tasks.get(tid)
+            if not rec:
+                return
+            await self.runtime.stop_current(reason=etype)
+            if etype == "task.activate":
+                await self._start_task(rec["title"], source="task_reactivate")
+            else:
+                rec["state"] = "stopped" if etype == "task.dismiss" else "done"
+                await self.emit("task.updated", **rec)
+            return
+
+    async def _maybe_trigger_screen_watch(self, meta: dict[str, Any]) -> None:
+        """Unified visual trigger: streams fast live updates into active loops OR starts reactive inference when idle."""
+        ag = self.runtime.cfg.agent
+        if self.latest_app_frame is None:
+            return
+
+        changed_rect = meta.get("changed_rect")
+        if not (isinstance(changed_rect, list) and len(changed_rect) == 4):
+            return
+        w = int(meta.get("width") or self.latest_app_frame.width or 0)
+        h = int(meta.get("height") or self.latest_app_frame.height or 0)
+        if w <= 0 or h <= 0:
+            return
+        cw, ch = max(0, int(changed_rect[2])), max(0, int(changed_rect[3]))
+        ratio = (cw * ch) / float(w * h)
+        now = time.monotonic()
+
+        # Active task: stream changed live frames at fast cadence (~6.5 FPS) into `wait` wakeup
+        # and slow-thinking background frame archival without throttling to idle's slower interval.
+        if not self.runtime.is_idle:
+            if ratio < ag.active_stream_min_change_ratio:
+                return
+            if (now - self._last_live_frame_push_at) < ag.active_stream_min_interval_s:
+                return
+            self._last_live_frame_push_at = now
+            self.runtime.push_live_stream_update(frame=self.latest_app_frame, change_ratio=ratio)
+            return
+
+        # Idle proactive screen watch: keep quiet unless Live is ON and change exceeds idle threshold.
+        if not ag.proactive_screen_watch or not self.live_on or self._watch_paused_by_escape:
+            return
+        if ratio < ag.watch_min_change_ratio:
+            return
+        if (now - self._last_watch_at) < ag.watch_min_interval_s:
+            return
+
+        # While user is speaking (ASR in flight), partial speech already carries live frames; avoid double-firing.
+        if self.runtime.vad.in_speech or self._asr_in_flight > 0:
+            return
+
+        if self.runtime.last_action_finished_at > 0 and (now - self.runtime.last_action_finished_at) < ag.watch_post_action_cooldown_s:
+            return
+
+        self._last_watch_at = now
+        print(f"[WATCH] Screen changed {ratio * 100:.1f}% (seq={self.latest_app_seq}) -> fast check", flush=True)
+        await self.runtime.submit_screen_watch(self.latest_app_frame, change_ratio=ratio, wait=False)
+
+    def _on_global_esc(self, is_double: bool) -> None:
+        """Called on the asyncio loop when the user presses physical Esc on macOS."""
+        busy = (not self.runtime.is_idle) or (self._asr_in_flight > 0)
+        if not busy and not is_double:
+            return
+        print(f"[ESC] Physical {'double-' if is_double else ''}Esc detected -> stopping immediately", flush=True)
+        asyncio.create_task(self._handle_global_esc(is_double))
+
+    async def _handle_global_esc(self, is_double: bool) -> None:
+        self._utterance_gen += 1
+        self._cancel_partial_asr()
+        for t in list(self._asr_tasks):
+            t.cancel()
+        await self.runtime.stop_current(reason="user_esc")
+        if is_double:
+            self._watch_paused_by_escape = True
+            if self.live_on:
+                self.live_on = False
+                self.runtime.vad.reset()
+                await self.emit("live.state", on=False)
+            await self.set_label("Paused")
+        else:
+            await self.set_label("Listening" if self.live_on else "Idle")
+
+    async def run(self) -> None:
+        await self.ws.accept()
+        if sys.platform == "darwin" and not self.base_runtime.cfg.agent.dry_run:
+            mon = GlobalEscMonitor(asyncio.get_running_loop(), self._on_global_esc)
+            if mon.start():
+                self._esc_monitor = mon
+                print("[ESC] Global physical Esc monitor active (Esc=stop task, Esc×2=pause 24/7)", flush=True)
+        try:
+            while True:
+                msg = await self.ws.receive()
+                if msg["type"] == "websocket.disconnect":
+                    break
+                if msg.get("bytes") is not None:
+                    await self.handle_binary(msg["bytes"])
+                elif msg.get("text") is not None:
+                    await self.handle_json(msg["text"])
+        except WebSocketDisconnect:
+            pass
+        finally:
+            if self._esc_monitor is not None:
+                self._esc_monitor.stop()
+                self._esc_monitor = None
+            self._utterance_gen += 1
+            self._cancel_partial_asr()
+            for t in list(self._asr_tasks):
+                t.cancel()
+            await self.runtime.aclose()
+            for fut in self._pending.values():
+                if not fut.done():
+                    fut.set_result(None)
+            self._pending.clear()

@@ -1,0 +1,26 @@
+# Python / virtualenvs
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Swift / macOS build artifacts
+app/.build/
+app/build/
+.DS_Store
+
+# Runtime logs, recordings & session history
+runs/
+*.log
+.env
+.env.local
+
+# Release archives
+dist/
+*.zip
+*.dmg

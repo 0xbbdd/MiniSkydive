@@ -1,0 +1,1365 @@
+"""7x24 always-on streaming runtime with:
+a) No-CoT fast streaming model -> actions execute IMMEDIATELY line-by-line while tokens are still streaming.
+b) Post-action low-thinking model -> strict JSON deciding `task_completed`, `should_continue`, and `next_action_plan`.
+c) Shared 32K KV-cache memory (immutable system prompt + append-only timestamped screenshots/actions)
+   + persistent `history.txt` & `frames/` archive.
+"""
+from __future__ import annotations
+
+import asyncio
+import io
+import time
+from typing import Any, Awaitable, Callable
+
+from PIL import Image, ImageDraw
+
+from ..actions.bash_tool import parse_bash_directive, run_safe_bash
+from ..actions.executor import (
+    ActionExecutor,
+    DryRunExecutor,
+    MacOSExecutor,
+    capture_macos_screen,
+    check_macos_permissions,
+)
+from ..actions.parser import LineActionParser, match_instant_partial_prep, parse_action_line
+from ..audio.asr import FastASR, make_asr
+from ..audio.vad import StreamingVAD, make_vad
+from ..config import AppConfig
+from ..context.history_store import HistoryStore, parse_recall_directive
+from ..context.memory import SharedKVCacheMemory32K
+from ..llm.client import DualModeLLM, UnifiedDualModeLLM
+from ..types import ActionCommand, ActionResult, EngineEvent, ReflectionDecision, ScreenFrame, format_ts
+from .prompts import SHARED_SYSTEM_PROMPT
+from .reflector import PostActionReflector
+
+EventCallback = Callable[[EngineEvent], Awaitable[None] | None]
+_EARLY_PARTIAL_SAFE_VERBS = frozenset({"say", "open_app", "open_url", "move", "click", "double_click", "scroll", "wait", "noop"})
+
+
+class SkyDiveRuntime:
+    def __init__(
+        self,
+        cfg: AppConfig | None = None,
+        *,
+        llm: DualModeLLM | None = None,
+        asr: FastASR | None = None,
+        executor: ActionExecutor | None = None,
+        history: HistoryStore | None = None,
+        frame_provider: Callable[[int], ScreenFrame] | None = None,
+    ):
+        self.cfg = cfg or AppConfig()
+        self.history: HistoryStore = history or HistoryStore(self.cfg.context.runs_dir)
+        self._owns_llm = llm is None
+        self._owns_asr = asr is None
+        self.llm: DualModeLLM = llm or UnifiedDualModeLLM(self.cfg.llm, session_id=self.history.session_id)
+        self.asr: FastASR = asr or make_asr(self.cfg.asr)
+        self._custom_executor = executor is not None
+        self.executor: ActionExecutor = executor or (
+            DryRunExecutor() if self.cfg.agent.dry_run else MacOSExecutor(coord_space=self.cfg.agent.coord_space)
+        )
+        self.vad: StreamingVAD = make_vad(self.cfg.vad)
+        self.memory = SharedKVCacheMemory32K(SHARED_SYSTEM_PROMPT, self.cfg.context)
+        self.reflector = PostActionReflector(self.llm)
+        self._frame_provider = frame_provider
+
+        self._latest_frame: ScreenFrame | None = None
+        self._initial_frame_recorded: bool = False
+        self._frame_seq: int = 0
+        self._subscribers: set[asyncio.Queue[EngineEvent]] = set()
+        self._callbacks: list[EventCallback] = []
+
+        self._active_task: asyncio.Task[dict[str, Any]] | None = None
+        self._prefill_task: asyncio.Task[None] | None = None
+        self._server_len_checked: bool = False
+        self._current_goal: str | None = None
+        self._state: str = "idle"
+        self._cancel_event = asyncio.Event()
+        self._resume_event = asyncio.Event()
+        self._resume_event.set()  # set = running; cleared = soft-paused while user is speaking
+        self._last_reflection: ReflectionDecision | None = None
+        self._started_at = time.time()
+        self._tasks_processed = 0
+        self.last_action_finished_at: float = 0.0
+        self._pending_partial_text: str | None = None
+        self._early_instant_history: set[str] = set()
+        self._last_visual_seq_seen: int = -1
+        self._live_stream_notes: list[str] = []
+        self._live_stream_frame: ScreenFrame | None = None
+        self._live_stream_event = asyncio.Event()
+
+    @property
+    def session_id(self) -> str:
+        return self.history.session_id
+
+    @property
+    def is_idle(self) -> bool:
+        return self._state == "idle" and (self._active_task is None or self._active_task.done())
+
+    @staticmethod
+    def _annotate_pointer_marker(
+        frame: ScreenFrame | None,
+        step_results: list[ActionResult],
+        *,
+        coord_space: str = "pixel",
+    ) -> tuple[ScreenFrame | None, tuple[int, int] | None]:
+        """Draw a crisp red crosshair at the last pointer target for closed-loop visual servoing."""
+        if frame is None:
+            return None, None
+        pt: tuple[int, int] | None = None
+        for r in reversed(step_results):
+            v = r.command.verb.lower()
+            a = r.command.args
+            if v in ("click", "double_click", "right_click", "move", "scroll") and "x" in a and "y" in a:
+                pt = (int(a["x"]), int(a["y"]))
+                break
+            if v == "drag" and "x2" in a and "y2" in a:
+                pt = (int(a["x2"]), int(a["y2"]))
+                break
+        if pt is None:
+            return frame, None
+        try:
+            with Image.open(io.BytesIO(frame.jpeg_bytes)) as raw_im:
+                im = raw_im.convert("RGB")
+                w, h = im.size
+                if coord_space == "pixel":
+                    cx = max(0, min(w - 1, pt[0]))
+                    cy = max(0, min(h - 1, pt[1]))
+                else:
+                    cx = max(0, min(w - 1, int(round(pt[0] / 1000.0 * max(1, w - 1)))))
+                    cy = max(0, min(h - 1, int(round(pt[1] / 1000.0 * max(1, h - 1)))))
+                draw = ImageDraw.Draw(im)
+                rad = 14
+                # White outer halo + vivid red crosshair so it stays visible on both dark & light UIs
+                draw.ellipse((cx - rad - 1, cy - rad - 1, cx + rad + 1, cy + rad + 1), outline=(255, 255, 255), width=2)
+                draw.ellipse((cx - rad, cy - rad, cx + rad, cy + rad), outline=(255, 32, 32), width=3)
+                draw.line((cx - rad - 7, cy, cx + rad + 7, cy), fill=(255, 32, 32), width=2)
+                draw.line((cx, cy - rad - 7, cx, cy + rad + 7), fill=(255, 32, 32), width=2)
+                draw.ellipse((cx - 3, cy - 3, cx + 3, cy + 3), fill=(255, 32, 32))
+                buf = io.BytesIO()
+                im.save(buf, format="JPEG", quality=65)
+                return ScreenFrame(
+                    jpeg_bytes=buf.getvalue(),
+                    width=w,
+                    height=h,
+                    seq=frame.seq,
+                    ts=frame.ts,
+                    mime_type="image/jpeg",
+                ), pt
+        except Exception:
+            return frame, pt
+
+    @staticmethod
+    def _downscale_frame(frame: ScreenFrame, max_edge: int) -> ScreenFrame:
+        if max_edge <= 0 or max(frame.width, frame.height) <= max_edge:
+            return frame
+        try:
+            with Image.open(io.BytesIO(frame.jpeg_bytes)) as im:
+                im = im.convert("RGB")
+                w, h = im.size
+                if max(w, h) <= max_edge:
+                    return frame
+                scale = max_edge / float(max(w, h))
+                im = im.resize((max(1, int(w * scale)), max(1, int(h * scale))), Image.Resampling.LANCZOS)
+                buf = io.BytesIO()
+                im.save(buf, format="JPEG", quality=65)
+                return ScreenFrame(
+                    jpeg_bytes=buf.getvalue(),
+                    width=im.width,
+                    height=im.height,
+                    seq=frame.seq,
+                    ts=frame.ts,
+                    mime_type="image/jpeg",
+                )
+        except Exception:
+            return frame
+
+    # ----------------------------------------------------------------- events
+    def subscribe(self) -> asyncio.Queue[EngineEvent]:
+        q: asyncio.Queue[EngineEvent] = asyncio.Queue(maxsize=256)
+        self._subscribers.add(q)
+        return q
+
+    def unsubscribe(self, q: asyncio.Queue[EngineEvent]) -> None:
+        self._subscribers.discard(q)
+
+    def on_event(self, cb: EventCallback) -> None:
+        self._callbacks.append(cb)
+
+    async def _emit(self, kind: str, **data: Any) -> None:
+        ev = EngineEvent(kind, data)  # type: ignore[arg-type]
+        for q in list(self._subscribers):
+            if q.full():
+                try:
+                    q.get_nowait()
+                except asyncio.QueueEmpty:
+                    pass
+            q.put_nowait(ev)
+        for cb in list(self._callbacks):
+            r = cb(ev)
+            if asyncio.iscoroutine(r):
+                await r
+
+    # ------------------------------------------------------------------ state
+    def status(self) -> dict[str, Any]:
+        return {
+            "state": self._state,
+            "uptime_s": round(time.time() - self._started_at, 1),
+            "session_id": self.history.session_id,
+            "history_file": str(self.history.history_path),
+            "current_goal": self._current_goal,
+            "tasks_processed": self._tasks_processed,
+            "has_frame": self._latest_frame is not None,
+            "frame_seq": self._frame_seq,
+            "dialect": self.cfg.llm.dialect,
+            "model": self.cfg.llm.model,
+            "llm_base_url": self.cfg.llm.base_url,
+            "vad_backend": self.vad.backend_name,
+            "asr_mode": self.cfg.asr.mode,
+            "asr_endpoint": self.cfg.asr.endpoint,
+            "asr_model": self.cfg.asr.model,
+            "dry_run": self.cfg.agent.dry_run,
+            "auto_capture_screen": self.cfg.agent.auto_capture_screen,
+            "executor": type(self.executor).__name__,
+            "permissions": check_macos_permissions(),
+            "context": self.memory.stats(),
+            "last_reflection": self._last_reflection.model_dump() if self._last_reflection else None,
+        }
+
+    @property
+    def latest_frame(self) -> ScreenFrame | None:
+        return self._latest_frame
+
+    def set_mode(self, *, dry_run: bool | None = None, auto_capture_screen: bool | None = None) -> dict[str, Any]:
+        if dry_run is not None:
+            self.cfg.agent.dry_run = bool(dry_run)
+            if not self._custom_executor:
+                self.executor = (
+                    DryRunExecutor()
+                    if self.cfg.agent.dry_run
+                    else MacOSExecutor(coord_space=self.cfg.agent.coord_space)
+                )
+        if auto_capture_screen is not None:
+            self.cfg.agent.auto_capture_screen = bool(auto_capture_screen)
+        return {
+            "dry_run": self.cfg.agent.dry_run,
+            "auto_capture_screen": self.cfg.agent.auto_capture_screen,
+            "executor": type(self.executor).__name__,
+        }
+
+    def capture_now(self, label: str = "manual_capture") -> ScreenFrame:
+        if self._frame_provider is not None:
+            self._frame_seq += 1
+            f = self._frame_provider(self._frame_seq)
+        else:
+            self._frame_seq += 1
+            f = capture_macos_screen(
+                max_edge=self.cfg.agent.watch_max_edge,
+                jpeg_quality=self.cfg.agent.jpeg_quality,
+                seq=self._frame_seq,
+            )
+        saved = self.history.save_frame(f, label=label)
+        self._latest_frame = saved
+        self._notify_frame_sync(saved, label)
+        return saved
+
+    def _notify_frame_sync(self, frame: ScreenFrame, label: str) -> None:
+        try:
+            loop = asyncio.get_running_loop()
+            loop.create_task(
+                self._emit(
+                    "frame.captured",
+                    seq=frame.seq,
+                    width=frame.width,
+                    height=frame.height,
+                    label=label,
+                    saved_path=frame.saved_path,
+                )
+            )
+        except RuntimeError:
+            pass
+
+    def update_frame(
+        self,
+        jpeg_bytes: bytes,
+        width: int,
+        height: int,
+        *,
+        mime_type: str = "image/jpeg",
+        label: str = "screen",
+    ) -> ScreenFrame:
+        self._frame_seq += 1
+        raw_frame = ScreenFrame(
+            jpeg_bytes=jpeg_bytes,
+            width=width,
+            height=height,
+            seq=self._frame_seq,
+            mime_type=mime_type,
+        )
+        saved = self.history.save_frame(raw_frame, label=label)
+        self._latest_frame = saved
+        self._notify_frame_sync(saved, label)
+        return saved
+
+    def _capture_if_enabled(self, label: str) -> ScreenFrame | None:
+        if self._frame_provider is not None:
+            self._frame_seq += 1
+            f = self._frame_provider(self._frame_seq)
+            saved = self.history.save_frame(f, label=label)
+            self._latest_frame = saved
+            self._notify_frame_sync(saved, label)
+            return saved
+        if self.cfg.agent.auto_capture_screen:
+            try:
+                self._frame_seq += 1
+                f = capture_macos_screen(
+                    max_edge=self.cfg.agent.watch_max_edge,
+                    jpeg_quality=self.cfg.agent.jpeg_quality,
+                    seq=self._frame_seq,
+                )
+                saved = self.history.save_frame(f, label=label)
+                self._latest_frame = saved
+                self._notify_frame_sync(saved, label)
+                return saved
+            except Exception:
+                return self._latest_frame
+        return self._latest_frame
+
+    # ----------------------------------------------------------------- intake
+    async def feed_audio_pcm(self, pcm16: bytes, sample_rate: int | None = None) -> list[dict[str, Any]]:
+        rate = sample_rate or self.cfg.vad.sample_rate
+        triggered: list[dict[str, Any]] = []
+        for ev in self.vad.feed(pcm16):
+            if ev.kind == "speech_start":
+                await self._emit("vad.speech_start", duration_ms=round(ev.duration_ms, 1), prob=ev.speech_prob)
+            elif ev.kind == "speech_end":
+                await self._emit("vad.speech_end", duration_ms=round(ev.duration_ms, 1))
+                try:
+                    asr_ev = await self.asr.transcribe(ev.pcm, rate)
+                except Exception as exc:
+                    await self._emit("error", stage="asr", message=f"ASR failed ({self.cfg.asr.endpoint}): {exc}")
+                    continue
+                await self._emit("asr.final", text=asr_ev.text, elapsed_ms=round(asr_ev.elapsed_ms, 1))
+                if asr_ev.text.strip():
+                    info = await self.submit_text(asr_ev.text, source="voice", wait=False)
+                    triggered.append({"text": asr_ev.text, **info})
+        return triggered
+
+    async def flush_audio(self, sample_rate: int | None = None) -> list[dict[str, Any]]:
+        rate = sample_rate or self.cfg.vad.sample_rate
+        triggered: list[dict[str, Any]] = []
+        for ev in self.vad.flush():
+            if ev.kind == "speech_end":
+                await self._emit("vad.speech_end", duration_ms=round(ev.duration_ms, 1))
+                try:
+                    asr_ev = await self.asr.transcribe(ev.pcm, rate)
+                except Exception as exc:
+                    await self._emit("error", stage="asr", message=f"ASR failed ({self.cfg.asr.endpoint}): {exc}")
+                    continue
+                await self._emit("asr.final", text=asr_ev.text, elapsed_ms=round(asr_ev.elapsed_ms, 1))
+                if asr_ev.text.strip():
+                    info = await self.submit_text(asr_ev.text, source="voice", wait=False)
+                    triggered.append({"text": asr_ev.text, **info})
+        return triggered
+
+    def set_soft_pause(self, paused: bool) -> None:
+        """Pause/resume action dispatch immediately when user starts speaking (barge-in) without losing KV cache."""
+        if paused:
+            self._resume_event.clear()
+        else:
+            self._resume_event.set()
+
+    async def stop_current(self, reason: str = "user_stop") -> None:
+        self._cancel_event.set()
+        self._resume_event.set()  # unblock any paused worker so cancellation finishes immediately
+        task = self._active_task
+        if task is not None and not task.done():
+            self._state = "stopping"
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        self._active_task = None
+        self._current_goal = None
+        self._state = "idle"
+        self._cancel_event.clear()
+        await self._emit("task.stopped", reason=reason)
+
+    async def submit_text(
+        self,
+        text: str,
+        *,
+        source: str = "text",
+        wait: bool = True,
+    ) -> dict[str, Any]:
+        goal = text.strip()
+        if not goal:
+            raise ValueError("empty input text")
+
+        if self._prefill_task is not None and not self._prefill_task.done():
+            self._prefill_task.cancel()
+            await asyncio.gather(self._prefill_task, return_exceptions=True)
+            self._prefill_task = None
+        if self._active_task is not None and not self._active_task.done():
+            await self.stop_current(reason="superseded_by_new_input")
+
+        self._cancel_event.clear()
+        self._resume_event.set()
+        self._pending_partial_text = None
+        self._early_instant_history.clear()
+        self._live_stream_notes.clear()
+        self._live_stream_frame = None
+        self._live_stream_event.clear()
+        self._current_goal = goal
+        self._state = "running"
+        self.history.log_user_input(goal, source=source)
+        await self._emit("input.accepted", source=source, text=goal)
+        self._active_task = asyncio.create_task(self._run_goal(goal, source=source))
+        if wait:
+            return await self._active_task
+        return {"status": "started", "goal": goal, "source": source}
+
+    async def submit_partial_speech(
+        self,
+        partial_text: str,
+        *,
+        wait: bool = False,
+        allow_instant_match: bool = True,
+    ) -> dict[str, Any]:
+        """Speculatively run 1 safe preparatory action while the user is still speaking.
+
+        1) Zero-LLM instant fast-path (<5ms) for unambiguous reversible `open_app` / `open_url`.
+        2) Otherwise runs a fast LLM speculative step (reusing fresh cached frame to avoid re-upload).
+        3) If an earlier LLM partial is still running, queues the newest partial instead of dropping it.
+        """
+        text = partial_text.strip()
+        if not self.cfg.agent.early_action_on_partial or not text:
+            return {"status": "skipped", "reason": "disabled_or_empty"}
+
+        # 1. Zero-LLM (<5ms) instant pre-launch for unambiguous app/site open commands
+        instant_cmd = match_instant_partial_prep(text) if allow_instant_match else None
+        if instant_cmd is not None:
+            sig = instant_cmd.raw.lower()
+            if sig in self._early_instant_history:
+                return {"status": "early_noop", "partial": text, "reason": "already_opened"}
+            self._early_instant_history.add(sig)
+            self._pending_partial_text = None
+            if self._active_task is not None and not self._active_task.done() and self._state == "early_acting":
+                await self.stop_current(reason="superseded_by_instant_partial")
+            self.history.log_user_input(text, source="voice_partial")
+            await self._emit("action.emit", step=1, raw=instant_cmd.raw, verb=instant_cmd.verb, args=instant_cmd.args)
+            res = await self.executor.execute(instant_cmd, self._latest_frame)
+            await self._emit("action.result", step=1, **res.to_dict())
+            self.history.log_actions(1, instant_cmd.raw, [res])
+            evicted = self.memory.append_user(
+                f"[MODE: FAST_ACTION]\nTrigger: partial_speech (instant pre-launch)\n"
+                f"Partial user speech: {text}",
+                frame=None,
+                tag="fast_partial_instant",
+            )
+            if evicted:
+                st = self.memory.stats()
+                self.history.log_eviction(st["evicted_turns"], st["kept_turns"], st["estimated_tokens"])
+            self.memory.append_assistant(instant_cmd.raw, tag="fast_partial_instant_reply")
+            self.last_action_finished_at = time.monotonic()
+            print(f"[EARLY INSTANT] {res.elapsed_ms:.1f}ms -> {instant_cmd.raw}", flush=True)
+            return {"status": "early_acted", "partial": text, "instant": True, "actions": [res.to_dict()]}
+
+        # 2. If an earlier LLM partial is still in-flight, queue the newest partial so it fires right after
+        if self._state == "early_acting" and self._active_task is not None and not self._active_task.done():
+            self._pending_partial_text = text
+            return {"status": "queued", "partial": text}
+
+        if self._prefill_task is not None and not self._prefill_task.done():
+            self._prefill_task.cancel()
+            await asyncio.gather(self._prefill_task, return_exceptions=True)
+            self._prefill_task = None
+        if self._active_task is not None and not self._active_task.done():
+            await self.stop_current(reason="superseded_by_partial_speech")
+
+        self._cancel_event.clear()
+        self._resume_event.set()
+        self._pending_partial_text = None
+        self._current_goal = f"[partial] {text}"
+        self._state = "early_acting"
+        self.history.log_user_input(text, source="voice_partial")
+        self._active_task = asyncio.create_task(
+            self._run_goal(text, source="voice_partial", early_partial=True)
+        )
+        if wait:
+            return await self._active_task
+        return {"status": "early_started", "partial": text}
+
+    def _ingest_live_frame(self, frame: ScreenFrame, *, label: str) -> ScreenFrame:
+        """Downscale, deduplicate, sequence, and archive a live stream frame consistently."""
+        compact = self._downscale_frame(frame, self.cfg.agent.watch_max_edge)
+        if self._latest_frame is not None and compact.jpeg_bytes == self._latest_frame.jpeg_bytes:
+            return self._latest_frame
+        self._frame_seq += 1
+        sequenced = ScreenFrame(
+            jpeg_bytes=compact.jpeg_bytes,
+            width=compact.width,
+            height=compact.height,
+            seq=self._frame_seq,
+            ts=compact.ts,
+            mime_type=compact.mime_type,
+        )
+        saved = self.history.save_frame(sequenced, label=label)
+        self._latest_frame = saved
+        return saved
+
+    def push_live_stream_update(
+        self,
+        *,
+        speech: str | None = None,
+        frame: ScreenFrame | None = None,
+        change_ratio: float = 0.0,
+    ) -> None:
+        """Feed live incremental speech or visual screen changes directly into an active inference loop."""
+        updated = False
+        if speech and speech.strip():
+            self._live_stream_notes.append(f"Live partial speech: {speech.strip()}")
+            updated = True
+        if frame is not None:
+            self._live_stream_frame = frame
+            if change_ratio > 0:
+                self._live_stream_notes.append(f"Live screen changed ({change_ratio * 100:.1f}%, seq={frame.seq})")
+            updated = True
+        if len(self._live_stream_notes) > 8:
+            self._live_stream_notes = self._live_stream_notes[-8:]
+        if updated:
+            self._live_stream_event.set()
+
+    async def submit_screen_watch(
+        self,
+        frame: ScreenFrame,
+        *,
+        change_ratio: float = 0.0,
+        wait: bool = False,
+    ) -> dict[str, Any]:
+        """Proactively inspect a significant screen change ONLY when idle and user is silent."""
+        if not self.is_idle or self.vad.in_speech:
+            return {"status": "skipped", "reason": "busy_or_speaking"}
+
+        if self._prefill_task is not None and not self._prefill_task.done():
+            self._prefill_task.cancel()
+            await asyncio.gather(self._prefill_task, return_exceptions=True)
+            self._prefill_task = None
+
+        self._cancel_event.clear()
+        self._resume_event.set()
+        self._current_goal = "[proactive screen watch]"
+        self._state = "watching"
+        self._active_task = asyncio.create_task(
+            self._run_goal(
+                "Observe screen change and assist proactively only if needed",
+                source="screen_watch",
+                proactive_watch=True,
+                watch_frame=frame,
+                change_ratio=change_ratio,
+            )
+        )
+        if wait:
+            return await self._active_task
+        return {"status": "watching", "change_ratio": round(change_ratio, 4)}
+
+    def _schedule_background_prefill(self) -> None:
+        """After model output finishes & window rolled over, warm-prefill the new compacted prefix in background."""
+        if not self.cfg.context.prefill_on_rollover or not self.memory.needs_prefill:
+            return
+        if not hasattr(self.llm, "prefill_cache"):
+            return
+        if self._prefill_task is not None and not self._prefill_task.done():
+            return
+
+        async def _run_prefill() -> None:
+            try:
+                msgs = self.memory.messages()
+                elapsed_ms = await self.llm.prefill_cache(msgs)  # type: ignore[attr-defined]
+                self.memory.mark_prefilled(elapsed_ms)
+                st = self.memory.stats()
+                print(
+                    f"[PREFILL] Warmed rolled-over prefix ({st['estimated_tokens']} est tokens, "
+                    f"epoch={st['prefix_epoch']}) in {elapsed_ms:.1f}ms",
+                    flush=True,
+                )
+                await self._emit("context.prefilled", elapsed_ms=round(elapsed_ms, 1), **st)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                print(f"[PREFILL WARN] {exc}", flush=True)
+
+        self._prefill_task = asyncio.create_task(_run_prefill())
+
+    # ------------------------------------------------------------ core loop
+    async def _run_goal(
+        self,
+        goal: str,
+        *,
+        source: str,
+        proactive_watch: bool = False,
+        watch_frame: ScreenFrame | None = None,
+        change_ratio: float = 0.0,
+        early_partial: bool = False,
+    ) -> dict[str, Any]:
+        if not self._server_len_checked:
+            self._server_len_checked = True
+            if hasattr(self.llm, "detect_max_model_len"):
+                srv_len = await self.llm.detect_max_model_len()  # type: ignore[attr-defined]
+                eff = self.memory.set_server_max_model_len(srv_len)
+                if srv_len is not None:
+                    print(
+                        f"[CONTEXT] Configured={self.cfg.context.max_tokens}, "
+                        f"server_max_model_len={srv_len} -> effective_window={eff}",
+                        flush=True,
+                    )
+
+        if not proactive_watch:
+            self._tasks_processed += 1
+            await self._emit("task.started", goal=goal, source=source)
+
+        # Capture/prepare initial screenshot for this turn
+        if proactive_watch and watch_frame is not None:
+            compact = self._downscale_frame(watch_frame, self.cfg.agent.watch_max_edge)
+            self._frame_seq += 1
+            compact = ScreenFrame(
+                jpeg_bytes=compact.jpeg_bytes,
+                width=compact.width,
+                height=compact.height,
+                seq=self._frame_seq,
+                ts=compact.ts,
+                mime_type=compact.mime_type,
+            )
+            initial_frame = self.history.save_frame(compact, label="watch")
+            self._latest_frame = initial_frame
+        elif early_partial:
+            # If the screen visually changed since the last frame seen by the model, capture the fresh live frame
+            # (so real-time visual motion is visible mid-speech); otherwise reuse cached frame for zero re-upload latency!
+            fresh_needed = (
+                self._latest_frame is None
+                or (time.time() - self._latest_frame.ts) >= 5.0
+                or (self._frame_provider is not None and self._latest_frame.seq != self._last_visual_seq_seen)
+            )
+            if self._frame_provider is not None:
+                cand = self._frame_provider(self._frame_seq + 1)
+                if cand is not None and (
+                    self._latest_frame is None
+                    or cand.jpeg_bytes != self._latest_frame.jpeg_bytes
+                ):
+                    initial_frame = self._capture_if_enabled("initial")
+                else:
+                    initial_frame = self._latest_frame if not fresh_needed else self._capture_if_enabled("initial")
+            else:
+                initial_frame = self._latest_frame if not fresh_needed else self._capture_if_enabled("initial")
+        elif self._frame_provider is not None or self.cfg.agent.auto_capture_screen or self._latest_frame is None:
+            initial_frame = self._capture_if_enabled("initial")
+        else:
+            initial_frame = self._latest_frame
+
+        step = 0
+        burst_steps = 0
+        all_steps: list[dict[str, Any]] = []
+        burst_action_results: list[ActionResult] = []
+        any_gui_executed_in_task = False
+        active_plan = ""
+        recalled_history = ""
+        pending_fast_frame: ScreenFrame | None = None
+        pending_fast_summary = ""
+        recent_signatures: list[str] = []
+        consecutive_waits = 0
+        from_reflect = False
+        post_think_frames: list[ScreenFrame] = []
+        final_status = "max_steps"
+        acted_any = (not proactive_watch) and (not early_partial)
+
+        def _detect_cycle(sigs: list[str]) -> int:
+            """Return cycle length (1, 2, or 3) if recent actions are repeating/oscillating, else 0."""
+            for k in (1, 2, 3):
+                if len(sigs) >= 2 * k and sigs[-k:] == sigs[-2 * k : -k]:
+                    return k
+            return 0
+
+        try:
+            while step < self.cfg.agent.max_steps_per_task:
+                if self._cancel_event.is_set():
+                    final_status = "stopped"
+                    break
+                step += 1
+                burst_steps += 1
+
+                # ============================================================
+                # (a) FAST NO-COT ACTION PHASE (Closed Loop):
+                #     Appends a user turn onto the shared append-only 128K memory
+                #     -> 100% KV-cache prefix hit in the `chat` tree.
+                #     Streams tokens & executes actions line-by-line immediately,
+                #     then receives the updated screenshot directly until it
+                #     stops outputting actions (`done`/`noop`/empty) or hits
+                #     `fast_burst_max_steps`!
+                # ============================================================
+                attach_frame: ScreenFrame | None = None
+                pin_turn = False
+
+                def _res_note(fr: ScreenFrame | None) -> str:
+                    if fr is None:
+                        return ""
+                    if self.cfg.agent.coord_space == "pixel":
+                        return f"Screenshot resolution: {fr.width}x{fr.height} pixels (X in 0..{fr.width}, Y in 0..{fr.height}).\n"
+                    return "Coordinates: normalized 0..1000.\n"
+
+                if step == 1 and early_partial:
+                    attach_frame = initial_frame
+                    pin_turn = False
+                    fast_user_text = (
+                        f"[MODE: FAST_ACTION]\n"
+                        f"Timestamp: {format_ts()}\n"
+                        f"Trigger: partial_speech (live streaming audio + screen — user is still speaking)\n"
+                        f"Partial utterance so far: {goal}\n"
+                        f"{_res_note(attach_frame)}"
+                        "Evaluate the live partial speech together with the current screen and ongoing conversation. "
+                        "If an immediate response is warranted right now, emit ONE safe action (`say \"...\"` for a timely reply, "
+                        "or a reversible prep action like `open_app`, `open_url`, `scroll`, `click`). "
+                        "Emit `noop` if still incomplete, nothing needs action yet, or the intent is destructive/irreversible."
+                    )
+                elif step == 1 and proactive_watch:
+                    attach_frame = initial_frame
+                    pin_turn = False
+                    fast_user_text = (
+                        f"[MODE: FAST_ACTION]\n"
+                        f"Timestamp: {format_ts()}\n"
+                        f"Trigger: proactive_screen_change (changed_area={change_ratio * 100:.1f}%)\n"
+                        f"{_res_note(attach_frame)}"
+                        "The screen changed while you are observing live. Inspect the updated visual state in the context of the ongoing conversation.\n"
+                        "Output ONLY `noop` for unrelated normal activity, or emit `say \"...\"` / ONE action immediately if the visual change calls for a response."
+                    )
+                elif step == 1 and not self._initial_frame_recorded:
+                    attach_frame = initial_frame
+                    pin_turn = True
+                    self._initial_frame_recorded = True
+                    frame_info = (
+                        f"Initial screenshot seq={attach_frame.seq} captured at {attach_frame.ts_str} "
+                        f"(archived in {self.history.history_path})."
+                        if attach_frame is not None
+                        else f"History archived in {self.history.history_path}."
+                    )
+                    fast_user_text = (
+                        f"[MODE: FAST_ACTION]\n"
+                        f"Timestamp: {format_ts()}\n"
+                        f"User request ({source}): {goal}\n"
+                        f"{frame_info}\n"
+                        f"{_res_note(attach_frame)}"
+                        f"Step: {step}/{self.cfg.agent.max_steps_per_task}\n"
+                        "Emit EXACTLY ONE executable command line (or `say \"...\"` + `done` if no GUI action is needed; no thinking, no prose)."
+                    )
+                elif step == 1:
+                    attach_frame = initial_frame
+                    fast_user_text = (
+                        f"[MODE: FAST_ACTION]\n"
+                        f"Timestamp: {format_ts()}\n"
+                        f"New user request ({source}): {goal}\n"
+                        f"{_res_note(attach_frame)}"
+                        f"Step: {step}/{self.cfg.agent.max_steps_per_task}\n"
+                        "Emit EXACTLY ONE executable command line (or `say \"...\"` + `done` if no GUI action is needed; no thinking, no prose)."
+                    )
+                elif not from_reflect:
+                    # Fast closed-loop continuation: feed the freshly captured post-action screenshot
+                    # AND any live audio/visual stream updates that arrived while acting!
+                    if self._live_stream_frame is not None:
+                        attach_frame = self._ingest_live_frame(self._live_stream_frame, label=f"live_step_{step}")
+                        self._live_stream_frame = None
+                    else:
+                        attach_frame = pending_fast_frame
+                    pending_fast_frame = None
+                    stream_notes = ""
+                    if self._live_stream_notes:
+                        stream_notes = "Live stream updates:\n- " + "\n- ".join(self._live_stream_notes) + "\n"
+                        self._live_stream_notes.clear()
+                    plan_line = f"Active plan from planner: {active_plan}\n" if active_plan else ""
+                    fast_user_text = (
+                        f"[MODE: FAST_ACTION]\n"
+                        f"Timestamp: {format_ts()}\n"
+                        f"Goal: {goal}\n"
+                        f"{_res_note(attach_frame)}"
+                        f"Step: {step}/{self.cfg.agent.max_steps_per_task} (fast {burst_steps}/{self.cfg.agent.fast_burst_max_steps})\n"
+                        f"Previous action: {pending_fast_summary}\n"
+                        f"{stream_notes}"
+                        f"{plan_line}"
+                        "Inspect the updated screenshot and any live stream updates. Emit EXACTLY ONE next executable command line to advance the goal/plan, "
+                        "or emit `done \"brief summary\"` if the goal is complete (no thinking, no prose)."
+                    )
+                    pending_fast_summary = ""
+                else:
+                    # Previous reflect turn already appended the pre-think screenshot & JSON plan.
+                    # If the screen kept changing in real time while planning, attach the freshest post-think
+                    # live frame so the fast executor never acts on a stale pre-think screen state!
+                    from_reflect = False
+                    if self._live_stream_frame is not None:
+                        fresh = self._ingest_live_frame(self._live_stream_frame, label=f"after_think_{step}")
+                        self._live_stream_frame = None
+                        if not post_think_frames or fresh.seq != post_think_frames[-1].seq:
+                            post_think_frames.append(fresh)
+                    think_update_note = ""
+                    if post_think_frames:
+                        attach_frame = post_think_frames[-1]
+                        seq_span = (
+                            f"seq={post_think_frames[0].seq}..{post_think_frames[-1].seq}"
+                            if len(post_think_frames) > 1
+                            else f"seq={attach_frame.seq}"
+                        )
+                        think_update_note = (
+                            f"Live screen updated while planning ({len(post_think_frames)} frame(s) archived: {seq_span}). "
+                            "Verify the latest live screenshot below before acting (re-ground coordinates or adapt if the scene moved).\n"
+                        )
+                        post_think_frames = []
+                    stream_notes = ""
+                    if self._live_stream_notes:
+                        stream_notes = "Live stream updates during planning:\n- " + "\n- ".join(self._live_stream_notes) + "\n"
+                        self._live_stream_notes.clear()
+                    recall_block = (
+                        f"\nRecalled excerpts from {self.history.history_path}:\n{recalled_history}\n"
+                        if recalled_history
+                        else "\n"
+                    )
+                    fast_user_text = (
+                        f"[MODE: FAST_ACTION]\n"
+                        f"Timestamp: {format_ts()}\n"
+                        f"Goal: {goal}\n"
+                        f"{_res_note(attach_frame)}"
+                        f"Step: {step}/{self.cfg.agent.max_steps_per_task}\n"
+                        f"{think_update_note}"
+                        f"{stream_notes}"
+                        f"Execute the planner's next_action_plan: {active_plan}"
+                        f"{recall_block}"
+                        "Emit EXACTLY ONE executable command line immediately (no thinking, no prose)."
+                    )
+                    recalled_history = ""
+
+                if attach_frame is not None:
+                    self._last_visual_seq_seen = attach_frame.seq
+                evicted_fast = self.memory.append_user(
+                    fast_user_text,
+                    frame=attach_frame,
+                    tag="initial_fast_action" if pin_turn else f"fast_prompt_step_{step}",
+                    pinned=pin_turn,
+                )
+                if evicted_fast:
+                    st = self.memory.stats()
+                    self.history.log_eviction(st["evicted_turns"], st["kept_turns"], st["estimated_tokens"])
+
+                action_messages = self.memory.messages()
+
+                parser = LineActionParser()
+                raw_chunks: list[str] = []
+                step_results: list[ActionResult] = []
+                cmd_queue: asyncio.Queue[ActionCommand | None] = asyncio.Queue()
+
+                async def executor_worker() -> None:
+                    while True:
+                        cmd = await cmd_queue.get()
+                        if cmd is None:
+                            return
+                        if not self._resume_event.is_set():
+                            try:
+                                await asyncio.wait_for(self._resume_event.wait(), timeout=6.0)
+                            except TimeoutError:
+                                self._resume_event.set()
+                        if self._cancel_event.is_set():
+                            continue
+                        if early_partial and cmd.verb.lower() not in _EARLY_PARTIAL_SAFE_VERBS:
+                            res = ActionResult(
+                                command=cmd,
+                                ok=True,
+                                error="deferred_until_final_speech",
+                                elapsed_ms=0.0,
+                                simulated=True,
+                            )
+                            step_results.append(res)
+                            continue
+                        await self._emit("action.emit", step=step, raw=cmd.raw, verb=cmd.verb, args=cmd.args)
+                        if cmd.verb == "wait":
+                            # Event-driven interruptible wait: wakes immediately (<1ms) if new live audio OR screen change arrives!
+                            t_w0 = time.perf_counter()
+                            wait_ms = max(50, min(int(cmd.args.get("ms", 500)), 2500))
+                            if not self._live_stream_notes and self._live_stream_frame is None:
+                                self._live_stream_event.clear()
+                                try:
+                                    await asyncio.wait_for(self._live_stream_event.wait(), timeout=wait_ms / 1000.0)
+                                except TimeoutError:
+                                    pass
+                            res = ActionResult(
+                                command=cmd,
+                                ok=True,
+                                elapsed_ms=(time.perf_counter() - t_w0) * 1000.0,
+                            )
+                        else:
+                            res = await self.executor.execute(cmd, self._latest_frame)
+                        step_results.append(res)
+                        await self._emit("action.result", step=step, **res.to_dict())
+                        if cmd.verb == "say" and str(cmd.args.get("text", "")).strip():
+                            await self._emit("assistant.reply", step=step, source="fast", text=str(cmd.args["text"]).strip())
+
+                worker = asyncio.create_task(executor_worker())
+                try:
+                    async for delta in self.llm.stream_fast_action(action_messages):
+                        if self._cancel_event.is_set():
+                            break
+                        raw_chunks.append(delta)
+                        for cmd in parser.feed(delta):
+                            cmd_queue.put_nowait(cmd)
+                    if not self._cancel_event.is_set():
+                        for cmd in parser.flush():
+                            cmd_queue.put_nowait(cmd)
+                    cmd_queue.put_nowait(None)
+                    await worker
+                except BaseException:
+                    worker.cancel()
+                    await asyncio.gather(worker, return_exceptions=True)
+                    # Lossless interrupt commit: record already-executed lines so KV cache & action state stay intact!
+                    executed_lines = [r.command.raw for r in step_results]
+                    partial_reply = (
+                        "\n".join(executed_lines) + "\n# interrupted by user"
+                        if executed_lines
+                        else "# interrupted by user before any action executed"
+                    )
+                    self.history.log_actions(step, partial_reply, step_results, ttft_ms=self.llm.last_ttft_ms)
+                    self.memory.append_assistant(partial_reply, tag=f"fast_interrupted_step_{step}")
+                    raise
+
+                if self._cancel_event.is_set():
+                    final_status = "stopped"
+                    break
+
+                fast_usage = dict(self.llm.last_usage)
+                self.memory.record_usage(fast_usage)
+                raw_action_text = "".join(raw_chunks).strip() or "noop"
+                self.history.log_actions(step, raw_action_text, step_results, ttft_ms=self.llm.last_ttft_ms)
+
+                # Pure append of fast-action assistant reply -> keeps prefix 100% intact for low-think reflector!
+                self.memory.append_assistant(raw_action_text, tag=f"fast_reply_step_{step}")
+
+                # Early partial-speech speculative step: execute at most 1 safe prep action,
+                # capture the updated post-action frame, and return immediately without slow reflection.
+                if early_partial:
+                    executed_safe = [
+                        r for r in step_results
+                        if r.command.verb.lower() in _EARLY_PARTIAL_SAFE_VERBS
+                        and r.command.verb.lower() != "noop"
+                        and not r.error
+                    ]
+                    if executed_safe:
+                        acted_any = True
+                        if self.cfg.agent.post_action_settle_ms > 0 and not self.cfg.agent.dry_run:
+                            await asyncio.sleep(self.cfg.agent.post_action_settle_ms / 1000.0)
+                        self._capture_if_enabled("after_early_action")
+                        final_status = "early_acted"
+                    else:
+                        final_status = "early_noop"
+                    all_steps.append({
+                        "step": step,
+                        "fast_ttft_ms": round(self.llm.last_ttft_ms, 1) if self.llm.last_ttft_ms is not None else None,
+                        "fast_usage": fast_usage,
+                        "actions": [r.to_dict() for r in step_results],
+                        "reflection": None,
+                    })
+                    break
+
+                # Proactive screen watch returning `noop` silently stores the screen frame in 128K memory
+                # and skips the slow reflector completely (zero UI flicker, zero extra latency).
+                has_real_action = any(r.command.verb != "noop" for r in step_results)
+                if proactive_watch and step == 1 and not has_real_action:
+                    final_status = "noop"
+                    all_steps.append({
+                        "step": step,
+                        "fast_ttft_ms": round(self.llm.last_ttft_ms, 1) if self.llm.last_ttft_ms is not None else None,
+                        "fast_usage": fast_usage,
+                        "actions": [r.to_dict() for r in step_results],
+                        "reflection": None,
+                    })
+                    break
+
+                if proactive_watch and step == 1 and has_real_action:
+                    acted_any = True
+                    self._state = "running"
+                    self._tasks_processed += 1
+                    first_summary = next((r.command.raw for r in step_results if r.command.verb != "noop"), "Proactive assist")
+                    await self._emit("task.started", goal=f"[Proactive] {first_summary[:80]}", source="screen_watch")
+
+                had_gui_action = any(r.command.verb not in ("say", "done", "noop", "escalate") for r in step_results)
+                is_pure_wait = bool(step_results) and all(r.command.verb == "wait" for r in step_results)
+                fast_escalated = any(r.command.verb == "escalate" for r in step_results)
+                if had_gui_action:
+                    any_gui_executed_in_task = True
+                if had_gui_action and not is_pure_wait and self.cfg.agent.post_action_settle_ms > 0 and not self.cfg.agent.dry_run:
+                    await asyncio.sleep(self.cfg.agent.post_action_settle_ms / 1000.0)
+
+                post_frame = self._capture_if_enabled(f"after_step_{step}") if had_gui_action else None
+                marker_pt: tuple[int, int] | None = None
+                if post_frame is not None and had_gui_action and not is_pure_wait:
+                    post_frame, marker_pt = self._annotate_pointer_marker(
+                        post_frame,
+                        step_results,
+                        coord_space=self.cfg.agent.coord_space,
+                    )
+                burst_action_results.extend(step_results)
+
+                step_signature = "|".join(r.command.raw.strip().lower() for r in step_results)
+                if is_pure_wait:
+                    # Consecutive `wait` steps are normal when observing live motion; do not trigger
+                    # pointer-oscillation cycle detection until 6 consecutive waits with no action.
+                    consecutive_waits += 1
+                    cycle_len = 0
+                    repeated_same_action = consecutive_waits >= 6
+                else:
+                    consecutive_waits = 0
+                    if had_gui_action and step_signature:
+                        recent_signatures.append(step_signature)
+                        if len(recent_signatures) > 8:
+                            recent_signatures = recent_signatures[-8:]
+                    cycle_len = _detect_cycle(recent_signatures) if had_gui_action else 0
+                    repeated_same_action = cycle_len > 0
+
+                fast_emitted_done = any(r.command.verb == "done" for r in step_results)
+                fast_stopped = (
+                    (not step_results)
+                    or fast_emitted_done
+                    or fast_escalated
+                    or (not had_gui_action)
+                    or repeated_same_action
+                    or (burst_steps >= max(1, self.cfg.agent.fast_burst_max_steps))
+                    or (step >= self.cfg.agent.max_steps_per_task)
+                )
+
+                if not fast_stopped:
+                    # Keep running in the ultra-fast no-CoT closed loop until Fast finishes, loops, or hits burst cap!
+                    pending_fast_frame = post_frame
+                    summary = "; ".join(
+                        f"{r.command.raw} -> {'OK' if r.ok else f'ERR({r.error})'}" for r in step_results
+                    )
+                    if marker_pt is not None:
+                        summary += f" (red crosshair marks exact landing point {marker_pt[0]}, {marker_pt[1]})"
+                    pending_fast_summary = summary
+                    from_reflect = False
+                    all_steps.append({
+                        "step": step,
+                        "fast_ttft_ms": round(self.llm.last_ttft_ms, 1) if self.llm.last_ttft_ms is not None else None,
+                        "fast_usage": fast_usage,
+                        "actions": [r.to_dict() for r in step_results],
+                        "reflection": None,
+                    })
+                    continue
+
+                # Smart reflection policy:
+                #   - Skip slow thinking ONLY for pure non-GUI replies (`say`/Q&A with zero GUI actions).
+                #   - For ANY task that executed GUI actions (or had errors/loops/empty stop), ALWAYS call
+                #     the Slow Planner/Verifier once the fast loop stops so complex tasks never end prematurely!
+                had_error = any(not r.ok for r in burst_action_results)
+                hit_burst_cap = (burst_steps >= max(1, self.cfg.agent.fast_burst_max_steps)) and not fast_emitted_done
+                empty_stop = not step_results
+                fast_gave_up_noop = (not has_real_action) and (not proactive_watch)
+                needs_reflect = (
+                    self.cfg.agent.reflect_mode.lower() == "always"
+                    or any_gui_executed_in_task
+                    or fast_escalated
+                    or fast_gave_up_noop
+                    or had_error
+                    or repeated_same_action
+                    or hit_burst_cap
+                    or empty_stop
+                )
+
+                if not needs_reflect:
+                    all_steps.append({
+                        "step": step,
+                        "fast_ttft_ms": round(self.llm.last_ttft_ms, 1) if self.llm.last_ttft_ms is not None else None,
+                        "fast_usage": fast_usage,
+                        "actions": [r.to_dict() for r in step_results],
+                        "reflection": None,
+                    })
+                    final_status = "completed"
+                    break
+
+                # ============================================================
+                # (b) POST-BURST LOW-THINK PLANNER & VERIFIER PHASE:
+                #     Verifies completion quality and produces an ordered
+                #     milestone plan that persists across the next fast burst!
+                #     Records changed live frames in background while thinking
+                #     so real-time dynamic apps/games have ZERO visual blind spots.
+                # ============================================================
+                if cycle_len > 0:
+                    loop_note = (
+                        f"Fast executor entered a {cycle_len}-step repeating loop ({' -> '.join(recent_signatures[-cycle_len:])}). "
+                        "Abandon this failing sequence and choose a completely different strategy toward the main goal."
+                    )
+                elif consecutive_waits >= 6:
+                    loop_note = (
+                        f"Fast executor waited {consecutive_waits} consecutive steps without acting. "
+                        "Check the latest screen state and decide whether to act now or conclude."
+                    )
+                else:
+                    loop_note = ""
+
+                think_captured_frames: list[ScreenFrame] = []
+                think_stop = asyncio.Event()
+
+                async def _record_frames_during_think() -> None:
+                    interval_s = max(0.08, self.cfg.agent.think_frame_interval_ms / 1000.0)
+                    last_raw_bytes: bytes | None = self._latest_frame.jpeg_bytes if self._latest_frame is not None else None
+                    while not think_stop.is_set() and not self._cancel_event.is_set():
+                        if self._live_stream_frame is None:
+                            self._live_stream_event.clear()
+                            try:
+                                await asyncio.wait_for(self._live_stream_event.wait(), timeout=interval_s)
+                            except TimeoutError:
+                                pass
+                        if think_stop.is_set() or self._cancel_event.is_set():
+                            break
+                        cand: ScreenFrame | None = None
+                        if self._live_stream_frame is not None:
+                            cand = self._live_stream_frame
+                            self._live_stream_frame = None
+                        elif self._frame_provider is not None:
+                            try:
+                                cand = self._frame_provider(self._frame_seq + 1)
+                            except Exception:
+                                cand = None
+                        if cand is None or cand.jpeg_bytes == last_raw_bytes:
+                            continue
+                        last_raw_bytes = cand.jpeg_bytes
+                        prev_seq = self._frame_seq
+                        saved = self._ingest_live_frame(cand, label="during_think")
+                        if saved.seq != prev_seq:
+                            think_captured_frames.append(saved)
+
+                think_recorder = asyncio.create_task(_record_frames_during_think())
+                try:
+                    await self._emit("reflection.started", step=step)
+                    report = await self.reflector.evaluate(
+                        goal=goal,
+                        step=step,
+                        action_results=burst_action_results,
+                        memory=self.memory,
+                        post_action_frame=post_frame,
+                        history_path=str(self.history.history_path),
+                        loop_note=loop_note,
+                        history_bounds=self.history.time_bounds(),
+                        session_index=self.history.session_index(),
+                    )
+                    burst_action_results = []
+                    burst_steps = 0
+                    recent_signatures.clear()
+                    consecutive_waits = 0
+                    from_reflect = True
+                    if report.evicted_before_call:
+                        st = self.memory.stats()
+                        self.history.log_eviction(st["evicted_turns"], st["kept_turns"], st["estimated_tokens"])
+
+                    decision = report.decision
+                    self._last_reflection = decision
+                    self.history.log_reflection(
+                        step,
+                        decision,
+                        elapsed_ms=report.elapsed_ms,
+                        reasoning_preview=report.reasoning_content,
+                    )
+
+                    # Slow-model tool loop: supports BOTH interval history recall (actions + screenshots)
+                    # AND controlled local bash execution (`run_bash ...`), strictly Append-Only for 100% KV hit.
+                    tool_rounds = 0
+                    max_tool_rounds = max(1, int(self.cfg.agent.slow_max_tool_rounds))
+                    while decision.should_continue and tool_rounds < max_tool_rounds:
+                        recall_req = parse_recall_directive(decision.next_action_plan)
+                        bash_cmd = (
+                            parse_bash_directive(decision.next_action_plan)
+                            if (recall_req is None and self.cfg.agent.allow_slow_bash)
+                            else None
+                        )
+                        if recall_req is None and bash_cmd is None:
+                            break
+                        tool_rounds += 1
+                        if recall_req is not None:
+                            await self._emit("history.recalling", step=step, request=decision.next_action_plan[:80])
+                            recalled = self.history.recall_window(
+                                recall_req["start"],
+                                recall_req["end"],
+                                last_seconds=recall_req["last_seconds"],
+                                keyword=recall_req["keyword"],
+                                range_kind=recall_req.get("range_kind"),
+                                range_start=recall_req.get("range_start"),
+                                range_end=recall_req.get("range_end"),
+                            )
+                            self.history.log_recall(recalled)
+                            await self._emit(
+                                "history.recalled",
+                                step=step,
+                                range=recalled.range_desc or f"{recalled.start_ts_str}..{recalled.end_ts_str}",
+                                keyword=recalled.keyword,
+                                matched_lines=recalled.total_matched_lines,
+                                attached_frames=len(recalled.frames),
+                            )
+                            report = await self.reflector.evaluate_with_recall(
+                                goal=goal,
+                                step=step,
+                                memory=self.memory,
+                                recalled=recalled,
+                                history_path=str(self.history.history_path),
+                                recall_index=tool_rounds,
+                            )
+                        else:
+                            assert bash_cmd is not None
+                            await self._emit("bash.started", step=step, command=bash_cmd)
+                            bash_res = await run_safe_bash(
+                                bash_cmd,
+                                cwd=self.history.session_dir,
+                                timeout_s=self.cfg.agent.slow_bash_timeout_s,
+                            )
+                            self.history.log_bash(
+                                bash_res.command,
+                                exit_code=bash_res.exit_code,
+                                elapsed_ms=bash_res.elapsed_ms,
+                                stdout=bash_res.stdout,
+                                stderr=bash_res.stderr,
+                                blocked=bash_res.blocked,
+                            )
+                            await self._emit(
+                                "bash.result",
+                                step=step,
+                                command=bash_res.command,
+                                exit_code=bash_res.exit_code,
+                                blocked=bash_res.blocked,
+                                timed_out=bash_res.timed_out,
+                                elapsed_ms=round(bash_res.elapsed_ms, 1),
+                            )
+                            report = await self.reflector.evaluate_with_bash(
+                                goal=goal,
+                                step=step,
+                                memory=self.memory,
+                                bash_result=bash_res,
+                                tool_index=tool_rounds,
+                            )
+                        if report.evicted_before_call:
+                            st = self.memory.stats()
+                            self.history.log_eviction(st["evicted_turns"], st["kept_turns"], st["estimated_tokens"])
+                        decision = report.decision
+                        self._last_reflection = decision
+                        self.history.log_reflection(
+                            step,
+                            decision,
+                            elapsed_ms=report.elapsed_ms,
+                            reasoning_preview=report.reasoning_content,
+                        )
+                finally:
+                    think_stop.set()
+                    think_recorder.cancel()
+                    await asyncio.gather(think_recorder, return_exceptions=True)
+
+                # Grab one final post-think frame if the screen changed right as thinking finished
+                if self._live_stream_frame is not None:
+                    prev_seq = self._frame_seq
+                    saved_end = self._ingest_live_frame(self._live_stream_frame, label="during_think")
+                    self._live_stream_frame = None
+                    if saved_end.seq != prev_seq:
+                        think_captured_frames.append(saved_end)
+                elif self._frame_provider is not None:
+                    try:
+                        end_cand = self._frame_provider(self._frame_seq + 1)
+                    except Exception:
+                        end_cand = None
+                    if end_cand is not None:
+                        prev_seq = self._frame_seq
+                        saved_end = self._ingest_live_frame(end_cand, label="during_think")
+                        if saved_end.seq != prev_seq:
+                            think_captured_frames.append(saved_end)
+                post_think_frames = think_captured_frames
+
+                ctx_stats = self.memory.stats()
+                await self._emit(
+                    "reflection.json",
+                    step=step,
+                    decision=decision.model_dump(),
+                    elapsed_ms=round(report.elapsed_ms, 1),
+                    usage=report.usage,
+                    has_reasoning=bool(report.reasoning_content),
+                )
+                await self._emit("context.stats", **ctx_stats)
+
+                all_steps.append({
+                    "step": step,
+                    "fast_ttft_ms": round(self.llm.last_ttft_ms, 1) if self.llm.last_ttft_ms is not None else None,
+                    "fast_usage": fast_usage,
+                    "actions": [r.to_dict() for r in step_results],
+                    "reflection": decision.model_dump(),
+                    "reflection_elapsed_ms": round(report.elapsed_ms, 1),
+                    "reflection_usage": report.usage,
+                })
+
+                if decision.task_completed:
+                    # If the slow model returned `task_completed=true` WITH a user-facing `say "..."` in
+                    # `next_action_plan` (e.g. right after `run_bash` or `recall_history`), deliver that
+                    # bubble directly to the user so the answer is never silently dropped!
+                    plan_txt = (decision.next_action_plan or "").strip()
+                    if plan_txt:
+                        say_cmd = parse_action_line(plan_txt.splitlines()[0])
+                        if say_cmd is not None and say_cmd.verb == "say" and say_cmd.args.get("text"):
+                            say_text = str(say_cmd.args["text"])
+                            await self._emit("assistant.reply", step=step, text=say_text)
+                            await self._emit("action.emit", step=step, raw=say_cmd.raw, verb=say_cmd.verb, args=say_cmd.args)
+                            say_res = await self.executor.execute(say_cmd, post_frame or initial_frame)
+                            await self._emit("action.result", step=step, **say_res.to_dict())
+                            self.history.log_actions(step, say_cmd.raw, [say_res])
+                    final_status = "completed"
+                    break
+                if not decision.should_continue:
+                    final_status = "paused"
+                    break
+                active_plan = decision.next_action_plan
+
+            # Once model output stops, proactively rollover if >= idle watermark & warm-prefill KV cache!
+            if final_status != "stopped":
+                if self.memory.should_idle_rollover():
+                    if self.memory.rollover_for_prefill():
+                        st = self.memory.stats()
+                        self.history.log_eviction(st["evicted_turns"], st["kept_turns"], st["estimated_tokens"])
+                self._schedule_background_prefill()
+
+            result = {
+                "status": final_status,
+                "goal": goal,
+                "history_file": str(self.history.history_path),
+                "steps": all_steps,
+                "last_reflection": self._last_reflection.model_dump() if self._last_reflection else None,
+                "context": self.memory.stats(),
+            }
+            if acted_any:
+                await self._emit("task.completed", status=final_status, goal=goal, total_steps=step)
+            return result
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            await self._emit("error", message=str(exc), goal=goal, step=step)
+            return {
+                "status": "error",
+                "goal": goal,
+                "error": str(exc),
+                "history_file": str(self.history.history_path),
+                "steps": all_steps,
+                "context": self.memory.stats(),
+            }
+        finally:
+            if acted_any:
+                self.last_action_finished_at = time.monotonic()
+            self._state = "idle"
+            self._current_goal = None
+            queued = self._pending_partial_text
+            if early_partial and queued and not self._cancel_event.is_set():
+                self._pending_partial_text = None
+                asyncio.create_task(self.submit_partial_speech(queued, wait=False))
+
+    async def aclose(self) -> None:
+        if self._prefill_task is not None and not self._prefill_task.done():
+            self._prefill_task.cancel()
+            await asyncio.gather(self._prefill_task, return_exceptions=True)
+            self._prefill_task = None
+        await self.stop_current(reason="shutdown")
+        if self._owns_llm:
+            if hasattr(self.llm, "aclose"):
+                await self.llm.aclose()
+        elif hasattr(self.llm, "release_remote_session"):
+            await self.llm.release_remote_session()  # type: ignore[attr-defined]
+        if self._owns_asr and hasattr(self.asr, "aclose"):
+            await self.asr.aclose()  # type: ignore[attr-defined]

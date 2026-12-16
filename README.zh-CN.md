@@ -1,0 +1,117 @@
+<div align="center">
+  <img src="assets/logo.png" width="104" height="104" alt="Mini-Skydive Logo" />
+  <h1>Mini-Skydive</h1>
+  <p><strong>You Speak, I Act</strong> — 开源的 Skydive 风格桌面 Agent</p>
+
+  <p>
+    <a href="#快速开始"><img src="https://img.shields.io/badge/App-macOS%2014%2B-0ea5e9?style=flat-square&logo=apple&logoColor=white" alt="macOS App" /></a>
+    <a href="plugin/skydive-computer-use"><img src="https://img.shields.io/badge/Plugin-MCP%20Server-7c3aed?style=flat-square" alt="MCP Plugin" /></a>
+    <a href="plugin/skydive-computer-use/skills/skydive-computer-use/SKILL.md"><img src="https://img.shields.io/badge/Skill-SKILL.md-10b981?style=flat-square" alt="Universal Skill" /></a>
+    <a href="#开放模型配置url--model--token"><img src="https://img.shields.io/badge/API-OpenAI--Compatible-334155?style=flat-square" alt="OpenAI-Compatible API" /></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-475569?style=flat-square" alt="Apache-2.0 License" /></a>
+  </p>
+
+  <p>
+    <a href="README.md">English</a> &nbsp;|&nbsp; <strong>简体中文</strong>
+  </p>
+</div>
+
+<br />
+
+<p align="center">
+  <img src="assets/framework.zh-CN.svg" alt="Mini-Skydive 核心能力" width="100%" />
+</p>
+
+<br />
+
+## 方法架构
+
+<p align="center">
+  <img src="assets/method.zh-CN.svg" alt="Mini-Skydive 方法架构图" width="100%" />
+</p>
+
+- **主动流式交互（未说完已动手）**：由实时语音流与桌面画面变化双流驱动——未说完即抢先行动、画面变化主动触发响应，并支持随时开口打断与可中断等待。
+- **无盲区快慢双模协同**：快模型负责低延迟流式操控与实时交互，慢模型负责端到端结果校验、历史记忆回溯与命令行工具调用；慢思考期间后台持续归档动态画面，切回快执行时自动同步最新实时帧。
+- **Computer Memory**：**记忆的边界，在于电脑的边界**——打破 App 壁垒，凡是电脑能访问的网页、本地文件、文档、聊天、终端与 IDE 皆可沉淀为会话隔离、按时间区间精准回溯的长程记忆。
+
+<br />
+
+## 开放模型配置（URL / Model / Token）
+
+全面兼容**任意 OpenAI 格式的视觉大模型与语音识别（ASR）接口**，支持多种方式自由配置 **API Base URL**、**Model** 与 **API Token**：
+
+| 配置方式 | 使用方法 |
+| :--- | :--- |
+| **macOS App 界面** | 点击顶部菜单栏图标 → **API** 快捷面板（或 **Settings → API &amp; Model**）→ 直接填写 **API Base URL**、**Model** 与 **API Token** → **Save &amp; Apply** |
+| **本地 `.env.local`** | `cp .env.example .env.local` 并配置 `SKYDIVE_API_BASE_URL`、`SKYDIVE_MODEL`、`SKYDIVE_API_TOKEN`（已被 Git 忽略） |
+| **项目 [`config.toml`](config.toml)** | 直接编辑 `[llm]` 与 `[asr]` 段落中的 `base_url`、`model`、`api_key_env` |
+| **运行时 HTTP 接口** | 无需重启，通过 `GET` / `POST http://127.0.0.1:8790/v1/config` 动态热切换 |
+
+```bash
+# 示例：运行时动态修改 API URL、Model 与 Token
+curl -X POST http://127.0.0.1:8790/v1/config \
+  -H "Content-Type: application/json" \
+  -d '{
+    "url": "https://api.example.com/v1",
+    "model": "your-vision-model",
+    "token": "sk-your-api-token",
+    "asr_url": "https://asr.example.com/v1/audio/transcriptions",
+    "asr_model": "your-asr-model"
+  }'
+```
+
+<br />
+
+## 快速开始
+
+**环境要求：** macOS 14+（推荐 Apple Silicon）、Xcode Command Line Tools（`xcode-select --install`）、Python 3.11+（或 `uv`），以及任意可用的 OpenAI 兼容视觉大模型与 ASR 接口。
+
+```bash
+git clone https://github.com/MiG-NJU/MiniSkydive.git
+cd MiniSkydive
+
+# 1. 一键安装依赖并编译原生 macOS 应用
+./install.sh
+
+# 2. 配置 API Base URL、Model 与 Token（也可启动后直接在 App 界面填写）
+cp .env.example .env.local
+
+# 3. 启动 Mini-Skydive
+./start_app.sh
+```
+
+> 首次启动请在 **系统设置 → 隐私与安全性** 中授予 `Mini-Skydive` 的 **麦克风**、**辅助功能** 和 **屏幕录制** 权限。
+
+<br />
+
+## 快捷键与常用命令
+
+| 快捷键 | 功能 | 命令 | 说明 |
+| :--- | :--- | :--- | :--- |
+| `Esc` | 立即中止当前任务 | `./start_app.sh` | 启动桌面助手与本地服务 |
+| `Esc × 2` | 暂停 7×24 监听 | `./start_app.sh doctor` | 检查接口连通性与系统权限 |
+| `⌃Space` | 静音 / 恢复麦克风 | `./start_app.sh stop` | 停止应用与本地服务 |
+| `⌥Space` | 显示 / 隐藏控制面板 | `.venv/bin/pytest -v` | 运行测试套件 |
+
+<br />
+
+## 插件与 Skill 一键安装
+
+```bash
+# 安装为 Antigravity 插件 / Codex、Claude Code 等通用 MCP Skill
+./plugin/install_plugin.sh --antigravity
+./plugin/install_plugin.sh --codex
+./plugin/install_plugin.sh --all
+```
+
+通用 MCP JSON / TOML 配置见 [`plugin/skydive-computer-use/README.md`](plugin/skydive-computer-use/README.md)。
+
+<br />
+
+## 致谢
+
+衷心感谢 **SkyDive** 以及开源的 **Freefall** 项目在 macOS 桌面操控、原生悬浮交互设计与桌面智能体架构方面提供的优秀工作与启发。
+
+## 开源协议
+
+本项目基于 [Apache-2.0 License](LICENSE) 开源。

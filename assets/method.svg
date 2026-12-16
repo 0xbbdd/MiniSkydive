@@ -1,0 +1,161 @@
+<svg viewBox="0 0 1080 392" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Mini-Skydive Method Overview">
+  <defs>
+    <filter id="sh" x="-6%" y="-6%" width="112%" height="118%">
+      <feDropShadow dx="0" dy="5" stdDeviation="8" flood-color="#0f172a" flood-opacity="0.06"/>
+    </filter>
+    <marker id="arrBlue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#2563eb"/>
+    </marker>
+    <marker id="arrGreen" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#059669"/>
+    </marker>
+    <marker id="arrPurple" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#7c3aed"/>
+    </marker>
+    <style>
+      .f { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", "Segoe UI", sans-serif; }
+      .flow { stroke-dasharray: 7 7; animation: dashFlow 1.6s linear infinite; }
+      .flowSlow { stroke-dasharray: 6 6; animation: dashFlow 2.4s linear infinite; }
+      .pulse { animation: softPulse 2.2s ease-in-out infinite; }
+      .bar1 { animation: eq 1.1s ease-in-out infinite; transform-origin: center; }
+      .bar2 { animation: eq 1.1s ease-in-out 0.2s infinite; transform-origin: center; }
+      .bar3 { animation: eq 1.1s ease-in-out 0.4s infinite; transform-origin: center; }
+      @keyframes dashFlow {
+        from { stroke-dashoffset: 28; }
+        to   { stroke-dashoffset: 0; }
+      }
+      @keyframes softPulse {
+        0%, 100% { opacity: 1; }
+        50%      { opacity: 0.35; }
+      }
+      @keyframes eq {
+        0%, 100% { opacity: 1; }
+        50%      { opacity: 0.4; }
+      }
+    </style>
+  </defs>
+
+  <!-- Clean light canvas -->
+  <rect width="1080" height="392" rx="20" fill="#f8fafc"/>
+
+  <!-- ================= LEFT: STREAMING INPUTS ================= -->
+  <g transform="translate(28, 28)" filter="url(#sh)">
+    <rect width="246" height="222" rx="16" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.2"/>
+    <text x="20" y="30" class="f" fill="#2563eb" font-size="11" font-weight="700" letter-spacing="0.8">AUDIO + VISION STREAM</text>
+    <circle cx="222" cy="26" r="4" fill="#2563eb" class="pulse"/>
+
+    <!-- Voice sub-card -->
+    <rect x="16" y="46" width="214" height="72" rx="11" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1"/>
+    <rect x="28" y="61" width="40" height="40" rx="10" fill="#dbeafe"/>
+    <g transform="translate(48, 81)" stroke="#2563eb" stroke-width="2" stroke-linecap="round">
+      <line x1="-8" y1="4" x2="-8" y2="-4" class="bar1"/>
+      <line x1="-3" y1="8" x2="-3" y2="-8" class="bar2"/>
+      <line x1="2" y1="10" x2="2" y2="-10" class="bar3"/>
+      <line x1="7" y1="5" x2="7" y2="-5" class="bar1"/>
+    </g>
+    <text x="78" y="77" class="f" fill="#0f172a" font-size="14" font-weight="700">Streaming Voice</text>
+    <text x="78" y="96" class="f" fill="#64748b" font-size="11">Early prep &amp; barge-in</text>
+
+    <!-- Screen sub-card -->
+    <rect x="16" y="132" width="214" height="72" rx="11" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1"/>
+    <rect x="28" y="147" width="40" height="40" rx="10" fill="#e0f2fe"/>
+    <g transform="translate(48, 167)" stroke="#0284c7" stroke-width="1.9" fill="none" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="-10" y="-8" width="20" height="14" rx="2.5"/>
+      <line x1="-4" y1="10" x2="4" y2="10"/>
+      <line x1="0" y1="6" x2="0" y2="10"/>
+    </g>
+    <text x="78" y="163" class="f" fill="#0f172a" font-size="14" font-weight="700">Live Screen</text>
+    <text x="78" y="182" class="f" fill="#64748b" font-size="11">Change wakeup &amp; capture</text>
+  </g>
+
+  <!-- ================= CENTER: DUAL-MODE CORE ================= -->
+  <g transform="translate(344, 28)" filter="url(#sh)">
+    <rect width="392" height="222" rx="16" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.3"/>
+    <text x="22" y="30" class="f" fill="#0f172a" font-size="11" font-weight="700" letter-spacing="0.8">DUAL-SPEED AGENT CORE</text>
+    <rect x="242" y="14" width="132" height="22" rx="11" fill="#eff6ff" stroke="#bfdbfe"/>
+    <text x="308" y="28.5" text-anchor="middle" class="f" fill="#1d4ed8" font-size="10.5" font-weight="600">Shared Context</text>
+
+    <!-- Fast Loop -->
+    <rect x="18" y="48" width="356" height="68" rx="12" fill="#eff6ff" stroke="#93c5fd" stroke-width="1.2"/>
+    <circle cx="38" cy="70" r="5" fill="#2563eb" class="pulse"/>
+    <text x="52" y="75" class="f" fill="#0f172a" font-size="15" font-weight="700">Fast Reactive Loop</text>
+    <text x="52" y="96" class="f" fill="#475569" font-size="12">Act · interruptible wait · early reply · done</text>
+    <rect x="296" y="62" width="64" height="22" rx="11" fill="#2563eb"/>
+    <text x="328" y="76.5" text-anchor="middle" class="f" fill="#ffffff" font-size="10.5" font-weight="700">INSTANT</text>
+
+    <!-- Vertical Escalate / Plan bridge -->
+    <line x1="120" y1="117" x2="120" y2="136" stroke="#7c3aed" stroke-width="1.8" class="flowSlow"/>
+    <line x1="272" y1="136" x2="272" y2="117" stroke="#2563eb" stroke-width="1.8" class="flowSlow"/>
+    <text x="196" y="131" text-anchor="middle" class="f" fill="#64748b" font-size="10.5" font-weight="600">Verify · Plan · Live Sync</text>
+
+    <!-- Slow Planner -->
+    <rect x="18" y="138" width="356" height="68" rx="12" fill="#f5f3ff" stroke="#c4b5fd" stroke-width="1.2"/>
+    <circle cx="38" cy="160" r="5" fill="#7c3aed" class="pulse"/>
+    <text x="52" y="165" class="f" fill="#0f172a" font-size="15" font-weight="700">Slow Strategic Planner</text>
+    <text x="52" y="186" class="f" fill="#475569" font-size="12">Always-on verify, recall &amp; tools (no blind spots)</text>
+    <rect x="296" y="152" width="64" height="22" rx="11" fill="#7c3aed"/>
+    <text x="328" y="166.5" text-anchor="middle" class="f" fill="#ffffff" font-size="10.5" font-weight="700">REASON</text>
+  </g>
+
+  <!-- ================= RIGHT: COMPUTER-USE EXECUTION ================= -->
+  <g transform="translate(806, 28)" filter="url(#sh)">
+    <rect width="246" height="222" rx="16" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.2"/>
+    <text x="20" y="30" class="f" fill="#059669" font-size="11" font-weight="700" letter-spacing="0.8">ACTION</text>
+    <circle cx="222" cy="26" r="4" fill="#059669" class="pulse"/>
+
+    <!-- GUI sub-card -->
+    <rect x="16" y="46" width="214" height="72" rx="11" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1"/>
+    <rect x="28" y="61" width="40" height="40" rx="10" fill="#d1fae5"/>
+    <g transform="translate(48, 81)" stroke="#059669" stroke-width="1.9" fill="none" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="-10" y="-8" width="20" height="16" rx="3"/>
+      <circle cx="-4" cy="0" r="2.2" fill="#059669"/>
+      <path d="M 1 -2 L 6 3 M 6 -2 L 1 3"/>
+    </g>
+    <text x="78" y="77" class="f" fill="#0f172a" font-size="14" font-weight="700">Desktop GUI</text>
+    <text x="78" y="96" class="f" fill="#64748b" font-size="11.5">Click, type, scroll, sketch</text>
+
+    <!-- Code & Shell sub-card -->
+    <rect x="16" y="132" width="214" height="72" rx="11" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1"/>
+    <rect x="28" y="147" width="40" height="40" rx="10" fill="#dcfce7"/>
+    <g transform="translate(48, 167)" stroke="#047857" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round">
+      <polyline points="-8,-4 -3,0 -8,4"/>
+      <line x1="1" y1="4" x2="8" y2="4"/>
+    </g>
+    <text x="78" y="163" class="f" fill="#0f172a" font-size="14" font-weight="700">Code &amp; Shell</text>
+    <text x="78" y="182" class="f" fill="#64748b" font-size="11.5">VS Code, Git, test &amp; bash</text>
+  </g>
+
+  <!-- ================= BOTTOM: CROSS-APP LONG MEMORY ================= -->
+  <g transform="translate(190, 290)" filter="url(#sh)">
+    <rect width="700" height="76" rx="15" fill="#ffffff" stroke="#ddd6fe" stroke-width="1.3"/>
+    <rect x="18" y="16" width="44" height="44" rx="11" fill="#ede9fe"/>
+    <g transform="translate(40, 38)" stroke="#7c3aed" stroke-width="1.9" fill="none" stroke-linecap="round" stroke-linejoin="round">
+      <polygon points="0,-10 11,-4.5 0,1 -11,-4.5"/>
+      <polyline points="-11,1 0,6.5 11,1"/>
+      <polyline points="-11,6.5 0,12 11,6.5"/>
+    </g>
+    <text x="76" y="34" class="f" fill="#0f172a" font-size="15.5" font-weight="700">Computer Memory (Zero App Boundaries)</text>
+    <text x="76" y="55" class="f" fill="#64748b" font-size="12">Everything the computer accesses · Time-range visual &amp; action recall · Session-isolated</text>
+  </g>
+
+  <!-- ================= ANIMATED FLOW ARROWS ================= -->
+  <!-- Left -> Center -->
+  <line x1="274" y1="110" x2="338" y2="110" stroke="#2563eb" stroke-width="2.2" class="flow" marker-end="url(#arrBlue)"/>
+  <line x1="274" y1="196" x2="338" y2="196" stroke="#2563eb" stroke-width="2.2" class="flow" marker-end="url(#arrBlue)"/>
+
+  <!-- Center -> Right -->
+  <line x1="736" y1="110" x2="800" y2="110" stroke="#059669" stroke-width="2.2" class="flow" marker-end="url(#arrGreen)"/>
+  <line x1="736" y1="196" x2="800" y2="196" stroke="#059669" stroke-width="2.2" class="flow" marker-end="url(#arrGreen)"/>
+
+  <!-- Action -> Memory (Persist) -->
+  <path d="M 929 250 L 929 328 L 896 328" fill="none" stroke="#7c3aed" stroke-width="2" class="flowSlow" marker-end="url(#arrPurple)"/>
+  <text x="942" y="294" class="f" fill="#7c3aed" font-size="11" font-weight="600">Persist</text>
+
+  <!-- Memory -> Core (Recall) -->
+  <line x1="540" y1="290" x2="540" y2="256" stroke="#7c3aed" stroke-width="2" class="flowSlow" marker-end="url(#arrPurple)"/>
+  <text x="552" y="277" class="f" fill="#7c3aed" font-size="11" font-weight="600">Recall</text>
+
+  <!-- Perception -> Memory (Continuous frame archive) -->
+  <path d="M 151 250 L 151 328 L 184 328" fill="none" stroke="#2563eb" stroke-width="2" class="flowSlow" marker-end="url(#arrBlue)"/>
+  <text x="56" y="294" class="f" fill="#2563eb" font-size="11" font-weight="600">Live Archive</text>
+</svg>

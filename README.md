@@ -1,1 +1,117 @@
-# MiniSkydive
+<div align="center">
+  <img src="assets/logo.png" width="104" height="104" alt="Mini-Skydive Logo" />
+  <h1>Mini-Skydive</h1>
+  <p><strong>You Speak, I Act</strong> — An open-source Skydive style desktop agent</p>
+
+  <p>
+    <a href="#quick-start"><img src="https://img.shields.io/badge/App-macOS%2014%2B-0ea5e9?style=flat-square&logo=apple&logoColor=white" alt="macOS App" /></a>
+    <a href="plugin/skydive-computer-use"><img src="https://img.shields.io/badge/Plugin-MCP%20Server-7c3aed?style=flat-square" alt="MCP Plugin" /></a>
+    <a href="plugin/skydive-computer-use/skills/skydive-computer-use/SKILL.md"><img src="https://img.shields.io/badge/Skill-SKILL.md-10b981?style=flat-square" alt="Universal Skill" /></a>
+    <a href="#open-api-configuration-url-model--token"><img src="https://img.shields.io/badge/API-OpenAI--Compatible-334155?style=flat-square" alt="OpenAI-Compatible API" /></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-475569?style=flat-square" alt="Apache-2.0 License" /></a>
+  </p>
+
+  <p>
+    <strong>English</strong> &nbsp;|&nbsp; <a href="README.zh-CN.md">简体中文</a>
+  </p>
+</div>
+
+<br />
+
+<p align="center">
+  <img src="assets/framework.svg" alt="Mini-Skydive Core Capabilities" width="100%" />
+</p>
+
+<br />
+
+## Method
+
+<p align="center">
+  <img src="assets/method.svg" alt="Mini-Skydive Method Overview" width="100%" />
+</p>
+
+- **Proactive Real-Time Streaming (Act Before You Finish)**: Driven continuously by live voice and screen changes — acting mid-speech before you finish talking, waking proactively on visual events, and supporting instant barge-in.
+- **Zero-Blind-Spot Dual-Speed Synergy**: A fast reactive loop executes desktop actions and replies in real time, while a slow strategic planner verifies completion, invokes shell &amp; history tools, and continuously archives live frames in the background so execution always resumes on the freshest screen state.
+- **Computer Memory**: *The boundary of memory is the boundary of your computer* — breaking app silos so everything your computer can access (browsers, local files, docs, chats, terminals, and IDEs) becomes isolated, recallable long-horizon memory.
+
+<br />
+
+## Open API Configuration (URL, Model &amp; Token)
+
+Bring **any OpenAI-compatible Vision LLM and ASR endpoint**. Configure your **API Base URL**, **Model**, and **API Token** in whichever way fits your workflow:
+
+| Method | How to Configure |
+| :--- | :--- |
+| **macOS App UI** | Click the menu bar icon → **API** quick panel (or **Settings → API &amp; Model**) → enter **API Base URL**, **Model**, and **API Token** → **Save &amp; Apply** |
+| **Local `.env.local`** | `cp .env.example .env.local` and set `SKYDIVE_API_BASE_URL`, `SKYDIVE_MODEL`, `SKYDIVE_API_TOKEN` *(git-ignored)* |
+| **Project [`config.toml`](config.toml)** | Edit `base_url`, `model`, and `api_key_env` under `[llm]` and `[asr]` |
+| **Runtime HTTP API** | Live-switch without restarting via `GET` / `POST http://127.0.0.1:8790/v1/config` |
+
+```bash
+# Example: live-update API URL, Model, and Token at runtime
+curl -X POST http://127.0.0.1:8790/v1/config \
+  -H "Content-Type: application/json" \
+  -d '{
+    "url": "https://api.example.com/v1",
+    "model": "your-vision-model",
+    "token": "sk-your-api-token",
+    "asr_url": "https://asr.example.com/v1/audio/transcriptions",
+    "asr_model": "your-asr-model"
+  }'
+```
+
+<br />
+
+## Quick Start
+
+**Requirements:** macOS 14+ (Apple Silicon recommended), Xcode Command Line Tools (`xcode-select --install`), Python 3.11+ (or `uv`), and any OpenAI-compatible Vision LLM + ASR API endpoint.
+
+```bash
+git clone https://github.com/MiG-NJU/MiniSkydive.git
+cd MiniSkydive
+
+# 1. Install dependencies & build the native macOS app
+./install.sh
+
+# 2. Configure your API Base URL, Model & Token (or enter them directly in the App UI)
+cp .env.example .env.local
+
+# 3. Launch Mini-Skydive
+./start_app.sh
+```
+
+> On first launch, grant `Mini-Skydive` **Microphone**, **Accessibility**, and **Screen Recording** permissions in *System Settings → Privacy &amp; Security*.
+
+<br />
+
+## Shortcuts &amp; Commands
+
+| Shortcut | Action | Command | Purpose |
+| :--- | :--- | :--- | :--- |
+| `Esc` | Stop current task | `./start_app.sh` | Launch agent &amp; menu bar app |
+| `Esc × 2` | Pause 7×24 listening | `./start_app.sh doctor` | Check endpoints &amp; permissions |
+| `⌃Space` | Mute / unmute mic | `./start_app.sh stop` | Stop app &amp; local runtime |
+| `⌥Space` | Toggle control panel | `.venv/bin/pytest -v` | Run test suite |
+
+<br />
+
+## Plugin &amp; Skill Install
+
+```bash
+# Antigravity plugin · Codex / Claude Code / MCP harness skill
+./plugin/install_plugin.sh --antigravity
+./plugin/install_plugin.sh --codex
+./plugin/install_plugin.sh --all
+```
+
+See [`plugin/skydive-computer-use/README.md`](plugin/skydive-computer-use/README.md) for MCP JSON / TOML configs.
+
+<br />
+
+## Acknowledgments
+
+We gratefully acknowledge **SkyDive** and the open-source **Freefall** project for their pioneering work and inspiration in macOS computer-use interaction, native overlay design, and desktop agent architecture.
+
+## License
+
+This project is released under the [Apache-2.0 License](LICENSE).
