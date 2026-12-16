@@ -21,7 +21,7 @@ from ..actions.executor import (
     capture_macos_screen,
     check_macos_permissions,
 )
-from ..actions.parser import LineActionParser, match_instant_partial_prep, parse_action_line
+from ..actions.parser import LineActionParser, match_instant_clear, match_instant_partial_prep, parse_action_line
 from ..audio.asr import FastASR, make_asr
 from ..audio.vad import StreamingVAD, make_vad
 from ..config import AppConfig
@@ -33,7 +33,14 @@ from .prompts import SHARED_SYSTEM_PROMPT
 from .reflector import PostActionReflector
 
 EventCallback = Callable[[EngineEvent], Awaitable[None] | None]
-_EARLY_PARTIAL_SAFE_VERBS = frozenset({"say", "open_app", "open_url", "move", "click", "double_click", "scroll", "wait", "noop"})
+_OVERLAY_VERBS = frozenset({"pen", "marker", "label", "caption", "clear"})
+_EARLY_PARTIAL_SAFE_VERBS = _OVERLAY_VERBS | frozenset({
+    "say", "open_app", "open_url", "move", "click", "double_click", "scroll", "wait", "noop",
+})
+_FAST_OUTPUT = (
+    "Emit exactly one GUI command, or stream the full sequence of screen overlay lines followed by done, "
+    'or reply with `say "..."` + `done`. No thinking or prose.'
+)
 
 
 class SkyDiveRuntime:
@@ -425,7 +432,7 @@ class SkyDiveRuntime:
     ) -> dict[str, Any]:
         """Speculatively run 1 safe preparatory action while the user is still speaking.
 
-        1) Zero-LLM instant fast-path (<5ms) for unambiguous reversible `open_app` / `open_url`.
+        1) Zero-LLM instant fast-path for unambiguous overlay clears and app/site opens.
         2) Otherwise runs a fast LLM speculative step (reusing fresh cached frame to avoid re-upload).
         3) If an earlier LLM partial is still running, queues the newest partial instead of dropping it.
         """
@@ -433,12 +440,13 @@ class SkyDiveRuntime:
         if not self.cfg.agent.early_action_on_partial or not text:
             return {"status": "skipped", "reason": "disabled_or_empty"}
 
-        # 1. Zero-LLM (<5ms) instant pre-launch for unambiguous app/site open commands
+        # 1. Immediate overlay clear or app/site open.
         instant_cmd = match_instant_partial_prep(text) if allow_instant_match else None
         if instant_cmd is not None:
             sig = instant_cmd.raw.lower()
             if sig in self._early_instant_history:
-                return {"status": "early_noop", "partial": text, "reason": "already_opened"}
+                reason = "already_cleared" if instant_cmd.verb == "clear" else "already_opened"
+                return {"status": "early_noop", "partial": text, "reason": reason}
             self._early_instant_history.add(sig)
             self._pending_partial_text = None
             if self._active_task is not None and not self._active_task.done() and self._state == "early_acting":
@@ -449,7 +457,7 @@ class SkyDiveRuntime:
             await self._emit("action.result", step=1, **res.to_dict())
             self.history.log_actions(1, instant_cmd.raw, [res])
             evicted = self.memory.append_user(
-                f"[MODE: FAST_ACTION]\nTrigger: partial_speech (instant pre-launch)\n"
+                f"[MODE: FAST_ACTION]\nTrigger: partial_speech (instant action)\n"
                 f"Partial user speech: {text}",
                 frame=None,
                 tag="fast_partial_instant",
@@ -599,7 +607,10 @@ class SkyDiveRuntime:
         change_ratio: float = 0.0,
         early_partial: bool = False,
     ) -> dict[str, Any]:
-        if not self._server_len_checked:
+        # Short utterances often reach final ASR without an intermediate partial.
+        # Use the same clear grammar without needing a frame or model request.
+        instant_clear = None if proactive_watch or early_partial else match_instant_clear(goal)
+        if not instant_clear and not self._server_len_checked:
             self._server_len_checked = True
             if hasattr(self.llm, "detect_max_model_len"):
                 srv_len = await self.llm.detect_max_model_len()  # type: ignore[attr-defined]
@@ -616,7 +627,9 @@ class SkyDiveRuntime:
             await self._emit("task.started", goal=goal, source=source)
 
         # Capture/prepare initial screenshot for this turn
-        if proactive_watch and watch_frame is not None:
+        if instant_clear:
+            initial_frame = None
+        elif proactive_watch and watch_frame is not None:
             compact = self._downscale_frame(watch_frame, self.cfg.agent.watch_max_edge)
             self._frame_seq += 1
             compact = ScreenFrame(
@@ -658,6 +671,7 @@ class SkyDiveRuntime:
         all_steps: list[dict[str, Any]] = []
         burst_action_results: list[ActionResult] = []
         any_gui_executed_in_task = False
+        any_overlay_executed_in_task = False
         active_plan = ""
         recalled_history = ""
         pending_fast_frame: ScreenFrame | None = None
@@ -703,7 +717,9 @@ class SkyDiveRuntime:
                         return f"Screenshot resolution: {fr.width}x{fr.height} pixels (X in 0..{fr.width}, Y in 0..{fr.height}).\n"
                     return "Coordinates: normalized 0..1000.\n"
 
-                if step == 1 and early_partial:
+                if step == 1 and instant_clear:
+                    fast_user_text = f"[MODE: FAST_ACTION]\nUser request ({source}): {goal}"
+                elif step == 1 and early_partial:
                     attach_frame = initial_frame
                     pin_turn = False
                     fast_user_text = (
@@ -745,7 +761,7 @@ class SkyDiveRuntime:
                         f"{frame_info}\n"
                         f"{_res_note(attach_frame)}"
                         f"Step: {step}/{self.cfg.agent.max_steps_per_task}\n"
-                        "Emit EXACTLY ONE executable command line (or `say \"...\"` + `done` if no GUI action is needed; no thinking, no prose)."
+                        + _FAST_OUTPUT
                     )
                 elif step == 1:
                     attach_frame = initial_frame
@@ -755,7 +771,7 @@ class SkyDiveRuntime:
                         f"New user request ({source}): {goal}\n"
                         f"{_res_note(attach_frame)}"
                         f"Step: {step}/{self.cfg.agent.max_steps_per_task}\n"
-                        "Emit EXACTLY ONE executable command line (or `say \"...\"` + `done` if no GUI action is needed; no thinking, no prose)."
+                        + _FAST_OUTPUT
                     )
                 elif not from_reflect:
                     # Fast closed-loop continuation: feed the freshly captured post-action screenshot
@@ -780,8 +796,8 @@ class SkyDiveRuntime:
                         f"Previous action: {pending_fast_summary}\n"
                         f"{stream_notes}"
                         f"{plan_line}"
-                        "Inspect the updated screenshot and any live stream updates. Emit EXACTLY ONE next executable command line to advance the goal/plan, "
-                        "or emit `done \"brief summary\"` if the goal is complete (no thinking, no prose)."
+                        "Inspect the latest screenshot and stream updates. If complete, emit `done \"brief summary\"`. "
+                        + _FAST_OUTPUT
                     )
                     pending_fast_summary = ""
                 else:
@@ -826,7 +842,7 @@ class SkyDiveRuntime:
                         f"{stream_notes}"
                         f"Execute the planner's next_action_plan: {active_plan}"
                         f"{recall_block}"
-                        "Emit EXACTLY ONE executable command line immediately (no thinking, no prose)."
+                        + _FAST_OUTPUT
                     )
                     recalled_history = ""
 
@@ -896,15 +912,19 @@ class SkyDiveRuntime:
 
                 worker = asyncio.create_task(executor_worker())
                 try:
-                    async for delta in self.llm.stream_fast_action(action_messages):
-                        if self._cancel_event.is_set():
-                            break
-                        raw_chunks.append(delta)
-                        for cmd in parser.feed(delta):
-                            cmd_queue.put_nowait(cmd)
-                    if not self._cancel_event.is_set():
-                        for cmd in parser.flush():
-                            cmd_queue.put_nowait(cmd)
+                    if step == 1 and instant_clear:
+                        raw_chunks.append(instant_clear.raw)
+                        cmd_queue.put_nowait(instant_clear)
+                    else:
+                        async for delta in self.llm.stream_fast_action(action_messages):
+                            if self._cancel_event.is_set():
+                                break
+                            raw_chunks.append(delta)
+                            for cmd in parser.feed(delta):
+                                cmd_queue.put_nowait(cmd)
+                        if not self._cancel_event.is_set():
+                            for cmd in parser.flush():
+                                cmd_queue.put_nowait(cmd)
                     cmd_queue.put_nowait(None)
                     await worker
                 except BaseException:
@@ -925,10 +945,11 @@ class SkyDiveRuntime:
                     final_status = "stopped"
                     break
 
-                fast_usage = dict(self.llm.last_usage)
+                fast_usage = {} if instant_clear and step == 1 else dict(self.llm.last_usage)
+                ttft_ms = 0.0 if instant_clear and step == 1 else self.llm.last_ttft_ms
                 self.memory.record_usage(fast_usage)
                 raw_action_text = "".join(raw_chunks).strip() or "noop"
-                self.history.log_actions(step, raw_action_text, step_results, ttft_ms=self.llm.last_ttft_ms)
+                self.history.log_actions(step, raw_action_text, step_results, ttft_ms=ttft_ms)
 
                 # Pure append of fast-action assistant reply -> keeps prefix 100% intact for low-think reflector!
                 self.memory.append_assistant(raw_action_text, tag=f"fast_reply_step_{step}")
@@ -944,15 +965,16 @@ class SkyDiveRuntime:
                     ]
                     if executed_safe:
                         acted_any = True
-                        if self.cfg.agent.post_action_settle_ms > 0 and not self.cfg.agent.dry_run:
-                            await asyncio.sleep(self.cfg.agent.post_action_settle_ms / 1000.0)
-                        self._capture_if_enabled("after_early_action")
+                        if any(r.command.verb not in _OVERLAY_VERBS for r in executed_safe):
+                            if self.cfg.agent.post_action_settle_ms > 0 and not self.cfg.agent.dry_run:
+                                await asyncio.sleep(self.cfg.agent.post_action_settle_ms / 1000.0)
+                            self._capture_if_enabled("after_early_action")
                         final_status = "early_acted"
                     else:
                         final_status = "early_noop"
                     all_steps.append({
                         "step": step,
-                        "fast_ttft_ms": round(self.llm.last_ttft_ms, 1) if self.llm.last_ttft_ms is not None else None,
+                        "fast_ttft_ms": round(ttft_ms, 1) if ttft_ms is not None else None,
                         "fast_usage": fast_usage,
                         "actions": [r.to_dict() for r in step_results],
                         "reflection": None,
@@ -966,7 +988,7 @@ class SkyDiveRuntime:
                     final_status = "noop"
                     all_steps.append({
                         "step": step,
-                        "fast_ttft_ms": round(self.llm.last_ttft_ms, 1) if self.llm.last_ttft_ms is not None else None,
+                        "fast_ttft_ms": round(ttft_ms, 1) if ttft_ms is not None else None,
                         "fast_usage": fast_usage,
                         "actions": [r.to_dict() for r in step_results],
                         "reflection": None,
@@ -980,7 +1002,11 @@ class SkyDiveRuntime:
                     first_summary = next((r.command.raw for r in step_results if r.command.verb != "noop"), "Proactive assist")
                     await self._emit("task.started", goal=f"[Proactive] {first_summary[:80]}", source="screen_watch")
 
-                had_gui_action = any(r.command.verb not in ("say", "done", "noop", "escalate") for r in step_results)
+                had_gui_action = any(
+                    r.command.verb not in ("say", "done", "noop", "escalate", *_OVERLAY_VERBS) for r in step_results
+                )
+                had_overlay = any(r.command.verb in _OVERLAY_VERBS for r in step_results)
+                any_overlay_executed_in_task |= had_overlay
                 is_pure_wait = bool(step_results) and all(r.command.verb == "wait" for r in step_results)
                 fast_escalated = any(r.command.verb == "escalate" for r in step_results)
                 if had_gui_action:
@@ -1037,7 +1063,7 @@ class SkyDiveRuntime:
                     from_reflect = False
                     all_steps.append({
                         "step": step,
-                        "fast_ttft_ms": round(self.llm.last_ttft_ms, 1) if self.llm.last_ttft_ms is not None else None,
+                        "fast_ttft_ms": round(ttft_ms, 1) if ttft_ms is not None else None,
                         "fast_usage": fast_usage,
                         "actions": [r.to_dict() for r in step_results],
                         "reflection": None,
@@ -1045,7 +1071,7 @@ class SkyDiveRuntime:
                     continue
 
                 # Smart reflection policy:
-                #   - Skip slow thinking ONLY for pure non-GUI replies (`say`/Q&A with zero GUI actions).
+                #   - A successful overlay-only turn is complete even in always-reflect mode.
                 #   - For ANY task that executed GUI actions (or had errors/loops/empty stop), ALWAYS call
                 #     the Slow Planner/Verifier once the fast loop stops so complex tasks never end prematurely!
                 had_error = any(not r.ok for r in burst_action_results)
@@ -1063,10 +1089,20 @@ class SkyDiveRuntime:
                     or empty_stop
                 )
 
+                # ScreenCaptureKit excludes our HUD, so the reflector cannot verify it visually.
+                if (
+                    any_overlay_executed_in_task
+                    and not any_gui_executed_in_task
+                    and not had_error
+                    and not fast_escalated
+                    and (fast_emitted_done or (not had_gui_action and had_overlay))
+                ):
+                    needs_reflect = False
+
                 if not needs_reflect:
                     all_steps.append({
                         "step": step,
-                        "fast_ttft_ms": round(self.llm.last_ttft_ms, 1) if self.llm.last_ttft_ms is not None else None,
+                        "fast_ttft_ms": round(ttft_ms, 1) if ttft_ms is not None else None,
                         "fast_usage": fast_usage,
                         "actions": [r.to_dict() for r in step_results],
                         "reflection": None,
@@ -1280,7 +1316,7 @@ class SkyDiveRuntime:
 
                 all_steps.append({
                     "step": step,
-                    "fast_ttft_ms": round(self.llm.last_ttft_ms, 1) if self.llm.last_ttft_ms is not None else None,
+                    "fast_ttft_ms": round(ttft_ms, 1) if ttft_ms is not None else None,
                     "fast_usage": fast_usage,
                     "actions": [r.to_dict() for r in step_results],
                     "reflection": decision.model_dump(),

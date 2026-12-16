@@ -59,6 +59,12 @@ final class AppState: ObservableObject {
     @Published var confirmRisky: Bool { didSet { defaults.set(confirmRisky, forKey: "confirmRisky") } }
     @Published var countdown: Int { didSet { defaults.set(countdown, forKey: "countdown") } }
     @Published var showBuddy: Bool { didSet { defaults.set(showBuddy, forKey: "showBuddy"); overlay.model.visible = showBuddy } }
+    @Published var showScreenCaptions: Bool {
+        didSet {
+            defaults.set(showScreenCaptions, forKey: "showScreenCaptions")
+            overlay.captionsEnabled = showScreenCaptions
+        }
+    }
     @Published var followCursor: Bool { didSet { defaults.set(followCursor, forKey: "followCursor"); overlay.model.followPointer = followCursor } }
     @Published var speed: Double { didSet { defaults.set(speed, forKey: "speed") } }
     @Published var letModelSeeFreefall: Bool { didSet { defaults.set(letModelSeeFreefall, forKey: "seeFreefall") } }
@@ -116,6 +122,7 @@ final class AppState: ObservableObject {
         confirmRisky = d.object(forKey: "confirmRisky") as? Bool ?? false
         countdown = d.object(forKey: "countdown") as? Int ?? 3
         showBuddy = d.object(forKey: "showBuddy") as? Bool ?? true
+        showScreenCaptions = d.object(forKey: "showScreenCaptions") as? Bool ?? false
         followCursor = d.object(forKey: "followCursor") as? Bool ?? true
         speed = d.object(forKey: "speed") as? Double ?? 0.5
         letModelSeeFreefall = d.bool(forKey: "seeFreefall")
@@ -124,7 +131,13 @@ final class AppState: ObservableObject {
         autoVAD = d.object(forKey: "autoVAD") as? Bool ?? true
         autoStartBrain = d.object(forKey: "autoStartBrain") as? Bool ?? true
         tasks = HistoryStore.load()
+        overlay.captionsEnabled = showScreenCaptions
     }
+
+    func toggleDrawMode() { overlay.toggleDrawMode() }
+    func clearScreenInk() { overlay.clearInk() }
+    func setInkTool(_ tool: InkTool) { overlay.setDrawMode(overlay.model.drawModeActive, tool: tool) }
+    func setInkColor(_ color: String) { overlay.setDrawMode(overlay.model.drawModeActive, color: color) }
 
     var providerSpec: String { BrainLaunch.spec(provider: provider, model: model) }
 
@@ -563,6 +576,11 @@ extension Step {
         case .move: return "Moved"
         case .wait(let ms): return "Waited \(ms) ms"
         case .say(let t): return "Said \"\(t)\""
+        case .pen: return "Drew on screen"
+        case .marker: return "Highlighted on screen"
+        case .label(_, _, let text, _, _, _): return "Labeled \"\(text)\""
+        case .caption(let text, _): return "Captioned \"\(text)\""
+        case .clearInk: return "Cleared screen ink and captions"
         case .done(let t): return t.isEmpty ? "Done" : t
         case .inspect: return "Looked closer"
         default: return line

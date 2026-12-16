@@ -88,10 +88,15 @@ cp .env.example .env.local
 
 | Shortcut | Action | Command | Purpose |
 | :--- | :--- | :--- | :--- |
-| `Esc` | Stop current task | `./start_app.sh` | Launch agent &amp; menu bar app |
+| `Esc` | Clear screen ink and exit Draw mode, or stop the current task | `./start_app.sh` | Launch agent &amp; menu bar app |
 | `Esc × 2` | Pause 7×24 listening | `./start_app.sh doctor` | Check endpoints &amp; permissions |
 | `⌃Space` | Mute / unmute mic | `./start_app.sh stop` | Stop app &amp; local runtime |
 | `⌥Space` | Toggle control panel | `.venv/bin/pytest -v` | Run test suite |
+| `⌥D` | Toggle drawing on screen | `./app/scripts/bundle.sh` | Rebuild the macOS app |
+
+Click the paintbrush on the floating bar (or press `⌥D`) to draw on screen with a Metal pen or marker, change colors, clear ink, or optionally route replies to the bottom caption bar. Explicit `caption` overlays always display in the bottom bar (Liquid Glass on macOS 26, blurred backdrop on macOS 14–15), while standard voice/reply cards keep the default floating bar UX.
+
+Try “Circle this button on screen” for a temporary overlay, or “Draw a circle in Freeform” to draw inside the app. Say “clear ink” to remove the overlay.
 
 <br />
 

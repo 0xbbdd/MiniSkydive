@@ -10,6 +10,7 @@ public final class UserInputTap {
     public var onDecision: ((InputArbiter.Decision, ObservedInput) -> Void)?
     /// Whether commands are in flight (user input interrupts only then).
     public var agentBusy: () -> Bool = { false }
+    weak var overlay: OverlayController?
     public private(set) var arbiter = InputArbiter()
     public private(set) var error: String?
     let clock: SessionClock
@@ -45,7 +46,10 @@ public final class UserInputTap {
     /// Feed one event through the arbiter (also used by tests).
     @discardableResult
     public func handle(_ input: ObservedInput) -> InputArbiter.Decision {
-        let d = arbiter.observe(input, agentBusy: agentBusy())
+        // A single Esc clears the canvas. Still feed it to KillSwitch so a
+        // second Esc always stops the session, even if Draw has just exited.
+        let clearing = input.kind == .keyDown && input.keyCode == Keys.escapeKeyCode && overlay?.handlesEscape == true
+        let d = arbiter.observe(input, agentBusy: !clearing && agentBusy())
         if d != .ignore { onDecision?(d, input) }
         return d
     }
@@ -63,6 +67,12 @@ public final class UserInputTap {
             if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
                 if let t = me.tap { CGEvent.tapEnable(tap: t, enable: true) }
             } else if let o = UserInputTap.observe(type, event, time: me.clock.now()) {
+                // Our armed panel consumes these gestures as paint. Never
+                // swallow the actual event or suppress keyboard/scroll input.
+                if [.leftMouseDown, .leftMouseDragged, .leftMouseUp, .mouseMoved].contains(type),
+                   me.overlay?.receivesDrawingInput(at: event.location) == true {
+                    return Unmanaged.passUnretained(event)
+                }
                 me.handle(o)
             }
             return Unmanaged.passUnretained(event)

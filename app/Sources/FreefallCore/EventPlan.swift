@@ -177,7 +177,8 @@ public enum EventPlanner {
             return [OSEvent(.keyUp, key: k, flags: held.flags)]
         case .wait(let ms):
             return [OSEvent(.sleep, ms: ms)]
-        case .inspect, .say, .done, .note, .taskAdd, .taskActivate, .taskDone:
+        case .pen, .marker, .label, .caption, .clearInk,
+             .inspect, .say, .done, .note, .taskAdd, .taskActivate, .taskDone:
             return []
         }
     }

@@ -3,6 +3,34 @@ import Combine
 import QuartzCore
 import SwiftUI
 
+public enum InkTool: String, CaseIterable {
+    case pen, marker
+}
+
+/// Shared by the Floating Bar swatches, freehand tools and wire commands.
+public enum InkPalette {
+    public static let names = ["coral", "amber", "sky", "mint", "violet", "white", "ink"]
+
+    public static func color(_ name: String?) -> NSColor {
+        let name = name?.lowercased() ?? "coral"
+        if name.first == "#", name.count == 7, let hex = UInt32(name.dropFirst(), radix: 16) {
+            return NSColor(hex: hex)
+        }
+        switch name {
+        case "amber", "yellow": return NSColor(hex: 0xFFD451)
+        case "sky", "blue": return NSColor(hex: 0x45B8FF)
+        case "mint", "green": return NSColor(hex: 0x43DCA4)
+        case "violet", "purple": return NSColor(hex: 0xAC8BFF)
+        case "white": return .white
+        case "ink": return NSColor(hex: 0x162235)
+        case "red": return NSColor(hex: 0xFF4149)
+        case "pink": return NSColor(hex: 0xFF78AE)
+        case "orange": return NSColor(hex: 0xFF923F)
+        default: return NSColor(hex: 0xFF685C)
+        }
+    }
+}
+
 /// State of the companion and everything around it (label pill, bubble,
 /// confirmation pill, ink). Positions are Quartz global points. Advanced at
 /// 60 Hz by `OverlayController`; views read `pose` and the published fields.
@@ -29,6 +57,8 @@ public final class BuddyModel: ObservableObject {
         public var text: String
         public var style: Style
         public var start: Double
+        public static let maxCaptionLength = 180
+        public var usesScreenCaption: Bool { style == .transcript || text.count <= Self.maxCaptionLength }
         /// Characters visible at `time` (type-on 22 ms per char, capped 0.9 s).
         public func visible(at time: Double) -> Int {
             guard style == .say else { return text.count }
@@ -88,6 +118,10 @@ public final class BuddyModel: ObservableObject {
     @Published public var confirm: Confirm?
     @Published public var micLevel: Double = 0
     @Published public var ink: [Ink] = []
+    @Published public internal(set) var drawModeActive = false
+    @Published public internal(set) var inkTool: InkTool = .pen
+    @Published public internal(set) var inkColor = "coral"
+    @Published public internal(set) var hasVisibleInk = false
     @Published public var visible = true
     @Published public private(set) var burstStart: Double?
     @Published public private(set) var ripple: (point: CGPoint, time: Double)? {
@@ -192,9 +226,9 @@ public final class BuddyModel: ObservableObject {
     }
 
     /// Async variant for the executor: returns once the Drop has landed.
-    public func flyAndLand(to target: CGPoint) async {
+    @MainActor public func flyAndLand(to target: CGPoint) async {
         await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
-            DispatchQueue.main.async { self.fly(to: target) { c.resume() } }
+            fly(to: target) { c.resume() }
         }
     }
 
