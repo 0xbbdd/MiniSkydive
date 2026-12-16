@@ -16,7 +16,10 @@
 </div>
 
 <p align="center">
-  <img src="assets/demo.gif" alt="MiniSkydive Live Demo" width="100%" />
+  <a href="https://youtu.be/qmbuZ-vZGl4"><img src="assets/demo.gif" alt="MiniSkydive Live Demo" width="100%" /></a>
+</p>
+<p align="center">
+  [<a href="https://youtu.be/qmbuZ-vZGl4">📽️ MiniSkydive Demo Show! Watch on YouTube 🔥</a>]
 </p>
 
 <br />

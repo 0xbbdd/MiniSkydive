@@ -16,7 +16,10 @@
 </div>
 
 <p align="center">
-  <img src="assets/demo.gif" alt="MiniSkydive 演示动图" width="100%" />
+  <a href="https://youtu.be/qmbuZ-vZGl4"><img src="assets/demo.gif" alt="MiniSkydive 演示动图" width="100%" /></a>
+</p>
+<p align="center">
+  [<a href="https://youtu.be/qmbuZ-vZGl4">📽️ MiniSkydive 完整演示视频！前往 YouTube 观看 🔥</a>]
 </p>
 
 <br />
