@@ -79,6 +79,29 @@ public final class BuddyModel: ObservableObject {
         public var color: Color
         public var until: Double
         public var text: String?
+        public var points: [CGPoint] = []
+        public var start: Double = 0
+        public var lineWidth: CGFloat = 4.2
+
+        public init(
+            shape: String,
+            rect: CGRect,
+            color: Color,
+            until: Double,
+            text: String? = nil,
+            points: [CGPoint] = [],
+            start: Double = 0,
+            lineWidth: CGFloat = 4.2
+        ) {
+            self.shape = shape
+            self.rect = rect
+            self.color = color
+            self.until = until
+            self.text = text
+            self.points = points
+            self.start = start
+            self.lineWidth = lineWidth
+        }
     }
 
     @Published public var state: BuddyState = .idle
@@ -137,6 +160,7 @@ public final class BuddyModel: ObservableObject {
         // when transitioning back to .idle after a typed command finishes!
         if s == .paused {
             bubble = nil
+            ink.removeAll()
         }
         if s == .paused {
             stateReset = Self.now + 1.5

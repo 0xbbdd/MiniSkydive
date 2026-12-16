@@ -57,7 +57,7 @@ struct OverlayRootView: View {
         let pose = model.pose
         ZStack(alignment: .topLeading) {
             Color.clear
-            ForEach(model.ink) { i in InkView(ink: i, origin: origin) }
+            ForEach(model.ink) { i in InkView(ink: i, origin: origin, time: pose.time) }
 
             // Crisp animated target ring at actual desktop click coordinate
             if let r = model.ripple {
@@ -90,21 +90,44 @@ struct OverlayRootView: View {
 struct InkView: View {
     let ink: BuddyModel.Ink
     let origin: CGPoint
+    let time: Double
+
     var body: some View {
-        let r = ink.rect.offsetBy(dx: -origin.x, dy: -origin.y)
-        Group {
-            switch ink.shape {
-            case "circle":
-                Circle().stroke(ink.color, lineWidth: 2.5).frame(width: r.width, height: r.height)
-            case "text":
-                Text(ink.text ?? "").font(Theme.Typography.headline).foregroundStyle(ink.color)
-            default:
-                RoundedRectangle(cornerRadius: 6).stroke(ink.color, style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
-                    .frame(width: r.width, height: r.height)
+        let fade = max(0.0, min(1.0, (ink.until - time) / 0.8))
+        if ink.shape == "path", ink.points.count >= 2 {
+            let prog = ink.start > 0 ? max(0.06, min(1.0, (time - ink.start) / 0.24)) : 1.0
+            Path { p in
+                let p0 = ink.points[0]
+                p.move(to: CGPoint(x: p0.x - origin.x, y: p0.y - origin.y))
+                for pt in ink.points.dropFirst() {
+                    p.addLine(to: CGPoint(x: pt.x - origin.x, y: pt.y - origin.y))
+                }
             }
+            .trimmedPath(from: 0, to: prog)
+            .stroke(
+                ink.color,
+                style: StrokeStyle(lineWidth: ink.lineWidth, lineCap: .round, lineJoin: .round)
+            )
+            .shadow(color: ink.color.opacity(0.42), radius: 5, y: 1)
+            .opacity(fade)
+            .allowsHitTesting(false)
+        } else {
+            let r = ink.rect.offsetBy(dx: -origin.x, dy: -origin.y)
+            Group {
+                switch ink.shape {
+                case "circle":
+                    Circle().stroke(ink.color, lineWidth: 2.5).frame(width: r.width, height: r.height)
+                case "text":
+                    Text(ink.text ?? "").font(Theme.Typography.headline).foregroundStyle(ink.color)
+                default:
+                    RoundedRectangle(cornerRadius: 6).stroke(ink.color, style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
+                        .frame(width: r.width, height: r.height)
+                }
+            }
+            .position(x: r.midX, y: r.midY)
+            .opacity(fade)
+            .allowsHitTesting(false)
         }
-        .position(x: r.midX, y: r.midY)
-        .allowsHitTesting(false)
     }
 }
 

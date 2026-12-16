@@ -346,4 +346,26 @@ def test_translate_command_to_freefall_scales_downscaled_pixel_frame() -> None:
     assert target == {"x": 640, "y": 400, "display": 1}
 
 
+def test_build_ink_stroke_generates_smooth_overlay_paths() -> None:
+    """Drawing primitives must produce smooth desktop overlay ink polylines for live 60 FPS stroke rendering."""
+    from skydive_agent.actions.parser import parse_action_line
+    from skydive_agent.api.freefall_session import _build_ink_stroke
+
+    frame = ScreenFrame(jpeg_bytes=b"x", width=1470, height=956, seq=1)
+    c_cmd = parse_action_line("circle 735 400 45")
+    e_cmd = parse_action_line("ellipse 735 280 35 75 30")
+    s_cmd = parse_action_line("stroke 735 450 730 620 720 780")
+    assert c_cmd and e_cmd and s_cmd
+
+    c_pts, c_col, fw, fh = _build_ink_stroke(c_cmd, frame, "pixel")
+    e_pts, e_col, _, _ = _build_ink_stroke(e_cmd, frame, "pixel")
+    s_pts, s_col, _, _ = _build_ink_stroke(s_cmd, frame, "pixel")
+
+    assert (fw, fh) == (1470, 956)
+    assert len(c_pts) >= 30 and c_col == "gold"
+    assert len(e_pts) >= 30 and e_col == "rose"
+    assert len(s_pts) >= 10 and s_col == "emerald"
+
+
+
 

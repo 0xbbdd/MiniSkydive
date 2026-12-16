@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import FreefallCore
+import SwiftUI
 
 public struct SessionConfig {
     public var brainURL = URL(string: Freefall.defaultBrainURL)!
@@ -396,14 +397,53 @@ public final class ClientSession {
     }
 
     func ink(_ i: InkDraw) {
-        guard let o = overlay, let m = latest else { return }
+        guard let o = overlay else { return }
+        if i.shape == "clear" {
+            o.model.ink.removeAll()
+            return
+        }
+        let mainDisp = Displays.main
+        let fw = Int(i.params["frame_w"]?.double ?? 0)
+        let fh = Int(i.params["frame_h"]?.double ?? 0)
+        let m: Mapping
+        if fw > 0, fh > 0 {
+            m = Mapping(shotW: fw, shotH: fh, display: latest?.display ?? mainDisp)
+        } else if let latest {
+            m = latest
+        } else {
+            m = Mapping(shotW: Int(mainDisp.widthPt), shotH: Int(mainDisp.heightPt), display: mainDisp)
+        }
+
+        let color: Color
+        switch (i.color ?? "").lowercased() {
+        case "rose", "pink": color = Color(red: 0.96, green: 0.30, blue: 0.54)
+        case "gold", "yellow": color = Color(red: 0.99, green: 0.78, blue: 0.18)
+        case "emerald", "green": color = Color(red: 0.18, green: 0.82, blue: 0.48)
+        case "sky", "cyan": color = Theme.Palette.sky
+        default: color = Theme.Palette.canopyHi
+        }
+        let now = BuddyModel.now
+        let until = now + Double(i.ttl_ms ?? 12000) / 1000.0
+
+        if i.shape == "path", let rawPts = i.params["points"]?.array {
+            let pts: [CGPoint] = rawPts.compactMap { item in
+                guard let pair = item.array, pair.count >= 2,
+                      let px = pair[0].double, let py = pair[1].double else { return nil }
+                let g = m.toGlobal(px, py)
+                return CGPoint(x: g.x, y: g.y)
+            }
+            guard pts.count >= 2 else { return }
+            let lw = CGFloat(i.params["width"]?.double ?? 4.5)
+            o.model.draw(.init(shape: "path", rect: .zero, color: color, until: until, points: pts, start: now, lineWidth: lw))
+            return
+        }
+
         let x = i.params["x"]?.double ?? 0, y = i.params["y"]?.double ?? 0
         let w = i.params["w"]?.double ?? i.params["r"].map { ($0.double ?? 10) * 2 } ?? 40
         let h = i.params["h"]?.double ?? w
         let a = m.toGlobal(x, y), b = m.toGlobal(x + w, y + h)
-        let color = Theme.Palette.canopy
         o.model.draw(.init(shape: i.shape, rect: CGRect(x: a.x, y: a.y, width: b.x - a.x, height: b.y - a.y), color: color,
-                           until: BuddyModel.now + Double(i.ttl_ms ?? 1200) / 1000, text: i.params["text"]?.string))
+                           until: until, text: i.params["text"]?.string, start: now))
     }
 
     // MARK: - Commands
