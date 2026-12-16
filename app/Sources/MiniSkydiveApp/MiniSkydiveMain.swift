@@ -160,7 +160,8 @@ final class MiniSkydiveAppDelegate: NSObject, NSApplicationDelegate {
             x: visible.midX - width / 2,
             y: visible.minY + 18
         )
-        let panel = FloatingBarPanel(contentRect: NSRect(origin: origin, size: NSSize(width: width, height: height)))
+        let rect = NSRect(origin: origin, size: NSSize(width: width, height: height))
+        let panel = FloatingBarPanel(contentRect: rect)
 
         let contentView = FloatingCompanionView(
             vm: vm,
@@ -170,11 +171,13 @@ final class MiniSkydiveAppDelegate: NSObject, NSApplicationDelegate {
                 self?.resizeFloatingPanel(toHeight: newHeight)
             }
         )
-        let controller = NSHostingController(rootView: contentView)
-        controller.sizingOptions = []
-        controller.view.wantsLayer = true
-        controller.view.layer?.backgroundColor = NSColor.clear.cgColor
-        panel.contentViewController = controller
+        let hostView = NSHostingView(rootView: contentView)
+        hostView.frame = NSRect(origin: .zero, size: rect.size)
+        hostView.autoresizingMask = [.width, .height]
+        hostView.wantsLayer = true
+        hostView.layer?.backgroundColor = NSColor.clear.cgColor
+        panel.contentView = hostView
+        panel.setFrame(rect, display: true)
         panel.orderFrontRegardless()
         self.floatingPanel = panel
     }
@@ -183,8 +186,10 @@ final class MiniSkydiveAppDelegate: NSObject, NSApplicationDelegate {
         guard let panel = floatingPanel else { return }
         let clamped = max(82, min(680, ceil(targetHeight)))
         var frame = panel.frame
-        guard abs(frame.size.height - clamped) > 1 else { return }
+        let widthChanged = abs(frame.size.width - 596) > 1
+        guard widthChanged || abs(frame.size.height - clamped) > 1 else { return }
         // Keep bottom edge anchored so drawers & reply cards grow upward
+        frame.size.width = 596
         frame.size.height = clamped
         panel.setFrame(frame, display: true, animate: false)
     }
