@@ -38,7 +38,7 @@ BACKEND_DIR="$DEST_APP/Contents/Resources/backend"
 mkdir -p "$BACKEND_DIR" "$BACKEND_DIR/models"
 cp "$ROOT/pyproject.toml" "$BACKEND_DIR/pyproject.toml"
 cp "$ROOT/config.toml" "$BACKEND_DIR/config.toml"
-rsync -a --exclude '__pycache__' --exclude '*.pyc' --exclude '*.pyo' --exclude '.DS_Store' \
+rsync -a --exclude '__pycache__' --exclude '*.pyc' --exclude '*.pyo' --exclude '*.egg-info' --exclude '.DS_Store' \
   "$ROOT/src" "$BACKEND_DIR/"
 
 # Bundle lightweight Silero VAD ONNX (~1.8 MB) directly so local VAD works offline out of the box

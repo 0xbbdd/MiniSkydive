@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -20,6 +21,20 @@ from typing import Any, AsyncIterator, Protocol
 import httpx
 
 from ..config import LLMConfig
+
+
+def _ensure_loopback_no_proxy() -> None:
+    """Prevent macOS system proxies (e.g. ClashX/Surge) from intercepting local 127.0.0.1/localhost LLM tunnels."""
+    for key in ("NO_PROXY", "no_proxy"):
+        cur = os.environ.get(key, "")
+        items = [x.strip() for x in cur.split(",") if x.strip()]
+        changed = False
+        for host in ("127.0.0.1", "localhost", "::1"):
+            if host not in items:
+                items.append(host)
+                changed = True
+        if changed:
+            os.environ[key] = ",".join(items)
 
 
 @dataclass
@@ -50,6 +65,7 @@ class UnifiedDualModeLLM:
     ):
         self.cfg = cfg
         self.session_id: str = session_id or f"s_{uuid.uuid4().hex[:16]}"
+        _ensure_loopback_no_proxy()
         self._owns_client = http_client is None
         self._client = http_client or httpx.AsyncClient(
             timeout=httpx.Timeout(cfg.timeout_s, connect=10.0),

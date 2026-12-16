@@ -1,0 +1,206 @@
+import MiniSkydiveKit
+import SwiftUI
+
+struct SettingsWindowView: View {
+    @ObservedObject var vm: MiniSkydiveViewModel
+
+    enum SectionTab: String, CaseIterable, Identifiable {
+        case api = "API & Model"
+        case general = "General"
+        case permissions = "Permissions"
+        case shortcuts = "Shortcuts"
+
+        var id: String { rawValue }
+        var icon: String {
+            switch self {
+            case .api: return "key.horizontal.fill"
+            case .general: return "gearshape.fill"
+            case .permissions: return "lock.shield.fill"
+            case .shortcuts: return "command"
+            }
+        }
+    }
+
+    @State private var selectedTab: SectionTab? = .api
+
+    var body: some View {
+        NavigationSplitView {
+            List(SectionTab.allCases, selection: $selectedTab) { tab in
+                Label(tab.rawValue, systemImage: tab.icon)
+                    .tag(tab)
+            }
+            .navigationSplitViewColumnWidth(165)
+        } detail: {
+            Group {
+                switch selectedTab ?? .api {
+                case .api: apiTab
+                case .general: generalTab
+                case .permissions: permissionsTab
+                case .shortcuts: shortcutsTab
+                }
+            }
+            .formStyle(.grouped)
+        }
+        .frame(width: 680, height: 500)
+        .onAppear {
+            vm.refreshPermissions()
+            Task { await vm.syncConfigFromBackend() }
+        }
+    }
+
+    private var apiTab: some View {
+        Form {
+            Section("Vision Reasoning LLM (OpenAI-Compatible)") {
+                TextField("API Base URL", text: $vm.llmBaseURL)
+                    .font(.system(.body, design: .monospaced))
+                TextField("Vision Model", text: $vm.llmModel)
+                    .font(.system(.body, design: .monospaced))
+                HStack {
+                    SecureField(
+                        vm.hasSavedLLMToken ? "Saved in Keychain (paste to replace)" : "Vision LLM API Key (sk-...)",
+                        text: $vm.llmTokenInput
+                    )
+                    .font(.system(.body, design: .monospaced))
+                    if vm.hasSavedLLMToken {
+                        Button("Clear") { vm.applyConfig(clearLLMToken: true) }
+                    }
+                }
+            }
+
+            Section("Speech Recognition (ASR)") {
+                Picker("ASR Engine", selection: $vm.asrMode) {
+                    Text("Built-in Local (SenseVoice-Small int8)").tag("local")
+                    Text("Remote OpenAI-Compatible API").tag("http")
+                }
+                .pickerStyle(.segmented)
+
+                if vm.asrMode == "local" {
+                    Text("Runs SenseVoice-Small int8 locally on Apple Silicon / CPU (~20 ms partial streaming, zero API key required).")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                } else {
+                    TextField("ASR Endpoint", text: $vm.asrEndpoint)
+                        .font(.system(.body, design: .monospaced))
+                    TextField("ASR Model", text: $vm.asrModel)
+                        .font(.system(.body, design: .monospaced))
+                    HStack {
+                        SecureField(
+                            vm.hasSavedASRToken ? "Saved in Keychain (paste to replace)" : "Independent ASR API Key",
+                            text: $vm.asrTokenInput
+                        )
+                        .font(.system(.body, design: .monospaced))
+                        if vm.hasSavedASRToken {
+                            Button("Clear") { vm.applyConfig(clearASRToken: true) }
+                        }
+                    }
+                }
+            }
+
+            Section {
+                HStack {
+                    if let banner = vm.configBanner {
+                        Text(banner)
+                            .foregroundStyle(banner.hasPrefix("Saved") ? .green : .red)
+                    }
+                    Spacer()
+                    Button(vm.isSavingConfig ? "Applying…" : "Save & Apply") {
+                        vm.applyConfig()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(vm.isSavingConfig)
+                }
+            }
+        }
+    }
+
+    private var generalTab: some View {
+        Form {
+            Section("Runtime Connection") {
+                TextField("Backend WebSocket URL", text: $vm.brainWSURL)
+                    .font(.system(.body, design: .monospaced))
+                HStack {
+                    Text("Status: \(vm.connection.rawValue.capitalized)")
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Reconnect") { vm.bootAndConnect() }
+                }
+            }
+
+            Section("Behavior") {
+                Toggle("Allow desktop control (Drive mode)", isOn: $vm.driveMode)
+                Toggle("Route short replies & transcripts to bottom captions", isOn: $vm.routeRepliesToCaptions)
+                Toggle("Let model see MiniSkydive's own windows", isOn: $vm.letModelSeeOwnWindow)
+            }
+        }
+    }
+
+    private var permissionsTab: some View {
+        Form {
+            Section("macOS Privacy & Security") {
+                permissionRow(
+                    title: "Screen Recording",
+                    detail: "Required for live vision context and proactive screen watch.",
+                    granted: vm.hasScreenPermission,
+                    action: { vm.requestScreenPermission() }
+                )
+                permissionRow(
+                    title: "Accessibility",
+                    detail: "Required to click, type, scroll, and execute shortcuts on macOS.",
+                    granted: vm.hasAccessibilityPermission,
+                    action: { vm.requestAccessibilityPermission() }
+                )
+                permissionRow(
+                    title: "Microphone",
+                    detail: "Required for 7×24 real-time streaming voice input.",
+                    granted: vm.hasMicPermission,
+                    action: { vm.requestMicPermission() }
+                )
+            }
+
+            Section {
+                Button("Refresh Permission Status") {
+                    vm.refreshPermissions()
+                }
+            }
+        }
+    }
+
+    private func permissionRow(title: String, detail: String, granted: Bool, action: @escaping () -> Void) -> some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.headline)
+                Text(detail).font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            if granted {
+                Label("Granted", systemImage: "checkmark.circle.fill")
+                    .foregroundStyle(.green)
+            } else {
+                Button("Grant…", action: action)
+                    .buttonStyle(.borderedProminent)
+            }
+        }
+    }
+
+    private var shortcutsTab: some View {
+        Form {
+            Section("Global Shortcuts") {
+                shortcutRow("⌃Space", "Mute / resume 7×24 live voice listening")
+                shortcutRow("⌥Space", "Show or hide the Floating Companion Bar")
+                shortcutRow("⌥D", "Toggle interactive Metal screen drawing mode")
+                shortcutRow("Esc", "Clear screen ink / stop the current task")
+                shortcutRow("Esc × 2", "Pause 7×24 voice & screen watch immediately")
+            }
+        }
+    }
+
+    private func shortcutRow(_ keys: String, _ desc: String) -> some View {
+        HStack {
+            Text(keys)
+                .font(.system(.body, design: .monospaced).weight(.semibold))
+                .frame(width: 90, alignment: .leading)
+            Text(desc)
+                .foregroundStyle(.secondary)
+        }
+    }
+}

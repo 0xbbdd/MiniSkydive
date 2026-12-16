@@ -39,8 +39,8 @@
   <rect width="1080" height="392" rx="20" fill="#f8fafc"/>
 
   <!-- ================= LEFT: STREAMING INPUTS ================= -->
-  <g transform="translate(28, 28)" filter="url(#sh)">
-    <rect width="246" height="222" rx="16" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.2"/>
+  <g transform="translate(28, 28)">
+    <rect width="246" height="222" rx="16" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.2" filter="url(#sh)"/>
     <text x="20" y="30" class="f" fill="#2563eb" font-size="11" font-weight="700" letter-spacing="0.8">AUDIO + VISION STREAM</text>
     <circle cx="222" cy="26" r="4" fill="#2563eb" class="pulse"/>
 
@@ -69,8 +69,8 @@
   </g>
 
   <!-- ================= CENTER: DUAL-MODE CORE ================= -->
-  <g transform="translate(344, 28)" filter="url(#sh)">
-    <rect width="392" height="222" rx="16" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.3"/>
+  <g transform="translate(344, 28)">
+    <rect width="392" height="222" rx="16" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.3" filter="url(#sh)"/>
     <text x="22" y="30" class="f" fill="#0f172a" font-size="11" font-weight="700" letter-spacing="0.8">DUAL-SPEED AGENT CORE</text>
     <rect x="242" y="14" width="132" height="22" rx="11" fill="#eff6ff" stroke="#bfdbfe"/>
     <text x="308" y="28.5" text-anchor="middle" class="f" fill="#1d4ed8" font-size="10.5" font-weight="600">Shared Context</text>
@@ -98,8 +98,8 @@
   </g>
 
   <!-- ================= RIGHT: COMPUTER-USE EXECUTION ================= -->
-  <g transform="translate(806, 28)" filter="url(#sh)">
-    <rect width="246" height="222" rx="16" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.2"/>
+  <g transform="translate(806, 28)">
+    <rect width="246" height="222" rx="16" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.2" filter="url(#sh)"/>
     <text x="20" y="30" class="f" fill="#059669" font-size="11" font-weight="700" letter-spacing="0.8">ACTION</text>
     <circle cx="222" cy="26" r="4" fill="#059669" class="pulse"/>
 
@@ -126,8 +126,8 @@
   </g>
 
   <!-- ================= BOTTOM: CROSS-APP LONG MEMORY ================= -->
-  <g transform="translate(190, 290)" filter="url(#sh)">
-    <rect width="700" height="76" rx="15" fill="#ffffff" stroke="#ddd6fe" stroke-width="1.3"/>
+  <g transform="translate(190, 290)">
+    <rect width="700" height="76" rx="15" fill="#ffffff" stroke="#ddd6fe" stroke-width="1.3" filter="url(#sh)"/>
     <rect x="18" y="16" width="44" height="44" rx="11" fill="#ede9fe"/>
     <g transform="translate(40, 38)" stroke="#7c3aed" stroke-width="1.9" fill="none" stroke-linecap="round" stroke-linejoin="round">
       <polygon points="0,-10 11,-4.5 0,1 -11,-4.5"/>

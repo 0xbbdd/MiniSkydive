@@ -52,14 +52,14 @@ else
     flags+=(-O)
   fi
   shopt -s nullglob
-  for module in MiniSkydiveCore MiniSkydiveClient; do
+  for module in MiniSkydiveKit; do
     echo "==> Compiling $module"
     swiftc "${flags[@]}" -module-name "$module" -parse-as-library \
       -emit-module -emit-module-path "$BIN/$module.swiftmodule" \
-      -emit-library -static -o "$BIN/lib$module.a" Sources/"$module"/*.swift Sources/"$module"/*/*.swift
+      -emit-library -static -o "$BIN/lib$module.a" Sources/"$module"/*/*.swift
   done
   swiftc "${flags[@]}" -module-name MiniSkydiveApp Sources/MiniSkydiveApp/*.swift \
-    -L "$BIN" -lMiniSkydiveClient -lMiniSkydiveCore -framework ScreenCaptureKit \
+    -L "$BIN" -lMiniSkydiveKit -framework ScreenCaptureKit \
     -framework AVFoundation -framework ApplicationServices -framework AppKit \
     -framework Carbon -framework Security -framework Metal -framework MetalKit \
     -framework QuartzCore -framework CoreText -framework NaturalLanguage -o "$BIN/MiniSkydiveApp"
