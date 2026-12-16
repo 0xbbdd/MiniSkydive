@@ -290,6 +290,21 @@ final class MiniSkydiveViewModel: ObservableObject {
         bubble = nil
     }
 
+    func rerunTask(_ task: TaskRecord) {
+        session.sendTaskAction("task.activate", taskId: task.id)
+    }
+
+    func dismissTask(_ task: TaskRecord) {
+        session.sendTaskAction("task.dismiss", taskId: task.id)
+        if activeTask?.id == task.id {
+            activeTask = nil
+        }
+    }
+
+    func clearCompletedTasks() {
+        tasks.removeAll { !$0.isActive }
+    }
+
     func refreshPermissions() {
         hasScreenPermission = CGPreflightScreenCaptureAccess()
         hasAccessibilityPermission = AXIsProcessTrusted()
@@ -441,6 +456,12 @@ extension MiniSkydiveViewModel: SkydiveSessionDelegate {
             } else if self.activeTask?.id == task.id {
                 self.activeTask = nil
             }
+        }
+    }
+
+    nonisolated func sessionDidExecuteClick(atDisplayPoint point: CGPoint) {
+        Task { @MainActor in
+            self.overlay.showClickRipple(atDisplayPoint: point)
         }
     }
 

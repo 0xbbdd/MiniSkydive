@@ -12,6 +12,7 @@ public protocol SkydiveSessionDelegate: AnyObject {
     func sessionDidReceiveReply(_ text: String)
     func sessionDidReceiveInk(_ instruction: InkDrawInstruction)
     func sessionDidUpdateTask(_ task: TaskRecord)
+    func sessionDidExecuteClick(atDisplayPoint point: CGPoint)
     func sessionDidUpdateMicLevel(_ level: Float)
     func sessionDidReceiveError(code: String, message: String)
 }
@@ -330,6 +331,7 @@ public final class SkydiveSessionClient: NSObject, URLSessionWebSocketDelegate {
                 "width": meta.width,
                 "height": meta.height,
                 "changed_rect": meta.changedRect,
+                "change_ratio": meta.changeRatio,
             ])
         }
 
@@ -513,10 +515,28 @@ public final class SkydiveSessionClient: NSObject, URLSessionWebSocketDelegate {
                 guard let self else { return }
                 var results: [[String: Any]] = []
                 for cmd in cmds {
+                    let frameSz = self.screenCapture.latestFrameSize
+                    let dispId = self.screenCapture.activeDisplayId
+                    if let parsed = QuartzActionExecutor.parse(line: cmd.line) {
+                        let clickPt: CGPoint? = {
+                            let bounds = CGDisplayBounds(cmd.displayId.map { CGDirectDisplayID($0) } ?? dispId)
+                            switch parsed {
+                            case .click(let x, let y, _, _):
+                                return QuartzActionExecutor.mapToDisplayPoint(x: x, y: y, frameSize: frameSz, displayBounds: bounds)
+                            case .drag(let x1, let y1, _, _):
+                                return QuartzActionExecutor.mapToDisplayPoint(x: x1, y: y1, frameSize: frameSz, displayBounds: bounds)
+                            default:
+                                return nil
+                            }
+                        }()
+                        if let clickPt {
+                            self.notifyMain { $0.sessionDidExecuteClick(atDisplayPoint: clickPt) }
+                        }
+                    }
                     let outcome = await self.executor.execute(
                         command: cmd,
-                        frameSize: self.screenCapture.latestFrameSize,
-                        displayId: self.screenCapture.activeDisplayId
+                        frameSize: frameSz,
+                        displayId: dispId
                     )
                     var entry: [String: Any] = ["cmd_id": outcome.cmdId, "ok": outcome.ok]
                     if let err = outcome.error { entry["error"] = err }

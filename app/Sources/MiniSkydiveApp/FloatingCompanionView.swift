@@ -607,7 +607,30 @@ struct FloatingCompanionView: View {
                 .padding(.leading, 4)
             }
 
-            if vm.tasks.isEmpty {
+            if let active = vm.activeTask {
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 7) {
+                        ProgressView().controlSize(.mini)
+                        Text(active.title)
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .lineLimit(1)
+                        Spacer()
+                        Button("Stop") { vm.stopCurrentTask() }
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(MSDesign.rose)
+                            .buttonStyle(.plain)
+                    }
+                    ForEach(Array(active.notes.suffix(4).enumerated()), id: \.offset) { _, note in
+                        HStack(spacing: 6) {
+                            Circle().fill(MSDesign.sky).frame(width: 5, height: 5)
+                            Text(note)
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                }
+            } else if vm.tasks.isEmpty {
                 Text("No runs yet — speak or type below to get started.")
                     .font(.system(size: 12)).foregroundStyle(.secondary)
             } else {
@@ -618,6 +641,15 @@ struct FloatingCompanionView: View {
                             .frame(width: 6, height: 6)
                         Text(t.title).font(.system(size: 12)).lineLimit(1).truncationMode(.middle)
                         Spacer()
+                        Button {
+                            vm.rerunTask(t)
+                        } label: {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 10))
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .help("Run again")
                         Text(relativeAge(t.updatedAt))
                             .font(.system(size: 10.5, design: .monospaced))
                             .foregroundStyle(.secondary)

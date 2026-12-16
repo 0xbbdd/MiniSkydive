@@ -100,6 +100,37 @@ struct MiniSkydiveKitTests {
             frameHeight: 1000
         )
         #expect(identical == [0, 0, 0, 0])
+
+        // Two tiny distant corner pixels must produce a tiny true changeRatio (< 2%), NOT a 90% bounding box
+        var twoCorners = prev
+        twoCorners[1 * gridW + 0] = 220
+        twoCorners[(gridH - 1) * gridW + (gridW - 1)] = 220
+        let cornerMetrics = FrameDiffEstimator.computeChangedMetrics(
+            previous: prev,
+            current: twoCorners,
+            gridWidth: gridW,
+            gridHeight: gridH,
+            frameWidth: 1600,
+            frameHeight: 1000,
+            skipMenuBarRow: true
+        )
+        #expect(cornerMetrics.ratio > 0.0)
+        #expect(cornerMetrics.ratio < 0.02)
+
+        // Menu-bar row 0 and bottom-center Floating Bar zone must produce 0.0 ratio
+        var hudOnly = prev
+        hudOnly[0 * gridW + 14] = 250 // menu bar clock / ClashX speed
+        hudOnly[(gridH - 1) * gridW + (gridW / 2)] = 250 // floating bar center
+        let hudMetrics = FrameDiffEstimator.computeChangedMetrics(
+            previous: prev,
+            current: hudOnly,
+            gridWidth: gridW,
+            gridHeight: gridH,
+            frameWidth: 1600,
+            frameHeight: 1000,
+            skipMenuBarRow: true
+        )
+        #expect(hudMetrics.ratio == 0.0)
     }
 
     @Test("InkDrawInstruction parses extended colors and projects Retina norm_points accurately")

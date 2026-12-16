@@ -21,9 +21,11 @@ public final class OverlayModel: ObservableObject {
 /// - `SkydiveInkToolbar` & `DoodleInput` (interactive draw mode)
 public final class OverlayController {
     public let model: OverlayModel
+    public weak var floatingBarWindow: NSWindow?
     public var onClearRequested: (() -> Void)?
 
     private var canvasPanel: NSPanel?
+    private var rootView: NSView?
     private var inkCanvas: MetalInkCanvas?
     private var labelLayer: SkydiveScreenLabelLayer?
     private var doodleView: DoodleInput?
@@ -31,6 +33,7 @@ public final class OverlayController {
     private var toolbar: SkydiveInkToolbar?
     private var shortcuts: InkShortcuts?
     private var expiryTimer: Timer?
+    private var screenObserver: NSObjectProtocol?
     private var screen: NSScreen?
 
     public init(model: OverlayModel = OverlayModel()) {
@@ -39,6 +42,9 @@ public final class OverlayController {
 
     deinit {
         expiryTimer?.invalidate()
+        if let obs = screenObserver {
+            NotificationCenter.default.removeObserver(obs)
+        }
     }
 
     /// True when Esc should clear on-screen ink / exit draw mode.
@@ -75,6 +81,7 @@ public final class OverlayController {
         let root = NSView(frame: NSRect(origin: .zero, size: frame.size))
         root.wantsLayer = true
         panel.contentView = root
+        self.rootView = root
 
         do {
             let canvas = try MetalInkCanvas(size: frame.size, scale: scr.backingScaleFactor)
@@ -113,10 +120,64 @@ public final class OverlayController {
         expiryTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
             self?.tickExpiry()
         }
+
+        screenObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.syncScreenGeometry()
+        }
     }
 
+    private func syncScreenGeometry() {
+        guard let panel = canvasPanel, let scr = NSScreen.main ?? NSScreen.screens.first else { return }
+        self.screen = scr
+        if panel.frame != scr.frame {
+            panel.setFrame(scr.frame, display: true)
+        }
+    }
+
+    /// Animate a crisp expanding cyan ring at a global Quartz display point (top-left origin) on GUI click.
+    public func showClickRipple(atDisplayPoint globalTopLeft: CGPoint) {
+        guard let root = rootView, let rootLayer = root.layer, let scr = screen else { return }
+        let localX = globalTopLeft.x - scr.frame.minX
+        // Convert top-left Quartz Y into AppKit view bottom-left Y
+        let localY = scr.frame.height - (globalTopLeft.y - scr.frame.minY)
+        guard localX >= -20, localY >= -20, localX <= scr.frame.width + 20, localY <= scr.frame.height + 20 else { return }
+
+        let radius: CGFloat = 16
+        let ring = CAShapeLayer()
+        ring.bounds = CGRect(x: 0, y: 0, width: radius * 2, height: radius * 2)
+        ring.position = CGPoint(x: localX, y: localY)
+        ring.path = CGPath(ellipseIn: ring.bounds, transform: nil)
+        ring.fillColor = nil
+        ring.strokeColor = NSColor(hex: 0x22D3EE).cgColor
+        ring.lineWidth = 2.2
+        rootLayer.addSublayer(ring)
+
+        let scale = CABasicAnimation(keyPath: "transform.scale")
+        scale.fromValue = 0.35
+        scale.toValue = 1.65
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 0.9
+        fade.toValue = 0.0
+        let group = CAAnimationGroup()
+        group.animations = [scale, fade]
+        group.duration = 0.48
+        group.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        group.isRemovedOnCompletion = false
+        group.fillMode = .forwards
+
+        CATransaction.begin()
+        CATransaction.setCompletionBlock { ring.removeFromSuperlayer() }
+        ring.add(group, forKey: "ripple")
+        CATransaction.commit()
+    }
+
+    /// System recordings include our overlay windows; ScreenCaptureKit excludes our own process via its content filter.
     public func setVisibleToCapture(_ visible: Bool) {
-        let mode: NSWindow.SharingType = visible ? .readOnly : .none
+        let mode: NSWindow.SharingType = .readOnly
         canvasPanel?.sharingType = mode
         subtitlePlatter?.sharingType = mode
         toolbar?.sharingType = mode
@@ -140,7 +201,7 @@ public final class OverlayController {
         syncToolbarVisibility()
     }
 
-    public func clearInk() {
+    public func clearInk(notifySession: Bool = false) {
         inkCanvas?.clear()
         labelLayer?.clear()
         subtitlePlatter?.dismiss(animated: true)
@@ -151,13 +212,16 @@ public final class OverlayController {
         }
         model.hasActiveInk = false
         syncToolbarVisibility()
-        onClearRequested?()
+        if notifySession {
+            onClearRequested?()
+        }
     }
 
     public func showCaption(_ text: String, ttlMs: Int? = nil, isTranscript: Bool = false) {
         if canvasPanel == nil { install() }
         guard let platter = subtitlePlatter, let scr = screen else { return }
-        platter.position(in: scr.visibleFrame, avoiding: nil)
+        let avoidFrame = (floatingBarWindow?.isVisible == true) ? floatingBarWindow?.frame : nil
+        platter.position(in: scr.visibleFrame, avoiding: avoidFrame)
         if isTranscript {
             platter.transcript(text)
         } else {
@@ -218,7 +282,7 @@ public final class OverlayController {
         let shape = instruction.shape.lowercased()
 
         if shape == "clear" {
-            clearInk()
+            clearInk(notifySession: false)
             return
         }
 
@@ -235,13 +299,14 @@ public final class OverlayController {
         if shape == "label" {
             if let text = instruction.text, !text.isEmpty,
                let pt = Self.projectLabelPoint(instruction: instruction, displaySize: displaySize) {
+                let fontSize = min(28.0, max(17.0, displaySize.width / 83.0))
                 labelLayer?.add(
                     text: text,
                     at: pt,
                     background: instruction.bg,
-                    target: pt,
+                    target: nil,
                     color: InkPalette.color(instruction.color),
-                    fontSize: 18,
+                    fontSize: fontSize,
                     ttlMs: instruction.ttlMs
                 )
                 model.hasActiveInk = true
@@ -250,22 +315,26 @@ public final class OverlayController {
             return
         }
 
-        // pen | marker | path
+        // pen | marker | path — restore 5 PM arc-length pacing so flowers & multi-stroke drawings stay crisp & fluid
         let pts = Self.projectPoints(instruction: instruction, displaySize: displaySize)
         guard pts.count >= 2 else { return }
         let isMarker = (shape == "marker")
-        let strokeWidth = CGFloat(instruction.width ?? (isMarker ? 34.0 : 5.2))
+        let strokeWidth = CGFloat(instruction.width ?? (isMarker ? 36.0 : 5.0))
         let color = InkPalette.color(instruction.color)
+        let arcLength = zip(pts, pts.dropFirst()).reduce(CGFloat.zero) { total, pair in
+            total + hypot(pair.1.x - pair.0.x, pair.1.y - pair.0.y)
+        }
+        let duration = min(0.66, max(0.12, Double(arcLength) / 1150.0))
         let stroke = InkStroke(
             points: pts,
             color: color,
             width: strokeWidth,
             marker: isMarker,
-            duration: max(0.18, min(0.85, Double(pts.count) * 0.015)),
+            duration: duration,
             ttlMs: instruction.ttlMs
         )
         canvasPanel?.orderFrontRegardless()
-        inkCanvas?.enqueue(stroke)
+        inkCanvas?.enqueue(stroke, flight: 0.08)
         model.hasActiveInk = true
         syncToolbarVisibility()
     }

@@ -14,6 +14,7 @@ public struct CapturedFrameMeta: Equatable, Sendable {
     public let width: Int
     public let height: Int
     public let changedRect: [Int] // [x, y, w, h] in frame pixels
+    public let changeRatio: Double // true fraction (0.0...1.0) of changed screen tiles
 }
 
 /// Fast grid-based visual change estimator on downsampled grayscale tiles.
@@ -28,15 +29,15 @@ public final class FrameDiffEstimator {
         previousLuma = nil
     }
 
-    /// Estimate changed bounding box `[x, y, w, h]` in full-frame pixel coordinates.
-    public func changedRect(for cgImage: CGImage, frameWidth: Int, frameHeight: Int) -> [Int] {
-        guard frameWidth > 0, frameHeight > 0 else { return [0, 0, 0, 0] }
+    /// Estimate changed bounding box `[x, y, w, h]` AND true changed tile fraction `0.0...1.0`.
+    public func changedMetrics(for cgImage: CGImage, frameWidth: Int, frameHeight: Int) -> (rect: [Int], ratio: Double) {
+        guard frameWidth > 0, frameHeight > 0 else { return ([0, 0, 0, 0], 0.0) }
         let sample = Self.downsampleGrayscale(cgImage, width: gridW, height: gridH)
         defer { previousLuma = sample }
         guard let prev = previousLuma, prev.count == sample.count else {
-            return [0, 0, frameWidth, frameHeight]
+            return ([0, 0, frameWidth, frameHeight], 1.0)
         }
-        return Self.computeChangedRect(
+        return Self.computeChangedMetrics(
             previous: prev,
             current: sample,
             gridWidth: gridW,
@@ -55,19 +56,52 @@ public final class FrameDiffEstimator {
         frameHeight: Int,
         pixelThreshold: Int = 14
     ) -> [Int] {
+        computeChangedMetrics(
+            previous: previous,
+            current: current,
+            gridWidth: gridWidth,
+            gridHeight: gridHeight,
+            frameWidth: frameWidth,
+            frameHeight: frameHeight,
+            pixelThreshold: pixelThreshold,
+            skipMenuBarRow: false
+        ).rect
+    }
+
+    public static func computeChangedMetrics(
+        previous: [UInt8],
+        current: [UInt8],
+        gridWidth: Int,
+        gridHeight: Int,
+        frameWidth: Int,
+        frameHeight: Int,
+        pixelThreshold: Int = 15,
+        skipMenuBarRow: Bool = true
+    ) -> (rect: [Int], ratio: Double) {
         guard previous.count == current.count, previous.count == gridWidth * gridHeight else {
-            return [0, 0, frameWidth, frameHeight]
+            return ([0, 0, frameWidth, frameHeight], 1.0)
         }
         var minX = gridWidth
         var minY = gridHeight
         var maxX = -1
         var maxY = -1
+        var changedCount = 0
+        // Skip row 0 (macOS menu-bar clock / ClashX speed meter) and bottom-center Floating Bar zone
+        // when skipMenuBarRow is enabled so status/HUD updates never trigger false screen-watch diffs.
+        let startY = (skipMenuBarRow && gridHeight > 4) ? 1 : 0
+        let barYCut = Int(Double(gridHeight) * 0.76)
+        let barXLo = Int(Double(gridWidth) * 0.22)
+        let barXHi = Int(Double(gridWidth) * 0.78)
 
-        for y in 0..<gridHeight {
+        for y in startY..<gridHeight {
             let row = y * gridWidth
             for x in 0..<gridWidth {
+                if skipMenuBarRow && y >= barYCut && x >= barXLo && x < barXHi {
+                    continue
+                }
                 let diff = abs(Int(current[row + x]) - Int(previous[row + x]))
                 if diff >= pixelThreshold {
+                    changedCount += 1
                     if x < minX { minX = x }
                     if x > maxX { maxX = x }
                     if y < minY { minY = y }
@@ -76,9 +110,12 @@ public final class FrameDiffEstimator {
             }
         }
 
-        if maxX < minX || maxY < minY {
-            return [0, 0, 0, 0]
+        if changedCount == 0 || maxX < minX || maxY < minY {
+            return ([0, 0, 0, 0], 0.0)
         }
+
+        let totalCells = max(1, (gridHeight - startY) * gridWidth)
+        let ratio = min(1.0, Double(changedCount) / Double(totalCells))
 
         let scaleX = Double(frameWidth) / Double(gridWidth)
         let scaleY = Double(frameHeight) / Double(gridHeight)
@@ -86,7 +123,7 @@ public final class FrameDiffEstimator {
         let ry = max(0, Int(floor(Double(minY) * scaleY)))
         let rw = min(frameWidth - rx, max(1, Int(ceil(Double(maxX - minX + 1) * scaleX))))
         let rh = min(frameHeight - ry, max(1, Int(ceil(Double(maxY - minY + 1) * scaleY))))
-        return [rx, ry, rw, rh]
+        return ([rx, ry, rw, rh], ratio)
     }
 
     private static func downsampleGrayscale(_ image: CGImage, width: Int, height: Int) -> [UInt8] {
@@ -125,8 +162,8 @@ public final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelega
     private var stream: SCStream?
     private var sequence: UInt32 = 0
     private var includeOwnWindows: Bool = false
-    private var maxEdge: Int = 1470
-    private var jpegQuality: CGFloat = 0.55
+    private var maxEdge: Int = 1280
+    private var jpegQuality: CGFloat = 0.58
     private var lastEmitTime: CFAbsoluteTime = 0
     private let minIntervalSeconds: CFAbsoluteTime = 0.22 // up to ~4.5 FPS during motion
 
@@ -233,12 +270,12 @@ public final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelega
 
         let w = cgImage.width
         let h = cgImage.height
-        let changed = diffEstimator.changedRect(for: cgImage, frameWidth: w, frameHeight: h)
+        let metrics = diffEstimator.changedMetrics(for: cgImage, frameWidth: w, frameHeight: h)
 
-        // Always emit the first frame; afterwards emit on change or periodic 1.2s heartbeat
+        // Always emit the first frame; afterwards emit on genuine visual change (>=0.4% tiles) or 2.0s heartbeat
         let isFirst = (sequence == 0)
-        let hasChange = changed[2] > 0 && changed[3] > 0
-        if !isFirst && !hasChange && (now - lastEmitTime) < 1.2 {
+        let hasChange = metrics.ratio >= 0.004
+        if !isFirst && !hasChange && (now - lastEmitTime) < 2.0 {
             return
         }
 
@@ -252,7 +289,8 @@ public final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelega
             displayId: Int(activeDisplayId),
             width: w,
             height: h,
-            changedRect: changed
+            changedRect: hasChange ? metrics.rect : [0, 0, 0, 0],
+            changeRatio: hasChange ? metrics.ratio : 0.0
         )
         onFrame?(jpegData, meta)
     }

@@ -35,7 +35,13 @@ from ..types import ActionCommand, ActionResult, EngineEvent, ScreenFrame
 
 MEDIA_HEADER = struct.Struct(">BdI")
 MODES = {"dry-run", "background", "drive"}
-_VOICE_FILLERS = {"嗯", "啊", "呃", "哦", "唉", "喂", "うん", "ん", "あ", "uh", "um", "hm", "hmm", "ah"}
+_VOICE_FILLERS = {
+    "嗯", "啊", "呃", "哦", "唉", "喂", "うん", "ん", "あ",
+    "uh", "um", "hm", "hmm", "ah", "oh", "okay", "ok", "yeah", "yep", "yes", "no", "can", "too", "p", "a", "i",
+}
+_INCOMPLETE_PARTIAL_PREFIXES = {
+    "你好", "你好帮", "你好帮我", "你好请", "你好请帮我", "帮我", "请帮我", "请问", "我说的是", "我说", "我想", "那个", "就是",
+}
 _CJK_OR_LATIN_RE = re.compile(r"[A-Za-z0-9\u4e00-\u9fff]")
 
 
@@ -49,6 +55,12 @@ def _is_voice_filler(text: str) -> bool:
     if len(cleaned) <= 18 and not _CJK_OR_LATIN_RE.search(cleaned):
         return True
     return False
+
+
+def _is_incomplete_partial_prefix(text: str) -> bool:
+    """Filter bare greetings/lead-ins during mid-speech partial ASR so they don't waste LLM calls."""
+    compact = re.sub(r"[\s。，！？,.!?…~～、]+", "", text or "")
+    return compact in _INCOMPLETE_PARTIAL_PREFIXES
 
 
 def resample_pcm16(pcm: bytes, src_rate: int, dst_rate: int) -> bytes:
@@ -452,6 +464,7 @@ class SkydiveAppSession:
         self._partial_asr_task: asyncio.Task[Any] | None = None
         self._last_partial_text: str = ""
         self._early_acted_count: int = 0
+        self._early_attempt_count: int = 0
         self._last_early_partial_len: int = 0
         self._last_watch_at: float = 0.0
         self._last_live_frame_push_at: float = 0.0
@@ -472,6 +485,7 @@ class SkydiveAppSession:
         self._tasks: dict[str, dict[str, Any]] = {}
         self._step_fast_said: bool = False
         self._has_emitted_ink: bool = False
+        self._utterance_emitted_ink: bool = False
         self._esc_monitor: GlobalEscMonitor | None = None
 
         # Build a session-scoped SkyDiveRuntime with isolated KV memory, history, VAD,
@@ -532,7 +546,12 @@ class SkydiveAppSession:
 
     async def emit(self, kind: str, **data: Any) -> None:
         if kind == "ink.draw":
-            self._has_emitted_ink = data.get("shape") != "clear"
+            is_draw = data.get("shape") != "clear"
+            self._has_emitted_ink = is_draw
+            if is_draw:
+                self._utterance_emitted_ink = True
+            else:
+                self._utterance_emitted_ink = False
         payload = json.dumps(
             {
                 "type": kind,
@@ -673,8 +692,11 @@ class SkydiveAppSession:
         # Stop any previous active task/watch FIRST so its `task.stopped` closes the OLD task_id, not the new one!
         if not self.runtime.is_idle:
             await self.runtime.stop_current(reason="superseded_by_new_input")
-        if self._has_emitted_ink and not match_instant_clear(goal):
+        # Never wipe ink that was JUST drawn mid-speech during this exact same voice utterance!
+        keep_utterance_ink = (source == "voice" and self._utterance_emitted_ink)
+        if self._has_emitted_ink and not keep_utterance_ink and not match_instant_clear(goal):
             await self.emit("ink.draw", shape="clear", params={})
+        self._utterance_emitted_ink = False
         # Only wait for App ScreenCaptureKit frame on non-macOS or dry-run; on macOS live drive,
         # local capture_macos_screen grabs the Retina screen in ~70ms without a 1.5s stall!
         if (
@@ -724,23 +746,32 @@ class SkydiveAppSession:
                     and (
                         has_instant
                         or (
-                            cleaned_len >= cfg_a.early_action_min_chars
+                            not _is_incomplete_partial_prefix(partial)
+                            and cleaned_len >= max(cfg_a.early_action_min_chars, 5 if self._early_attempt_count == 0 else cfg_a.early_action_min_chars)
                             and self._early_acted_count < cfg_a.early_action_max_per_utterance
-                            and (self._early_acted_count == 0 or (cleaned_len - self._last_early_partial_len) >= 2)
+                            and (self._early_attempt_count == 0 or (cleaned_len - self._last_early_partial_len) >= 4)
                         )
                     )
                 ):
+                    self._early_attempt_count += 1
                     self._last_early_partial_len = cleaned_len
                     if self.runtime._state == "running":
                         self.runtime.push_live_stream_update(speech=partial, frame=self.latest_app_frame)
                     else:
-                        res = await self.runtime.submit_partial_speech(partial, wait=False)
-                        if res.get("status") in ("early_acted", "early_started"):
-                            self._early_acted_count += 1
-                            print(
-                                f"[EARLY ACTION] Speculative step #{self._early_acted_count} ({res.get('status')}) on partial: {partial!r}",
-                                flush=True,
-                            )
+                        async def _dispatch_early(p_text: str) -> None:
+                            try:
+                                res = await self.runtime.submit_partial_speech(p_text, wait=False)
+                                if res.get("status") in ("early_acted", "early_started"):
+                                    self._early_acted_count += 1
+                                    print(
+                                        f"[EARLY ACTION] Speculative step #{self._early_acted_count} ({res.get('status')}) on partial: {p_text!r}",
+                                        flush=True,
+                                    )
+                            except Exception as exc_e:
+                                print(f"[EARLY ACTION WARN] {exc_e}", flush=True)
+
+                        # Fire asynchronously so subsequent mid-sentence partial ASR chunks are NEVER blocked by open_app/open_url!
+                        asyncio.create_task(_dispatch_early(partial))
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -819,7 +850,9 @@ class SkydiveAppSession:
                         self._utterance_gen += 1
                         self._last_partial_text = ""
                         self._early_acted_count = 0
+                        self._early_attempt_count = 0
                         self._last_early_partial_len = 0
+                        self._utterance_emitted_ink = False
                         self._cancel_partial_asr()
                         print(f"[VAD] speech_start prob={ev.speech_prob}", flush=True)
                         # Instantly soft-pause pending GUI clicks (both user tasks and proactive screen watch!)
@@ -989,15 +1022,21 @@ class SkydiveAppSession:
         if watch_frame is None:
             return
 
-        changed_rect = meta.get("changed_rect")
-        if not (isinstance(changed_rect, list) and len(changed_rect) == 4):
-            return
-        w = int(meta.get("width") or watch_frame.width or 0)
-        h = int(meta.get("height") or watch_frame.height or 0)
-        if w <= 0 or h <= 0:
-            return
-        cw, ch = max(0, int(changed_rect[2])), max(0, int(changed_rect[3]))
-        ratio = (cw * ch) / float(w * h)
+        explicit_ratio = meta.get("change_ratio")
+        if isinstance(explicit_ratio, (int, float)):
+            ratio = max(0.0, min(1.0, float(explicit_ratio)))
+            if ratio <= 0.0:
+                return
+        else:
+            changed_rect = meta.get("changed_rect")
+            if not (isinstance(changed_rect, list) and len(changed_rect) == 4):
+                return
+            w = int(meta.get("width") or watch_frame.width or 0)
+            h = int(meta.get("height") or watch_frame.height or 0)
+            if w <= 0 or h <= 0:
+                return
+            cw, ch = max(0, int(changed_rect[2])), max(0, int(changed_rect[3]))
+            ratio = (cw * ch) / float(w * h)
         now = time.monotonic()
 
         # Active task: stream changed live frames at fast cadence (~6.5 FPS) into `wait` wakeup
@@ -1035,31 +1074,34 @@ class SkydiveAppSession:
     def _estimate_frame_diff_rect(
         prev_gray: np.ndarray | None,
         jpeg_bytes: bytes,
-    ) -> tuple[np.ndarray, list[int], int, int]:
-        """Compute changed bounding rect `[x, y, w, h]` on a 64x36 grayscale grid while masking out
-        the bottom-center Floating Companion Bar area so MiniSkydive's own reply popups never self-trigger.
+    ) -> tuple[np.ndarray, list[int], int, int, float]:
+        """Compute changed bounding rect `[x, y, w, h]` AND true changed tile ratio `0.0...1.0`
+        on a 64x36 grayscale grid while masking out row 0 (menu bar clock) and the bottom-center
+        Floating Companion Bar area so MiniSkydive's own reply popups never self-trigger.
         """
         gw, gh = 64, 36
         with Image.open(BytesIO(jpeg_bytes)) as im:
             fw, fh = im.size
             small = np.asarray(im.convert("L").resize((gw, gh), Image.Resampling.BILINEAR), dtype=np.int16)
         if prev_gray is None or prev_gray.shape != small.shape:
-            return small, [0, 0, 0, 0], fw, fh
+            return small, [0, 0, 0, 0], fw, fh, 0.0
         diff = np.abs(small - prev_gray)
+        diff[0, :] = 0  # mask top menu-bar clock row
         # Mask bottom-center Floating Bar & popup zone (y >= 76%, 22% <= x <= 78%) against self-triggering
         y_cut = int(gh * 0.76)
         x_lo, x_hi = int(gw * 0.22), int(gw * 0.78)
         diff[y_cut:, x_lo:x_hi] = 0
         ys, xs = np.where(diff >= 15)
         if xs.size == 0:
-            return small, [0, 0, 0, 0], fw, fh
+            return small, [0, 0, 0, 0], fw, fh, 0.0
+        true_ratio = float(xs.size) / float((gh - 1) * gw)
         sx = fw / float(gw)
         sy = fh / float(gh)
         rx = max(0, int(math.floor(int(xs.min()) * sx)))
         ry = max(0, int(math.floor(int(ys.min()) * sy)))
         rw = min(fw - rx, max(1, int(math.ceil((int(xs.max()) - int(xs.min()) + 1) * sx))))
         rh = min(fh - ry, max(1, int(math.ceil((int(ys.max()) - int(ys.min()) + 1) * sy))))
-        return small, [rx, ry, rw, rh], fw, fh
+        return small, [rx, ry, rw, rh], fw, fh, true_ratio
 
     async def _local_screen_watch_loop(self) -> None:
         """Fallback macOS Quartz screen-change watcher when the Swift App's ScreenCaptureKit stream
@@ -1068,12 +1110,14 @@ class SkydiveAppSession:
         max_edge = max(640, self.runtime.cfg.agent.watch_max_edge)
         quality = getattr(self.runtime.cfg.agent, "jpeg_quality", 55)
         while True:
-            interval = 0.24 if not self.runtime.is_idle else 0.55
-            await asyncio.sleep(interval)
+            await asyncio.sleep(0.65)
             if not self.live_on or self.mode == "dry-run" or self.runtime.cfg.agent.dry_run:
                 continue
+            # Do not compete with slow-thinking frame recorder; only poll when idle or waiting in fast stream
+            if not self.runtime.is_idle and not getattr(self.runtime, "_waiting_for_stream", False):
+                continue
             # Sleep silently at 0% CPU whenever Swift ScreenCaptureKit is actively streaming frames
-            if self._last_app_frame_at > 0 and (time.monotonic() - self._last_app_frame_at) < 1.0:
+            if self._last_app_frame_at > 0 and (time.monotonic() - self._last_app_frame_at) < 2.2:
                 self._local_watch_prev_gray = None
                 continue
             try:
@@ -1085,15 +1129,15 @@ class SkydiveAppSession:
                     jpeg_quality=quality,
                     seq=seq,
                 )
-                gray, rect, fw, fh = await asyncio.to_thread(
+                gray, rect, fw, fh, true_ratio = await asyncio.to_thread(
                     self._estimate_frame_diff_rect,
                     self._local_watch_prev_gray,
                     frame.jpeg_bytes,
                 )
                 self._local_watch_prev_gray = gray
-                if rect[2] > 0 and rect[3] > 0:
+                if true_ratio > 0.0:
                     await self._maybe_trigger_screen_watch(
-                        {"seq": seq, "width": fw, "height": fh, "changed_rect": rect},
+                        {"seq": seq, "width": fw, "height": fh, "changed_rect": rect, "change_ratio": true_ratio},
                         frame_override=frame,
                     )
             except asyncio.CancelledError:

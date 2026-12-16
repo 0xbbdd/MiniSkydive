@@ -41,7 +41,7 @@ _EARLY_PARTIAL_SAFE_VERBS = _OVERLAY_VERBS | frozenset({
 })
 _FAST_OUTPUT = (
     "Emit exactly one GUI command, or stream the full sequence of screen overlay lines followed by done, "
-    'or reply with `say "..."` + `done`. No thinking or prose.'
+    'or reply with `say "..."` + `done` (never output `noop` to a direct user request). No thinking or prose.'
 )
 
 
@@ -733,24 +733,13 @@ class SkyDiveRuntime:
             initial_frame = self.history.save_frame(compact, label="watch")
             self._latest_frame = initial_frame
         elif early_partial:
-            # If the screen visually changed since the last frame seen by the model, capture the fresh live frame
-            # (so real-time visual motion is visible mid-speech); otherwise reuse cached frame for zero re-upload latency!
+            # Reuse the fresh cached frame (< 3.0s old) for zero synchronous capture latency and 100% KV-cache hit!
+            # Only refresh when no frame exists yet or the cached frame is stale.
             fresh_needed = (
                 self._latest_frame is None
-                or (time.time() - self._latest_frame.ts) >= 5.0
-                or (self._frame_provider is not None and self._latest_frame.seq != self._last_visual_seq_seen)
+                or (time.time() - self._latest_frame.ts) >= 3.0
             )
-            if self._frame_provider is not None:
-                cand = self._frame_provider(self._frame_seq + 1)
-                if cand is not None and (
-                    self._latest_frame is None
-                    or cand.jpeg_bytes != self._latest_frame.jpeg_bytes
-                ):
-                    initial_frame = self._capture_if_enabled("initial")
-                else:
-                    initial_frame = self._latest_frame if not fresh_needed else self._capture_if_enabled("initial")
-            else:
-                initial_frame = self._latest_frame if not fresh_needed else self._capture_if_enabled("initial")
+            initial_frame = self._latest_frame if not fresh_needed else await asyncio.to_thread(self._capture_if_enabled, "initial")
         elif self._frame_provider is not None or self.cfg.agent.auto_capture_screen or self._latest_frame is None:
             initial_frame = self._capture_if_enabled("initial")
         else:
@@ -833,8 +822,8 @@ class SkyDiveRuntime:
                         f"Timestamp: {format_ts()}\n"
                         f"Trigger: proactive_screen_change (changed_area={change_ratio * 100:.1f}%)\n"
                         f"{_res_note(attach_frame)}"
-                        "The screen changed while you are observing live. Inspect the updated visual state in the context of the ongoing conversation.\n"
-                        "Output ONLY `noop` for unrelated normal activity, or emit `say \"...\"` / ONE action immediately if the visual change calls for a response."
+                        "The screen visually changed while you are observing live. Compare this new screenshot against the previous screenshot(s) in the conversation.\n"
+                        "If the user asked you to monitor, watch, or report/narrate screen changes (or if an active interaction/condition calls for a response), immediately report what changed via `say \"...\"` (plus `done`) or take ONE action; output `noop` ONLY when no watch/narration is active and no proactive assistance is needed."
                     )
                 elif step == 1 and not self._initial_frame_recorded:
                     attach_frame = initial_frame
@@ -1274,6 +1263,11 @@ class SkyDiveRuntime:
                         f"Fast executor waited {consecutive_waits} consecutive steps without acting. "
                         "Check the latest screen state and decide whether to act now or conclude."
                     )
+                elif fast_gave_up_noop:
+                    loop_note = (
+                        "Fast executor emitted `noop` without answering or acting on the user's direct request. "
+                        "Do not leave a user request unanswered: set task_completed=false, should_continue=true, and instruct the fast executor to reply via `say \"...\"` + `done` or perform the requested action."
+                    )
                 else:
                     loop_note = ""
 
@@ -1285,8 +1279,25 @@ class SkyDiveRuntime:
                 think_captured_frames: list[ScreenFrame] = []
                 think_stop = asyncio.Event()
 
+                def _frame_visual_diff_ratio(prev_jpg: bytes | None, curr_jpg: bytes) -> float:
+                    if prev_jpg is None:
+                        return 1.0
+                    if prev_jpg == curr_jpg:
+                        return 0.0
+                    try:
+                        import numpy as np
+                        with Image.open(io.BytesIO(prev_jpg)) as im_a, Image.open(io.BytesIO(curr_jpg)) as im_b:
+                            a = np.asarray(im_a.convert("L").resize((64, 36), Image.Resampling.BILINEAR), dtype=np.int16)
+                            b = np.asarray(im_b.convert("L").resize((64, 36), Image.Resampling.BILINEAR), dtype=np.int16)
+                        diff = np.abs(a - b)
+                        diff[0, :] = 0  # mask menu-bar clock / network meter
+                        diff[int(36 * 0.76):, int(64 * 0.22):int(64 * 0.78)] = 0  # mask floating bar
+                        return float(np.count_nonzero(diff >= 15)) / float(35 * 64)
+                    except Exception:
+                        return 1.0
+
                 async def _record_frames_during_think() -> None:
-                    interval_s = max(0.08, self.cfg.agent.think_frame_interval_ms / 1000.0)
+                    interval_s = max(0.18, self.cfg.agent.think_frame_interval_ms / 1000.0)
                     last_raw_bytes: bytes | None = self._latest_frame.jpeg_bytes if self._latest_frame is not None else None
                     while not think_stop.is_set() and not self._cancel_event.is_set():
                         if not self._live_stream_frames:
@@ -1303,13 +1314,16 @@ class SkyDiveRuntime:
                             self._live_stream_frames.clear()
                         elif self._frame_provider is not None:
                             try:
-                                cand = self._frame_provider(self._frame_seq + 1)
+                                cand = await asyncio.to_thread(self._frame_provider, self._frame_seq + 1)
                                 if cand is not None:
                                     candidates.append(cand)
                             except Exception:
                                 pass
                         for cand in candidates:
                             if cand.jpeg_bytes == last_raw_bytes:
+                                continue
+                            ratio = await asyncio.to_thread(_frame_visual_diff_ratio, last_raw_bytes, cand.jpeg_bytes)
+                            if ratio < 0.015:
                                 continue
                             last_raw_bytes = cand.jpeg_bytes
                             prev_seq = self._frame_seq
@@ -1439,21 +1453,28 @@ class SkyDiveRuntime:
                     think_recorder.cancel()
                     await asyncio.gather(think_recorder, return_exceptions=True)
 
-                # Grab any final post-think frames if the screen changed right as thinking finished
+                # Grab any final post-think frames if the screen actually changed meaningfully while thinking
                 if self._live_stream_frames:
                     for saved_end in self._drain_live_frames(label="during_think"):
                         if not think_captured_frames or saved_end.seq != think_captured_frames[-1].seq:
                             think_captured_frames.append(saved_end)
-                elif self._frame_provider is not None:
+                elif self._frame_provider is not None and not decision.task_completed and decision.should_continue:
                     try:
-                        end_cand = self._frame_provider(self._frame_seq + 1)
+                        end_cand = await asyncio.to_thread(self._frame_provider, self._frame_seq + 1)
                     except Exception:
                         end_cand = None
                     if end_cand is not None:
-                        prev_seq = self._frame_seq
-                        saved_end = self._ingest_live_frame(end_cand, label="during_think")
-                        if saved_end.seq != prev_seq:
-                            think_captured_frames.append(saved_end)
+                        prev_b = (think_captured_frames[-1] if think_captured_frames else self._latest_frame)
+                        ratio = await asyncio.to_thread(
+                            _frame_visual_diff_ratio,
+                            prev_b.jpeg_bytes if prev_b is not None else None,
+                            end_cand.jpeg_bytes,
+                        )
+                        if ratio >= 0.015:
+                            prev_seq = self._frame_seq
+                            saved_end = self._ingest_live_frame(end_cand, label="during_think")
+                            if saved_end.seq != prev_seq:
+                                think_captured_frames.append(saved_end)
                 post_think_frames = think_captured_frames
 
                 ctx_stats = self.memory.stats()

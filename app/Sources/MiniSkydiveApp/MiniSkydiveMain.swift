@@ -1,8 +1,9 @@
 import AppKit
+import Combine
 import MiniSkydiveKit
 import SwiftUI
 
-/// Borderless, draggable, floating NSPanel hosting the MiniSkydive Companion Bar.
+/// Borderless, draggable, non-activating floating NSPanel hosting the MiniSkydive Companion Bar.
 final class FloatingBarPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
@@ -15,13 +16,14 @@ final class FloatingBarPanel: NSPanel {
             defer: false
         )
         level = .floating
+        sharingType = .readOnly
         isOpaque = false
         backgroundColor = .clear
         hasShadow = false
         isMovableByWindowBackground = true
         hidesOnDeactivate = false
         isReleasedWhenClosed = false
-        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
     }
 }
 
@@ -29,19 +31,52 @@ final class FloatingBarPanel: NSPanel {
 final class MiniSkydiveAppDelegate: NSObject, NSApplicationDelegate {
     private let vm = MiniSkydiveViewModel()
     private var statusItem: NSStatusItem?
+    private var statusMenu: NSMenu?
     private var floatingPanel: FloatingBarPanel?
     private var settingsWindow: NSWindow?
     private var historyWindow: NSWindow?
+    private var cancellables = Set<AnyCancellable>()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
         setupMenuBar()
         setupFloatingPanel()
 
+        vm.overlay.floatingBarWindow = floatingPanel
         vm.onToggleBarRequested = { [weak self] in
-            self?.toggleFloatingPanel()
+            self?.toggleFloatingPanel(focus: true)
         }
+
+        // Keep the Floating Bar clickable above the full-screen Metal ink canvas during Draw mode (⌥D)
+        vm.overlay.model.$drawModeActive
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] drawing in
+                self?.floatingPanel?.level = drawing
+                    ? NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 1)
+                    : .floating
+            }
+            .store(in: &cancellables)
+
+        // Reflect active/idle state on menu bar accessibility label
+        vm.$phase
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] phase in
+                self?.statusItem?.button?.setAccessibilityLabel(
+                    phase == .idle ? "MiniSkydive" : "MiniSkydive, \(phase.displayTitle)"
+                )
+            }
+            .store(in: &cancellables)
+
         vm.startApp()
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        showFloatingPanel(focus: true)
+        return true
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        false
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -56,6 +91,9 @@ final class MiniSkydiveAppDelegate: NSObject, NSApplicationDelegate {
             } else {
                 btn.image = NSImage(systemSymbolName: "waveform.circle.fill", accessibilityDescription: "MiniSkydive")
             }
+            btn.target = self
+            btn.action = #selector(statusItemClicked(_:))
+            btn.sendAction(on: [.leftMouseUp, .rightMouseUp])
             btn.setAccessibilityLabel("MiniSkydive")
         }
 
@@ -88,8 +126,20 @@ final class MiniSkydiveAppDelegate: NSObject, NSApplicationDelegate {
         quitItem.target = self
         menu.addItem(quitItem)
 
-        item.menu = menu
+        self.statusMenu = menu
         self.statusItem = item
+    }
+
+    @objc private func statusItemClicked(_ sender: NSStatusBarButton) {
+        let event = NSApp.currentEvent
+        let isRightClick = (event?.type == .rightMouseUp) || (event?.modifierFlags.contains(.control) == true)
+        if isRightClick, let menu = statusMenu, let item = statusItem {
+            item.menu = menu
+            item.button?.performClick(nil)
+            item.menu = nil
+        } else {
+            toggleFloatingPanel(focus: true)
+        }
     }
 
     private func loadBrandMenuIcon() -> NSImage? {
@@ -105,7 +155,7 @@ final class MiniSkydiveAppDelegate: NSObject, NSApplicationDelegate {
         let screen = NSScreen.main ?? NSScreen.screens.first
         let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
         let width: CGFloat = 596
-        let height: CGFloat = 92
+        let height: CGFloat = 86
         let origin = NSPoint(
             x: visible.midX - width / 2,
             y: visible.minY + 18
@@ -120,31 +170,39 @@ final class MiniSkydiveAppDelegate: NSObject, NSApplicationDelegate {
                 self?.resizeFloatingPanel(toHeight: newHeight)
             }
         )
-        let hosting = NSHostingView(rootView: contentView)
-        hosting.wantsLayer = true
-        hosting.layer?.backgroundColor = NSColor.clear.cgColor
-        panel.contentView = hosting
+        let controller = NSHostingController(rootView: contentView)
+        controller.sizingOptions = []
+        controller.view.wantsLayer = true
+        controller.view.layer?.backgroundColor = NSColor.clear.cgColor
+        panel.contentViewController = controller
         panel.orderFrontRegardless()
         self.floatingPanel = panel
     }
 
     private func resizeFloatingPanel(toHeight targetHeight: CGFloat) {
         guard let panel = floatingPanel else { return }
-        let clamped = max(84, min(680, ceil(targetHeight)))
+        let clamped = max(82, min(680, ceil(targetHeight)))
         var frame = panel.frame
         guard abs(frame.size.height - clamped) > 1 else { return }
-        // Anchor bottom edge so drawers & reply cards grow cleanly upward
+        // Keep bottom edge anchored so drawers & reply cards grow upward
         frame.size.height = clamped
         panel.setFrame(frame, display: true, animate: false)
     }
 
-    func toggleFloatingPanel() {
+    func showFloatingPanel(focus: Bool = false) {
+        guard let panel = floatingPanel else { return }
+        panel.orderFrontRegardless()
+        if focus {
+            panel.makeKey()
+        }
+    }
+
+    func toggleFloatingPanel(focus: Bool = false) {
         guard let panel = floatingPanel else { return }
         if panel.isVisible {
             panel.orderOut(nil)
         } else {
-            panel.orderFrontRegardless()
-            panel.makeKey()
+            showFloatingPanel(focus: focus)
         }
     }
 
@@ -176,7 +234,7 @@ final class MiniSkydiveAppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         let win = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 520, height: 460),
+            contentRect: NSRect(x: 0, y: 0, width: 540, height: 480),
             styleMask: [.titled, .closable, .resizable],
             backing: .buffered,
             defer: false
@@ -190,7 +248,7 @@ final class MiniSkydiveAppDelegate: NSObject, NSApplicationDelegate {
         self.historyWindow = win
     }
 
-    @objc private func menuToggleBar() { toggleFloatingPanel() }
+    @objc private func menuToggleBar() { toggleFloatingPanel(focus: true) }
     @objc private func menuToggleLive() { vm.toggleLive() }
     @objc private func menuToggleDraw() { vm.overlay.toggleDrawMode() }
     @objc private func menuOpenSettings() { openSettingsWindow() }

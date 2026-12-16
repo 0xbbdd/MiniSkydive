@@ -214,7 +214,7 @@ class CallbackExecutor:
 class MacOSExecutor:
     """Real macOS Quartz + `open -a` computer-use executor (Retina-safe, Unicode/CJK-safe)."""
 
-    def __init__(self, *, app_open_wait_ms: int = 350, coord_space: str = "pixel") -> None:
+    def __init__(self, *, app_open_wait_ms: int = 120, coord_space: str = "pixel") -> None:
         self.app_open_wait_ms = app_open_wait_ms
         self.coord_space = coord_space
 
@@ -293,17 +293,16 @@ class MacOSExecutor:
         if opened_name is None:
             raise RuntimeError(f"Failed to open app {raw_name!r}: {last_err or 'not found'}")
 
-        # Best-effort bring app window to foreground
+        # Best-effort bring app window to foreground without blocking the fast/early pipeline for 2s
         try:
             escaped = opened_name.replace('"', '\\"')
-            proc2 = await asyncio.create_subprocess_exec(
+            await asyncio.create_subprocess_exec(
                 "osascript",
                 "-e",
                 f'tell application "{escaped}" to activate',
                 stdout=asyncio.subprocess.DEVNULL,
                 stderr=asyncio.subprocess.DEVNULL,
             )
-            await asyncio.wait_for(proc2.communicate(), timeout=2.0)
         except Exception:
             pass
 
