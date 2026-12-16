@@ -437,7 +437,11 @@ struct PopoverView: View {
                 .buttonStyle(.plain)
             }
 
-            Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 7) {
+            Text("VISION REASONING LLM")
+                .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                .foregroundStyle(.secondary)
+
+            Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 6) {
                 GridRow {
                     Text("Base URL").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
                     TextField("https://api.example.com/v1", text: $state.llmBaseURL)
@@ -451,10 +455,59 @@ struct PopoverView: View {
                         .font(.system(size: 11.5, design: .monospaced))
                 }
                 GridRow {
-                    Text("Token").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
-                    SecureField(state.hasSavedLLMToken ? "Saved in Keychain (paste to replace)" : "sk-...", text: $state.llmTokenInput)
+                    Text("LLM Key").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+                    HStack(spacing: 6) {
+                        SecureField(state.hasSavedLLMToken ? "Saved (paste to replace)" : "sk-...", text: $state.llmTokenInput)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 11.5, design: .monospaced))
+                        if state.hasSavedLLMToken {
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.system(size: 11))
+                                .foregroundStyle(P.landed)
+                            Button("Clear") { state.clearLLMToken() }
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.secondary)
+                                .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+
+            Divider().opacity(0.35)
+
+            Text("SPEECH / ASR")
+                .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                .foregroundStyle(.secondary)
+
+            Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 6) {
+                GridRow {
+                    Text("ASR URL").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+                    TextField("https://asr.example.com/v1/audio/transcriptions", text: $state.asrEndpoint)
                         .textFieldStyle(.roundedBorder)
                         .font(.system(size: 11.5, design: .monospaced))
+                }
+                GridRow {
+                    Text("ASR Model").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+                    TextField("your-asr-model", text: $state.asrModel)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 11.5, design: .monospaced))
+                }
+                GridRow {
+                    Text("ASR Key").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+                    HStack(spacing: 6) {
+                        SecureField(state.hasSavedASRToken ? "Saved (paste to replace)" : "sk-... (independent ASR key)", text: $state.asrTokenInput)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 11.5, design: .monospaced))
+                        if state.hasSavedASRToken {
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.system(size: 11))
+                                .foregroundStyle(P.landed)
+                            Button("Clear") { state.clearASRToken() }
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.secondary)
+                                .buttonStyle(.plain)
+                        }
+                    }
                 }
             }
 

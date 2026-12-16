@@ -103,3 +103,76 @@ def test_http_and_websocket_endpoints(tmp_path):
             assert "action.emit" in types
             assert "reflection.json" in types
             assert "task.completed" in types
+
+
+def test_independent_llm_and_asr_api_keys(tmp_path, monkeypatch):
+    import asyncio
+    import httpx
+    from skydive_agent.audio.asr import HttpFastASR
+    from skydive_agent.llm.client import UnifiedDualModeLLM
+
+    monkeypatch.setenv("SKYDIVE_LLM_API_KEY", "sk-env-llm-initial")
+    monkeypatch.setenv("SKYDIVE_ASR_API_KEY", "sk-env-asr-initial")
+
+    cfg = AppConfig(vad=VADConfig(backend="energy"))
+    rt = SkyDiveRuntime(
+        cfg,
+        llm=StubLLM(),
+        asr=MockASR("hi"),
+        history=HistoryStore(tmp_path, session_id="keys-test"),
+    )
+    app = create_app(runtime=rt)
+    with TestClient(app) as client:
+        # Both start independent from their own env vars
+        r0 = client.get("/v1/config").json()
+        assert r0["llm"]["has_api_key"] is True and r0["asr"]["has_api_key"] is True
+        assert rt.cfg.llm.api_key() == "sk-env-llm-initial"
+        assert rt.cfg.asr.api_key() == "sk-env-asr-initial"
+
+        # Update ONLY LLM key -> ASR key stays untouched
+        r1 = client.post("/v1/config", json={"llm_api_key": "sk-vision-999"}).json()
+        assert r1["llm"]["has_api_key"] is True and r1["asr"]["has_api_key"] is True
+        assert rt.cfg.llm.api_key() == "sk-vision-999"
+        assert rt.cfg.asr.api_key() == "sk-env-asr-initial"
+
+        # Update ONLY ASR key -> LLM key stays untouched
+        r2 = client.post("/v1/config", json={"asr_api_key": "sk-asr-777"}).json()
+        assert r2["llm"]["has_api_key"] is True and r2["asr"]["has_api_key"] is True
+        assert rt.cfg.llm.api_key() == "sk-vision-999"
+        assert rt.cfg.asr.api_key() == "sk-asr-777"
+
+        # Verify actual HTTP Authorization headers are completely independent
+        seen_headers: dict[str, str | None] = {}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path.endswith("/chat/completions"):
+                seen_headers["llm"] = request.headers.get("authorization")
+                return httpx.Response(200, json={"choices": [{"message": {"content": '{"task_completed":true,"should_continue":false,"next_action_plan":""}'}}]})
+            if request.url.path.endswith("/audio/transcriptions"):
+                seen_headers["asr"] = request.headers.get("authorization")
+                return httpx.Response(200, json={"text": "hello"})
+            return httpx.Response(404)
+
+        async def _verify_headers() -> None:
+            async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as hc:
+                llm_c = UnifiedDualModeLLM(rt.cfg.llm, http_client=hc)
+                asr_c = HttpFastASR(rt.cfg.asr, http_client=hc)
+                await llm_c.reflect_low_thinking([{"role": "user", "content": "ok"}])
+                ev = await asr_c.transcribe(b"\x00\x00" * 160, 16000)
+                assert ev.text == "hello"
+
+        asyncio.run(_verify_headers())
+        assert seen_headers["llm"] == "Bearer sk-vision-999"
+        assert seen_headers["asr"] == "Bearer sk-asr-777"
+
+        # Clear ONLY ASR key -> LLM key remains intact, ASR key is cleared even with env var present
+        r3 = client.post("/v1/config", json={"asr": {"api_key": ""}}).json()
+        assert r3["llm"]["has_api_key"] is True and r3["asr"]["has_api_key"] is False
+        assert r3["has_token"] is True and r3["asr_has_token"] is False
+        assert rt.cfg.llm.api_key() == "sk-vision-999"
+        assert rt.cfg.asr.api_key() is None
+
+        # Clear ONLY LLM key -> both cleared
+        r4 = client.post("/v1/config", json={"llm": {"api_key": ""}}).json()
+        assert r4["llm"]["has_api_key"] is False and r4["asr"]["has_api_key"] is False
+        assert rt.cfg.llm.api_key() is None

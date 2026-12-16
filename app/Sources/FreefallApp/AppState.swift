@@ -116,8 +116,8 @@ final class AppState: ObservableObject {
         let savedProvider = d.string(forKey: "provider") ?? "OpenAI-Compatible"
         provider = savedProvider.lowercased() == "deepseek" ? "OpenAI-Compatible" : savedProvider
         model = d.string(forKey: "model") ?? ""
-        hasSavedLLMToken = KeychainStore.has(account: "SKYDIVE_API_TOKEN") || KeychainStore.has(account: "SKYDIVE_DS_LLM_API_KEY")
-        hasSavedASRToken = KeychainStore.has(account: "SKYDIVE_ASR_TOKEN") || KeychainStore.has(account: "SKYDIVE_DS_ASR_API_KEY")
+        hasSavedLLMToken = KeychainStore.has(account: "SKYDIVE_API_TOKEN") || KeychainStore.has(account: "SKYDIVE_LLM_API_KEY") || KeychainStore.has(account: "SKYDIVE_DS_LLM_API_KEY")
+        hasSavedASRToken = KeychainStore.has(account: "SKYDIVE_ASR_TOKEN") || KeychainStore.has(account: "SKYDIVE_ASR_API_KEY") || KeychainStore.has(account: "SKYDIVE_DS_ASR_API_KEY")
         driveConsent = true
         confirmRisky = d.object(forKey: "confirmRisky") as? Bool ?? false
         countdown = d.object(forKey: "countdown") as? Int ?? 3
@@ -197,7 +197,7 @@ final class AppState: ObservableObject {
                     self.model = m
                 }
                 if let hasK = (llm?["has_api_key"] as? Bool) ?? (json["has_token"] as? Bool) {
-                    self.hasSavedLLMToken = hasK || KeychainStore.has(account: "SKYDIVE_API_TOKEN") || KeychainStore.has(account: "SKYDIVE_DS_LLM_API_KEY")
+                    self.hasSavedLLMToken = hasK || KeychainStore.has(account: "SKYDIVE_API_TOKEN") || KeychainStore.has(account: "SKYDIVE_LLM_API_KEY") || KeychainStore.has(account: "SKYDIVE_DS_LLM_API_KEY")
                 }
                 if let au = asr?["endpoint"] as? String, !au.isEmpty {
                     self.asrEndpoint = au
@@ -205,15 +205,33 @@ final class AppState: ObservableObject {
                 if let am = asr?["model"] as? String, !am.isEmpty {
                     self.asrModel = am
                 }
-                if let hasA = asr?["has_api_key"] as? Bool {
-                    self.hasSavedASRToken = hasA || KeychainStore.has(account: "SKYDIVE_ASR_TOKEN") || KeychainStore.has(account: "SKYDIVE_DS_ASR_API_KEY")
+                if let hasA = (asr?["has_api_key"] as? Bool) ?? (json["asr_has_token"] as? Bool) {
+                    self.hasSavedASRToken = hasA || KeychainStore.has(account: "SKYDIVE_ASR_TOKEN") || KeychainStore.has(account: "SKYDIVE_ASR_API_KEY") || KeychainStore.has(account: "SKYDIVE_DS_ASR_API_KEY")
                 }
             }
         }.resume()
     }
 
-    /// Save any newly entered API tokens to Keychain and push URL / Model / Token live via POST /v1/config.
-    func pushRuntimeConfig() {
+    func clearLLMToken() {
+        for acc in ["SKYDIVE_API_TOKEN", "SKYDIVE_LLM_API_KEY", "SKYDIVE_DS_LLM_API_KEY"] {
+            KeychainStore.delete(account: acc)
+        }
+        llmTokenInput = ""
+        hasSavedLLMToken = false
+        pushRuntimeConfig(clearLLMKey: true)
+    }
+
+    func clearASRToken() {
+        for acc in ["SKYDIVE_ASR_TOKEN", "SKYDIVE_ASR_API_KEY", "SKYDIVE_DS_ASR_API_KEY"] {
+            KeychainStore.delete(account: acc)
+        }
+        asrTokenInput = ""
+        hasSavedASRToken = false
+        pushRuntimeConfig(clearASRKey: true)
+    }
+
+    /// Save any newly entered API keys to Keychain independently and push URL / Model / Keys live via POST /v1/config.
+    func pushRuntimeConfig(clearLLMKey: Bool = false, clearASRKey: Bool = false) {
         let newLLMToken = llmTokenInput.trimmingCharacters(in: .whitespacesAndNewlines)
         if !newLLMToken.isEmpty {
             if KeychainStore.save(newLLMToken, account: "SKYDIVE_API_TOKEN") {
@@ -235,14 +253,18 @@ final class AppState: ObservableObject {
             "base_url": llmBaseURL.trimmingCharacters(in: .whitespacesAndNewlines),
             "model": model.trimmingCharacters(in: .whitespacesAndNewlines),
         ]
-        if let k = (!newLLMToken.isEmpty ? newLLMToken : (KeychainStore.read(account: "SKYDIVE_API_TOKEN") ?? KeychainStore.read(account: "SKYDIVE_DS_LLM_API_KEY"))) {
+        if clearLLMKey {
+            llmPayload["api_key"] = ""
+        } else if let k = (!newLLMToken.isEmpty ? newLLMToken : (KeychainStore.read(account: "SKYDIVE_API_TOKEN") ?? KeychainStore.read(account: "SKYDIVE_LLM_API_KEY") ?? KeychainStore.read(account: "SKYDIVE_DS_LLM_API_KEY"))) {
             llmPayload["api_key"] = k
         }
         var asrPayload: [String: Any] = [
             "endpoint": asrEndpoint.trimmingCharacters(in: .whitespacesAndNewlines),
             "model": asrModel.trimmingCharacters(in: .whitespacesAndNewlines),
         ]
-        if let k = (!newASRToken.isEmpty ? newASRToken : (KeychainStore.read(account: "SKYDIVE_ASR_TOKEN") ?? KeychainStore.read(account: "SKYDIVE_DS_ASR_API_KEY"))) {
+        if clearASRKey {
+            asrPayload["api_key"] = ""
+        } else if let k = (!newASRToken.isEmpty ? newASRToken : (KeychainStore.read(account: "SKYDIVE_ASR_TOKEN") ?? KeychainStore.read(account: "SKYDIVE_ASR_API_KEY") ?? KeychainStore.read(account: "SKYDIVE_DS_ASR_API_KEY"))) {
             asrPayload["api_key"] = k
         }
         let body: [String: Any] = ["llm": llmPayload, "asr": asrPayload]

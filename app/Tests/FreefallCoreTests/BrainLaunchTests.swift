@@ -45,6 +45,24 @@ import Testing
         #expect(throws: BrainLaunch.LaunchError.notInstalled) { try command(.init(python: "/gone/python"), files: []) }
     }
 
+    @Test func resolvesStandaloneDmgBundledBackendAndPerUserVenv() throws {
+        let dmgApp = "/Applications/Mini-Skydive.app"
+        let backend = BrainLaunch.bundledBackend(bundlePath: dmgApp)
+        let support = "/Users/demo/Library/Application Support/Skydive-Agent"
+        let files: Set<String> = [
+            backend + "/pyproject.toml",
+            backend + "/config.toml",
+            support + "/venv/bin/python",
+        ]
+        let cmd = try BrainLaunch.command(
+            install: nil, bundlePath: dmgApp, uvCandidates: [],
+            host: "127.0.0.1", port: 8790, providerSpec: "deepseek:your-vision-model",
+            appSupportDir: support, exists: { files.contains($0) }
+        )
+        #expect(cmd.executable == support + "/venv/bin/python")
+        #expect(cmd.arguments.contains(backend + "/config.toml"))
+    }
+
     @Test func explainsCommonFailuresInPlainWords() {
         #expect(BrainLaunch.explain(logTail: "ModuleNotFoundError: No module named 'websockets'", port: 8790).contains("./install.sh"))
         #expect(BrainLaunch.explain(logTail: "error: port 8790 is already in use.", port: 8790).hasPrefix("Port 8790 is taken"))

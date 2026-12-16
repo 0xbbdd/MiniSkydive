@@ -166,6 +166,7 @@ def create_app(cfg: AppConfig | None = None, *, runtime: SkyDiveRuntime | None =
                 "url": rt.cfg.llm.base_url,
                 "model": rt.cfg.llm.model,
                 "has_token": bool(rt.cfg.llm.api_key()),
+                "asr_has_token": bool(rt.cfg.asr.api_key()),
                 "llm": {
                     "dialect": rt.cfg.llm.dialect,
                     "base_url": rt.cfg.llm.base_url,
@@ -185,11 +186,13 @@ def create_app(cfg: AppConfig | None = None, *, runtime: SkyDiveRuntime | None =
         body = await req.json()
         llm_in = dict(body.get("llm")) if isinstance(body.get("llm"), dict) else {}
         asr_in = dict(body.get("asr")) if isinstance(body.get("asr"), dict) else {}
-        # Support flat shorthand keys (`url`/`base_url`, `model`, `token`/`api_key`, `asr_url`, `asr_model`, `asr_token`)
+        # Support flat shorthand keys (`url`/`base_url`, `model`, `llm_api_key`/`token`/`api_key`, `asr_url`, `asr_model`, `asr_api_key`/`asr_token`)
         for src_k, dst_k in (
             ("url", "base_url"),
             ("base_url", "base_url"),
             ("model", "model"),
+            ("llm_api_key", "api_key"),
+            ("llm_token", "api_key"),
             ("token", "api_key"),
             ("api_key", "api_key"),
             ("dialect", "dialect"),
@@ -201,6 +204,7 @@ def create_app(cfg: AppConfig | None = None, *, runtime: SkyDiveRuntime | None =
         if "api_key" not in llm_in and isinstance(llm_in.get("token"), str):
             llm_in["api_key"] = llm_in["token"]
         for src_k, dst_k in (
+            ("asr_mode", "mode"),
             ("asr_url", "endpoint"),
             ("asr_endpoint", "endpoint"),
             ("asr_model", "model"),
@@ -227,13 +231,19 @@ def create_app(cfg: AppConfig | None = None, *, runtime: SkyDiveRuntime | None =
             if isinstance(llm_in.get("model"), str) and llm_in["model"].strip():
                 r.cfg.llm.model = llm_in["model"].strip()
             if isinstance(llm_in.get("api_key"), str):
-                r.cfg.llm.api_key_value = llm_in["api_key"].strip()
+                val = llm_in["api_key"].strip()
+                r.cfg.llm.api_key_value = val
+                r.cfg.llm.api_key_cleared = val == ""
+            if isinstance(asr_in.get("mode"), str) and asr_in["mode"].strip():
+                r.cfg.asr.mode = asr_in["mode"].strip()
             if isinstance(asr_in.get("endpoint"), str) and asr_in["endpoint"].strip():
                 r.cfg.asr.endpoint = asr_in["endpoint"].strip()
             if isinstance(asr_in.get("model"), str) and asr_in["model"].strip():
                 r.cfg.asr.model = asr_in["model"].strip()
             if isinstance(asr_in.get("api_key"), str):
-                r.cfg.asr.api_key_value = asr_in["api_key"].strip()
+                val = asr_in["api_key"].strip()
+                r.cfg.asr.api_key_value = val
+                r.cfg.asr.api_key_cleared = val == ""
         return await get_config(req)
 
     async def list_sessions(_req: Request) -> JSONResponse:

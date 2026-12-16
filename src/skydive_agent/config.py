@@ -21,6 +21,7 @@ class LLMConfig:
     model: str = "your-vision-model"
     api_key_env: str = "SKYDIVE_API_TOKEN"
     api_key_value: str = ""
+    api_key_cleared: bool = False
     timeout_s: float = 60.0
     action_max_tokens: int = 768
     reflect_max_tokens: int = 6144
@@ -28,9 +29,17 @@ class LLMConfig:
     reflect_effort_int: int | None = 25
 
     def api_key(self) -> str | None:
+        if self.api_key_cleared:
+            return None
         if self.api_key_value:
             return self.api_key_value
-        for env_name in (self.api_key_env, "SKYDIVE_API_TOKEN", "SKYDIVE_DS_LLM_API_KEY", "OPENAI_API_KEY"):
+        for env_name in (
+            self.api_key_env,
+            "SKYDIVE_LLM_API_KEY",
+            "SKYDIVE_API_TOKEN",
+            "SKYDIVE_DS_LLM_API_KEY",
+            "OPENAI_API_KEY",
+        ):
             if env_name and (val := os.environ.get(env_name)):
                 return val
         return None
@@ -74,13 +83,16 @@ class ASRConfig:
     model: str = "Qwen/Qwen3-ASR-1.7B"
     api_key_env: str = "SKYDIVE_ASR_TOKEN"
     api_key_value: str = ""
+    api_key_cleared: bool = False
     language: str = ""
     timeout_s: float = 15.0
 
     def api_key(self) -> str | None:
+        if self.api_key_cleared:
+            return None
         if self.api_key_value:
             return self.api_key_value
-        for env_name in (self.api_key_env, "SKYDIVE_ASR_TOKEN", "SKYDIVE_DS_ASR_API_KEY"):
+        for env_name in (self.api_key_env, "SKYDIVE_ASR_API_KEY", "SKYDIVE_ASR_TOKEN", "SKYDIVE_DS_ASR_API_KEY"):
             if env_name and (val := os.environ.get(env_name)):
                 return val
         return None
@@ -155,7 +167,12 @@ def load_config(path: str | Path | None = None) -> AppConfig:
         cfg.llm.base_url = v.rstrip("/")
     if v := (os.environ.get("SKYDIVE_MODEL") or os.environ.get("SKYDIVE_DS_LLM_MODEL")):
         cfg.llm.model = v
-    if v := (os.environ.get("SKYDIVE_API_TOKEN") or os.environ.get("SKYDIVE_DS_LLM_API_KEY") or os.environ.get("OPENAI_API_KEY")):
+    if v := (
+        os.environ.get("SKYDIVE_LLM_API_KEY")
+        or os.environ.get("SKYDIVE_API_TOKEN")
+        or os.environ.get("SKYDIVE_DS_LLM_API_KEY")
+        or os.environ.get("OPENAI_API_KEY")
+    ):
         cfg.llm.api_key_value = v
     if v := os.environ.get("SKYDIVE_DS_ASR_MODE"):
         cfg.asr.mode = v
@@ -163,7 +180,11 @@ def load_config(path: str | Path | None = None) -> AppConfig:
         cfg.asr.endpoint = v
     if v := (os.environ.get("SKYDIVE_ASR_MODEL") or os.environ.get("SKYDIVE_DS_ASR_MODEL")):
         cfg.asr.model = v
-    if v := (os.environ.get("SKYDIVE_ASR_TOKEN") or os.environ.get("SKYDIVE_DS_ASR_API_KEY")):
+    if v := (
+        os.environ.get("SKYDIVE_ASR_API_KEY")
+        or os.environ.get("SKYDIVE_ASR_TOKEN")
+        or os.environ.get("SKYDIVE_DS_ASR_API_KEY")
+    ):
         cfg.asr.api_key_value = v
     if v := os.environ.get("SKYDIVE_DS_DRY_RUN"):
         cfg.agent.dry_run = v.lower() in {"1", "true", "yes", "on"}

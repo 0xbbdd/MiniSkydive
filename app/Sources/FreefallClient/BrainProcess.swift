@@ -29,10 +29,15 @@ public final class BrainProcess {
         return dir.appendingPathComponent("brain.log")
     }
 
+    /// ~/Library/Application Support/Skydive-Agent directory.
+    public static var supportDirURL: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Skydive-Agent")
+    }
+
     /// ~/Library/Application Support/Skydive-Agent/brain.json, written by `bundle.sh`.
     public static var installURL: URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Skydive-Agent/brain.json")
+        supportDirURL.appendingPathComponent("brain.json")
     }
 
     public static func readInstall() -> BrainLaunch.Install? {
@@ -85,13 +90,40 @@ public final class BrainProcess {
         }
     }
 
+    func resolveCommand(host: String, port: Int, providerSpec: String) throws -> BrainLaunch.Command {
+        let supportPath = Self.supportDirURL.path
+        do {
+            return try BrainLaunch.command(
+                install: install ?? Self.readInstall(), bundlePath: bundlePath, uvCandidates: Self.uvCandidates,
+                host: host, port: port, providerSpec: providerSpec,
+                appSupportDir: supportPath,
+                exists: { FileManager.default.fileExists(atPath: $0) })
+        } catch BrainLaunch.LaunchError.notInstalled {
+            let setup = BrainLaunch.bundledBackend(bundlePath: bundlePath) + "/setup_runtime.sh"
+            guard FileManager.default.fileExists(atPath: setup) else { throw BrainLaunch.LaunchError.notInstalled }
+            let boot = Process()
+            boot.executableURL = URL(fileURLWithPath: "/bin/bash")
+            boot.arguments = [setup, supportPath]
+            let log = logURL
+            FileManager.default.createFile(atPath: log.path, contents: nil)
+            if let h = try? FileHandle(forWritingTo: log) {
+                boot.standardOutput = h
+                boot.standardError = h
+            }
+            try? boot.run()
+            boot.waitUntilExit()
+            return try BrainLaunch.command(
+                install: install ?? Self.readInstall(), bundlePath: bundlePath, uvCandidates: Self.uvCandidates,
+                host: host, port: port, providerSpec: providerSpec,
+                appSupportDir: supportPath,
+                exists: { FileManager.default.fileExists(atPath: $0) })
+        }
+    }
+
     func start(host: String, port: Int, providerSpec: String, keys: [String: String]) -> Outcome {
         let cmd: BrainLaunch.Command
         do {
-            cmd = try BrainLaunch.command(
-                install: install ?? Self.readInstall(), bundlePath: bundlePath, uvCandidates: Self.uvCandidates,
-                host: host, port: port, providerSpec: providerSpec,
-                exists: { FileManager.default.fileExists(atPath: $0) })
+            cmd = try resolveCommand(host: host, port: port, providerSpec: providerSpec)
         } catch {
             return .failed(BrainLaunch.notInstalledMessage)
         }

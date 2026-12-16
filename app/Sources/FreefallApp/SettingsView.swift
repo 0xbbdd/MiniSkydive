@@ -62,7 +62,7 @@ struct SettingsView: View {
 
     var models: some View {
         Form {
-            Section(header: FormHeader("Vision LLM (OpenAI-Compatible)")) {
+            Section(header: FormHeader("Vision Reasoning LLM (OpenAI-Compatible)")) {
                 LabeledContent("API Base URL") {
                     TextField("https://api.example.com/v1", text: $state.llmBaseURL)
                         .font(T.mono).textFieldStyle(.roundedBorder).frame(width: 310)
@@ -73,14 +73,17 @@ struct SettingsView: View {
                         .font(T.mono).textFieldStyle(.roundedBorder).frame(width: 310)
                         .onSubmit { state.brainSettingsChanged() }
                 }
-                LabeledContent("API Token") {
+                LabeledContent("Vision LLM API Key") {
                     HStack(spacing: 8) {
                         SecureField(state.hasSavedLLMToken ? "Saved in Keychain (paste to replace)" : "sk-...", text: $state.llmTokenInput)
-                            .font(T.mono).textFieldStyle(.roundedBorder).frame(width: 245)
+                            .font(T.mono).textFieldStyle(.roundedBorder).frame(width: 220)
                             .onSubmit { state.brainSettingsChanged() }
                         if state.hasSavedLLMToken {
                             Image(systemName: "checkmark.circle.fill").foregroundStyle(P.landed)
-                                .help("Token saved in login Keychain")
+                                .help("Vision LLM API Key saved in login Keychain")
+                            Button("Clear") { state.clearLLMToken() }
+                                .buttonStyle(.borderless)
+                                .font(T.caption)
                         }
                     }
                 }
@@ -97,13 +100,17 @@ struct SettingsView: View {
                         .font(T.mono).textFieldStyle(.roundedBorder).frame(width: 310)
                         .onSubmit { state.brainSettingsChanged() }
                 }
-                LabeledContent("ASR Token") {
+                LabeledContent("ASR API Key") {
                     HStack(spacing: 8) {
-                        SecureField(state.hasSavedASRToken ? "Saved in Keychain (paste to replace)" : "Optional token", text: $state.asrTokenInput)
-                            .font(T.mono).textFieldStyle(.roundedBorder).frame(width: 245)
+                        SecureField(state.hasSavedASRToken ? "Saved in Keychain (paste to replace)" : "sk-... (independent ASR key)", text: $state.asrTokenInput)
+                            .font(T.mono).textFieldStyle(.roundedBorder).frame(width: 220)
                             .onSubmit { state.brainSettingsChanged() }
                         if state.hasSavedASRToken {
                             Image(systemName: "checkmark.circle.fill").foregroundStyle(P.landed)
+                                .help("ASR API Key saved in login Keychain")
+                            Button("Clear") { state.clearASRToken() }
+                                .buttonStyle(.borderless)
+                                .font(T.caption)
                         }
                     }
                 }

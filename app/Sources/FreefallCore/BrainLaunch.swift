@@ -31,7 +31,9 @@ public enum BrainLaunch {
     ]
 
     /// Optional Keychain accounts forwarded to the local brain as env vars when set.
-    public static var keyAccounts: [String] { ["SKYDIVE_API_TOKEN", "SKYDIVE_ASR_TOKEN", "SKYDIVE_DS_LLM_API_KEY", "SKYDIVE_DS_ASR_API_KEY"] }
+    public static var keyAccounts: [String] {
+        ["SKYDIVE_API_TOKEN", "SKYDIVE_LLM_API_KEY", "SKYDIVE_ASR_TOKEN", "SKYDIVE_ASR_API_KEY", "SKYDIVE_DS_LLM_API_KEY", "SKYDIVE_DS_ASR_API_KEY"]
+    }
 
     public static func provider(named name: String) -> Provider {
         providers.first { $0.name.lowercased() == name.lowercased() } ?? providers[0]
@@ -76,10 +78,17 @@ public enum BrainLaunch {
             .deletingLastPathComponent().path
     }
 
+    /// The embedded backend directory inside a standalone `.dmg` / `.app` bundle.
+    public static func bundledBackend(bundlePath: String) -> String {
+        URL(fileURLWithPath: bundlePath).appendingPathComponent("Contents/Resources/backend").path
+    }
+
     /// Pick the command: recorded venv Python, then the venv next to the app,
-    /// then `uv run` in the repo. `exists` is injected for tests.
+    /// then the per-user DMG runtime venv, then `uv run` in the repo or embedded backend.
+    /// `exists` is injected for tests.
     public static func command(install: Install?, bundlePath: String, uvCandidates: [String],
                                host: String, port: Int, providerSpec: String,
+                               appSupportDir: String? = nil,
                                exists: (String) -> Bool) throws -> Command {
         let parts = providerSpec.split(separator: ":", maxSplits: 1).map(String.init)
         let dialect = (parts.first?.lowercased() == "qwen4") ? "qwen4" : "deepseek"
@@ -89,14 +98,18 @@ public enum BrainLaunch {
         let cfgName = "config.toml"
 
         let nearRoot = rootNextTo(bundlePath: bundlePath)
-        let roots = [install?.root, nearRoot].compactMap { $0 }.filter { exists($0 + "/pyproject.toml") }
+        let embedded = bundledBackend(bundlePath: bundlePath)
+        let roots = [install?.root, nearRoot, embedded].compactMap { $0 }.filter { exists($0 + "/pyproject.toml") }
         let root = roots.first
         var serve = ["-m", "skydive_agent.cli", "serve", "--host", host, "--port", String(port),
                      "--dialect", dialect, "--model", model]
         if let root, exists(root + "/" + cfgName) {
             serve += ["--config", root + "/" + cfgName]
         }
-        let pythons = [install?.python] + roots.map { $0 + "/.venv/bin/python" }
+        var pythons: [String?] = [install?.python] + roots.map { $0 + "/.venv/bin/python" }
+        if let appSupportDir {
+            pythons.append(appSupportDir + "/venv/bin/python")
+        }
         if let py = pythons.compactMap({ $0 }).first(where: exists) {
             return Command(executable: py, arguments: serve)
         }
