@@ -1,6 +1,5 @@
 <div align="center">
-  <a href="https://miniskydive.github.io"><img src="assets/logo.png" width="104" height="104" alt="MiniSkydive Logo" /></a>
-  <h1><a href="https://miniskydive.github.io">MiniSkydive</a></h1>
+  <a href="https://miniskydive.github.io"><img src="assets/banner.png" width="100%" alt="MiniSkydive — An Open-Source Exploration of OpenAI's Skydive" /></a>
   <p><strong>You Speak, I Act</strong> — An open-source Skydive style desktop agent</p>
 
   <p>
