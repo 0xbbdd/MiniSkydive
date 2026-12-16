@@ -273,3 +273,76 @@ def test_local_diff_masks_floating_bar_and_always_reflect_skips_watch_say(tmp_pa
         await rt.aclose()
 
     asyncio.run(_check())
+
+
+def test_idle_watch_backoff_prevents_noop_bloat_and_resets_on_user_input(tmp_path):
+    """Repeated idle `watch -> noop` checks back off to zero-LLM silent HistoryStore archiving,
+    and immediately reset to full cadence as soon as the user speaks or types."""
+    calls: list[str] = []
+
+    class NoopWatchLLM:
+        last_usage = {}
+        last_ttft_ms = 2.0
+
+        async def stream_fast_action(self, messages):
+            calls.append("fast")
+            last = str(messages[-1].get("content", ""))
+            if "请实时输出画面的变化" in last:
+                yield 'say "好的，我会实时播报"\ndone "ok"\n'
+            else:
+                yield "noop\n"
+
+        async def reflect_low_thinking(self, messages) -> LLMCallResult:
+            return LLMCallResult(content='{"task_completed": true, "should_continue": false, "next_action_plan": ""}', elapsed_ms=2.0)
+
+        async def aclose(self):
+            return None
+
+    cfg = AppConfig(
+        vad=VADConfig(backend="energy"),
+        agent=AgentConfig(
+            dry_run=True,
+            proactive_screen_watch=True,
+            watch_min_interval_s=0.01,
+            watch_min_change_ratio=0.02,
+            watch_post_action_cooldown_s=0.0,
+        ),
+    )
+    cfg.context.runs_dir = str(tmp_path)
+    rt = SkyDiveRuntime(cfg, llm=NoopWatchLLM(), asr=MockASR(), history=HistoryStore(tmp_path, session_id="watch-backoff"))
+    app = create_app(runtime=rt)
+
+    with TestClient(app) as client:
+        with client.websocket_connect("/v1/session") as ws:
+            ws.send_json({
+                "type": "session.create",
+                "id": "c1",
+                "ts": 0.0,
+                "data": {"client": "MiniSkydive/0.2", "displays": [], "modes": ["drive"], "mode": "drive", "drive_consent": True},
+            })
+            ws.receive_json()
+            ws.receive_json()
+
+            # Simulate 6 rapid 10% changes: first 3 fire LLM, then backoff suppresses 10% changes (<15% / <6s)
+            for seq in range(1, 7):
+                ws.send_bytes(MEDIA_HEADER.pack(1, seq * 0.05, seq) + _jpeg(color=(10 * seq, 20, 40)))
+                ws.send_json({"type": "media.frame.meta", "id": f"m{seq}", "ts": seq * 0.05, "data": {"seq": seq, "width": 800, "height": 500, "display": 1, "scale": 2.0, "change_ratio": 0.10}})
+                time.sleep(0.05)
+
+            assert len(calls) == 3
+
+            # User sends a message -> resets backoff counter back to 0 immediately!
+            ws.send_json({"type": "input.text.append", "id": "t1", "ts": 1.0, "data": {"text": "请实时输出画面的变化"}})
+            for _ in range(25):
+                ev = ws.receive_json()
+                if ev["type"] == "task.updated" and ev["data"]["state"] == "done":
+                    break
+
+            before = len(calls)
+            ws.send_bytes(MEDIA_HEADER.pack(1, 1.2, 9) + _jpeg(color=(200, 40, 40)))
+            ws.send_json({"type": "media.frame.meta", "id": "m9", "ts": 1.2, "data": {"seq": 9, "width": 800, "height": 500, "display": 1, "scale": 2.0, "change_ratio": 0.10}})
+            for _ in range(30):
+                if len(calls) > before:
+                    break
+                time.sleep(0.02)
+            assert len(calls) > before

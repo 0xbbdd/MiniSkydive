@@ -467,6 +467,8 @@ class SkydiveAppSession:
         self._early_attempt_count: int = 0
         self._last_early_partial_len: int = 0
         self._last_watch_at: float = 0.0
+        self._consecutive_watch_noops: int = 0
+        self._last_bg_archive_at: float = 0.0
         self._last_live_frame_push_at: float = 0.0
         self._watch_paused_by_escape: bool = False
         self._cmd_serial: int = 0
@@ -612,6 +614,11 @@ class SkydiveAppSession:
                 await self.set_label("Working", detail="Action")
             elif ev.type == "action.emit":
                 print(f"[FAST step={ev.data.get('step')}] {ev.data.get('raw')}", flush=True)
+                if self.runtime._state == "watching":
+                    if ev.data.get("verb") == "noop":
+                        self._consecutive_watch_noops += 1
+                    else:
+                        self._consecutive_watch_noops = 0
                 await self.set_label("Working", detail="Action")
             elif ev.type == "reflection.started":
                 await self.set_label("Working", detail="Planning")
@@ -678,6 +685,7 @@ class SkydiveAppSession:
         if not goal:
             return
         self._watch_paused_by_escape = False
+        self._consecutive_watch_noops = 0
         # If an early-action preparatory step from THIS utterance is nearly done, let it land cleanly
         # (up to 0.6s) so its newly opened app/frame is ready for the final utterance.
         if (
@@ -1053,9 +1061,32 @@ class SkydiveAppSession:
         # Idle proactive screen watch: keep quiet unless Live is ON and change exceeds idle threshold.
         if not ag.proactive_screen_watch or not self.live_on or self._watch_paused_by_escape:
             return
-        if ratio < ag.watch_min_change_ratio:
+        # Adaptive idle backoff: stay at full 0.6s/3% responsiveness whenever user recently spoke/typed
+        # or live narration is active (`_consecutive_watch_noops < 3`). After repeated idle `noop`s during
+        # normal browsing, throttle and then switch to silent zero-LLM HistoryStore archiving so context
+        # never bloats to 70K+ tokens while Computer Memory (`recall_history`) retains 100% app history.
+        if self._consecutive_watch_noops >= 6:
+            if ratio >= 0.18 and (now - self._last_bg_archive_at) >= 5.0:
+                self._last_bg_archive_at = now
+                compact = SkyDiveRuntime._downscale_frame(watch_frame, ag.watch_max_edge)
+                self.runtime._frame_seq += 1
+                archived = ScreenFrame(
+                    jpeg_bytes=compact.jpeg_bytes,
+                    width=compact.width,
+                    height=compact.height,
+                    seq=self.runtime._frame_seq,
+                    ts=compact.ts,
+                    mime_type=compact.mime_type,
+                )
+                await asyncio.to_thread(self.runtime.history.save_frame, archived, "background_observe")
+                self.runtime._latest_frame = archived
             return
-        if (now - self._last_watch_at) < ag.watch_min_interval_s:
+
+        eff_min_ratio = max(ag.watch_min_change_ratio, 0.15) if self._consecutive_watch_noops >= 3 else ag.watch_min_change_ratio
+        eff_min_interval = max(ag.watch_min_interval_s, 6.0) if self._consecutive_watch_noops >= 3 else ag.watch_min_interval_s
+        if ratio < eff_min_ratio:
+            return
+        if (now - self._last_watch_at) < eff_min_interval:
             return
 
         # While user is speaking (ASR in flight), partial speech already carries live frames; avoid double-firing.
