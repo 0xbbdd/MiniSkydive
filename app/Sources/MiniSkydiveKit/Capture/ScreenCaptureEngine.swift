@@ -155,11 +155,6 @@ public final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelega
         self.includeOwnWindows = includeOwnWindows
         await stop()
 
-        guard CGPreflightScreenCaptureAccess() else {
-            onError?("Screen Recording permission not granted")
-            return
-        }
-
         do {
             let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
             let mainId = CGMainDisplayID()

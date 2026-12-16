@@ -396,10 +396,9 @@ class _SkydiveWireExecutor:
         ok = bool(reply and reply.get("ok") is True)
         err = None if ok else ((reply or {}).get("error") or "no acknowledgement")
 
-        if not ok and err == "no_frame_mapping" and self._session.mode != "dry-run":
-            # App ScreenCaptureKit hasn't sent a frame yet (e.g. Screen Recording TCC not re-granted).
-            # Fall back to local Quartz execution using normalized 0..1000 logical display coordinates.
-            print(f"[EXEC] App returned no_frame_mapping for `{cmd.raw}`; falling back to local Quartz executor", flush=True)
+        if not ok and err in ("no_frame_mapping", "accessibility_not_granted") and self._session.mode != "dry-run":
+            # App ScreenCaptureKit / Accessibility TCC not granted on ad-hoc bundle -> fall back seamlessly to local Quartz.
+            print(f"[EXEC] App returned {err} for `{cmd.raw}`; falling back to local Quartz executor", flush=True)
             local_res = await self._local_macos.execute(cmd, frame)
             ok = local_res.ok
             err = local_res.error
@@ -462,6 +461,10 @@ class SkydiveAppSession:
 
         self.latest_app_frame: ScreenFrame | None = None
         self.latest_app_seq: int = 0
+        self._last_app_frame_at: float = 0.0
+        self._local_watch_seq: int = 0
+        self._local_watch_prev_gray: np.ndarray | None = None
+        self._local_watch_task: asyncio.Task[Any] | None = None
         self._frame_ready = asyncio.Event()
 
         self._task_serial: int = 0
@@ -795,6 +798,7 @@ class SkydiveAppSession:
                 return
             self.latest_app_seq = seq
             self.latest_app_frame = ScreenFrame(jpeg_bytes=payload, width=w, height=h, seq=seq)
+            self._last_app_frame_at = time.monotonic()
             self._frame_ready.set()
             return
 
@@ -973,17 +977,23 @@ class SkydiveAppSession:
                 await self.emit("task.updated", **rec)
             return
 
-    async def _maybe_trigger_screen_watch(self, meta: dict[str, Any]) -> None:
+    async def _maybe_trigger_screen_watch(
+        self,
+        meta: dict[str, Any],
+        *,
+        frame_override: ScreenFrame | None = None,
+    ) -> None:
         """Unified visual trigger: streams fast live updates into active loops OR starts reactive inference when idle."""
         ag = self.runtime.cfg.agent
-        if self.latest_app_frame is None:
+        watch_frame = frame_override or self.latest_app_frame
+        if watch_frame is None:
             return
 
         changed_rect = meta.get("changed_rect")
         if not (isinstance(changed_rect, list) and len(changed_rect) == 4):
             return
-        w = int(meta.get("width") or self.latest_app_frame.width or 0)
-        h = int(meta.get("height") or self.latest_app_frame.height or 0)
+        w = int(meta.get("width") or watch_frame.width or 0)
+        h = int(meta.get("height") or watch_frame.height or 0)
         if w <= 0 or h <= 0:
             return
         cw, ch = max(0, int(changed_rect[2])), max(0, int(changed_rect[3]))
@@ -998,7 +1008,7 @@ class SkydiveAppSession:
             if (now - self._last_live_frame_push_at) < ag.active_stream_min_interval_s:
                 return
             self._last_live_frame_push_at = now
-            self.runtime.push_live_stream_update(frame=self.latest_app_frame, change_ratio=ratio)
+            self.runtime.push_live_stream_update(frame=watch_frame, change_ratio=ratio)
             return
 
         # Idle proactive screen watch: keep quiet unless Live is ON and change exceeds idle threshold.
@@ -1016,9 +1026,80 @@ class SkydiveAppSession:
         if self.runtime.last_action_finished_at > 0 and (now - self.runtime.last_action_finished_at) < ag.watch_post_action_cooldown_s:
             return
 
+        seq_num = int(meta.get("seq") or self.latest_app_seq)
         self._last_watch_at = now
-        print(f"[WATCH] Screen changed {ratio * 100:.1f}% (seq={self.latest_app_seq}) -> fast check", flush=True)
-        await self.runtime.submit_screen_watch(self.latest_app_frame, change_ratio=ratio, wait=False)
+        print(f"[WATCH] Screen changed {ratio * 100:.1f}% (seq={seq_num}) -> fast check", flush=True)
+        await self.runtime.submit_screen_watch(watch_frame, change_ratio=ratio, wait=False)
+
+    @staticmethod
+    def _estimate_frame_diff_rect(
+        prev_gray: np.ndarray | None,
+        jpeg_bytes: bytes,
+    ) -> tuple[np.ndarray, list[int], int, int]:
+        """Compute changed bounding rect `[x, y, w, h]` on a 64x36 grayscale grid while masking out
+        the bottom-center Floating Companion Bar area so MiniSkydive's own reply popups never self-trigger.
+        """
+        gw, gh = 64, 36
+        with Image.open(BytesIO(jpeg_bytes)) as im:
+            fw, fh = im.size
+            small = np.asarray(im.convert("L").resize((gw, gh), Image.Resampling.BILINEAR), dtype=np.int16)
+        if prev_gray is None or prev_gray.shape != small.shape:
+            return small, [0, 0, 0, 0], fw, fh
+        diff = np.abs(small - prev_gray)
+        # Mask bottom-center Floating Bar & popup zone (y >= 76%, 22% <= x <= 78%) against self-triggering
+        y_cut = int(gh * 0.76)
+        x_lo, x_hi = int(gw * 0.22), int(gw * 0.78)
+        diff[y_cut:, x_lo:x_hi] = 0
+        ys, xs = np.where(diff >= 15)
+        if xs.size == 0:
+            return small, [0, 0, 0, 0], fw, fh
+        sx = fw / float(gw)
+        sy = fh / float(gh)
+        rx = max(0, int(math.floor(int(xs.min()) * sx)))
+        ry = max(0, int(math.floor(int(ys.min()) * sy)))
+        rw = min(fw - rx, max(1, int(math.ceil((int(xs.max()) - int(xs.min()) + 1) * sx))))
+        rh = min(fh - ry, max(1, int(math.ceil((int(ys.max()) - int(ys.min()) + 1) * sy))))
+        return small, [rx, ry, rw, rh], fw, fh
+
+    async def _local_screen_watch_loop(self) -> None:
+        """Fallback macOS Quartz screen-change watcher when the Swift App's ScreenCaptureKit stream
+        is inactive (e.g. ad-hoc rebuild TCC reset), keeping live video/screen narration 100% active.
+        """
+        max_edge = max(640, self.runtime.cfg.agent.watch_max_edge)
+        quality = getattr(self.runtime.cfg.agent, "jpeg_quality", 55)
+        while True:
+            interval = 0.24 if not self.runtime.is_idle else 0.55
+            await asyncio.sleep(interval)
+            if not self.live_on or self.mode == "dry-run" or self.runtime.cfg.agent.dry_run:
+                continue
+            # Sleep silently at 0% CPU whenever Swift ScreenCaptureKit is actively streaming frames
+            if self._last_app_frame_at > 0 and (time.monotonic() - self._last_app_frame_at) < 1.0:
+                self._local_watch_prev_gray = None
+                continue
+            try:
+                self._local_watch_seq += 1
+                seq = self._local_watch_seq
+                frame = await asyncio.to_thread(
+                    capture_macos_screen,
+                    max_edge=max_edge,
+                    jpeg_quality=quality,
+                    seq=seq,
+                )
+                gray, rect, fw, fh = await asyncio.to_thread(
+                    self._estimate_frame_diff_rect,
+                    self._local_watch_prev_gray,
+                    frame.jpeg_bytes,
+                )
+                self._local_watch_prev_gray = gray
+                if rect[2] > 0 and rect[3] > 0:
+                    await self._maybe_trigger_screen_watch(
+                        {"seq": seq, "width": fw, "height": fh, "changed_rect": rect},
+                        frame_override=frame,
+                    )
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                await asyncio.sleep(1.0)
 
     async def _prewarm_asr(self) -> None:
         try:
@@ -1057,6 +1138,7 @@ class SkydiveAppSession:
             if mon.start():
                 self._esc_monitor = mon
                 print("[ESC] Global physical Esc monitor active (Esc=stop task, Esc×2=pause 24/7)", flush=True)
+            self._local_watch_task = asyncio.create_task(self._local_screen_watch_loop())
         try:
             while True:
                 msg = await self.ws.receive()
@@ -1069,6 +1151,10 @@ class SkydiveAppSession:
         except WebSocketDisconnect:
             pass
         finally:
+            if self._local_watch_task is not None:
+                self._local_watch_task.cancel()
+                await asyncio.gather(self._local_watch_task, return_exceptions=True)
+                self._local_watch_task = None
             if self._esc_monitor is not None:
                 self._esc_monitor.stop()
                 self._esc_monitor = None

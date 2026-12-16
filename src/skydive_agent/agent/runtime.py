@@ -1235,6 +1235,17 @@ class SkyDiveRuntime:
                 ):
                     needs_reflect = False
 
+                # Proactive screen-watch pure commentary (`say` without GUI clicks/errors/escalate)
+                # finishes in fast mode immediately so continuous live narration ("watch & speak") stays fluid.
+                if (
+                    proactive_watch
+                    and has_real_action
+                    and not any_gui_executed_in_task
+                    and not had_error
+                    and not fast_escalated
+                ):
+                    needs_reflect = False
+
                 if not needs_reflect:
                     all_steps.append({
                         "step": step,

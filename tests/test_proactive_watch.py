@@ -200,3 +200,66 @@ def test_proactive_watch_action_escalates_to_reflector_and_respects_cooldown_and
         await rt.aclose()
 
     asyncio.run(_run())
+
+
+def test_local_diff_masks_floating_bar_and_always_reflect_skips_watch_say(tmp_path):
+    from PIL import ImageDraw
+    from skydive_agent.api.skydive_session import SkydiveAppSession
+
+    # 1. Change strictly inside bottom-center Floating Bar zone must NOT self-trigger
+    im1 = Image.new("RGB", (1470, 956), (24, 30, 42))
+    b1 = io.BytesIO()
+    im1.save(b1, format="JPEG", quality=70)
+    g1, r1, _, _ = SkydiveAppSession._estimate_frame_diff_rect(None, b1.getvalue())
+    assert r1 == [0, 0, 0, 0]
+
+    im2 = im1.copy()
+    d2 = ImageDraw.Draw(im2)
+    d2.rectangle([450, 780, 1020, 930], fill=(240, 245, 255))
+    b2 = io.BytesIO()
+    im2.save(b2, format="JPEG", quality=70)
+    g2, r2, _, _ = SkydiveAppSession._estimate_frame_diff_rect(g1, b2.getvalue())
+    assert r2 == [0, 0, 0, 0]
+
+    # 2. Change in main content area MUST trigger changed_rect
+    im3 = im2.copy()
+    d3 = ImageDraw.Draw(im3)
+    d3.rectangle([200, 150, 900, 500], fill=(37, 99, 235))
+    b3 = io.BytesIO()
+    im3.save(b3, format="JPEG", quality=70)
+    _, r3, fw, fh = SkydiveAppSession._estimate_frame_diff_rect(g2, b3.getvalue())
+    assert fw == 1470 and fh == 956 and r3[2] > 500 and r3[3] > 250
+
+    # 3. Even with reflect_mode="always", proactive_watch pure `say` finishes in fast mode without slow reflection
+    calls: list[str] = []
+
+    class WatchNarrateLLM:
+        last_usage = {}
+        last_ttft_ms = 2.0
+
+        async def stream_fast_action(self, messages):
+            calls.append("fast")
+            yield 'say "画面切换到了蓝色视频窗口"\ndone "narrated"\n'
+
+        async def reflect_low_thinking(self, messages) -> LLMCallResult:
+            calls.append("reflect")
+            return LLMCallResult(content='{"task_completed": true, "should_continue": false, "next_action_plan": ""}', elapsed_ms=2.0)
+
+        async def aclose(self):
+            return None
+
+    async def _check():
+        cfg = AppConfig(agent=AgentConfig(dry_run=True, reflect_mode="always", proactive_screen_watch=True))
+        rt = SkyDiveRuntime(
+            cfg,
+            llm=WatchNarrateLLM(),
+            asr=MockASR(),
+            history=HistoryStore(tmp_path, session_id="watch-always"),
+            frame_provider=lambda seq: ScreenFrame(jpeg_bytes=b3.getvalue(), width=1470, height=956, seq=seq),
+        )
+        res = await rt.submit_screen_watch(ScreenFrame(jpeg_bytes=b3.getvalue(), width=1470, height=956, seq=1), change_ratio=0.25, wait=True)
+        assert res["status"] == "completed"
+        assert calls == ["fast"]
+        await rt.aclose()
+
+    asyncio.run(_check())

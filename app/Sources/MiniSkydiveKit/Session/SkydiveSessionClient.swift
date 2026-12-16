@@ -355,6 +355,10 @@ public final class SkydiveSessionClient: NSObject, URLSessionWebSocketDelegate {
         micCapture.onError = { [weak self] msg in
             self?.notifyMain { $0.sessionDidReceiveError(code: "mic", message: msg) }
         }
+
+        screenCapture.onError = { msg in
+            NSLog("MiniSkydive ScreenCaptureKit fallback to backend Quartz capture (%@)", msg)
+        }
     }
 
     // MARK: - Protocol Encoding & Decoding
