@@ -301,3 +301,19 @@ def test_ink_payload_scales_downscaled_model_frame_and_accepts_extended_colors()
     pts, c_col, fw, fh = _build_ink_stroke(circ, app_frame, "pixel", model_frame=model_frame)
     assert (fw, fh, c_col) == (1470, 956, "gold")
     assert pts[0][0] == pytest.approx(735 + 20 * (1470 / 896), abs=0.5)
+
+
+def test_resilient_pen_and_overlay_syntax_variants():
+    """SVG path prefixes, arrows, inline comments, `line` alias, px/ms units, and natural colors must parse."""
+    cases = [
+        ("pen 610 420 L590 445 color=ink width=4 ttl=20000", "pen", "ink", [[610, 420], [590, 445]]),
+        ("pen M 610 420 L 590 445 color=ink width=4", "pen", "ink", [[610, 420], [590, 445]]),
+        ("pen 610 420 -> 590 445 color=coral width=5", "pen", "coral", [[610, 420], [590, 445]]),
+        ("pen 610 420 590 445 color=ink width=4px ttl=15000ms # left leg", "pen", "ink", [[610, 420], [590, 445]]),
+        ("line 610 420 590 445 color=brown width=4", "pen", "brown", [[610, 420], [590, 445]]),
+        ("pen 100 200 300 400 color=#162235 width=4 # hex outline", "pen", "#162235", [[100, 200], [300, 400]]),
+    ]
+    for raw, verb, color, pts in cases:
+        cmd = parse_action_line(raw)
+        assert cmd is not None, f"Failed to parse: {raw}"
+        assert cmd.verb == verb and cmd.args["color"] == color and cmd.args["points"] == pts

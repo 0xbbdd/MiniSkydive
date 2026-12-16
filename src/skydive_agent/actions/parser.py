@@ -15,7 +15,7 @@ _DSML_CLOSE_RE = re.compile(r"</?[｜|]DSML[｜|][^>]*>")
 
 
 _OVERLAY_ALIASES = {
-    "draw": "pen", "ink_pen": "pen",
+    "draw": "pen", "ink_pen": "pen", "line": "pen", "polyline": "pen", "curve": "pen",
     "highlight": "marker", "ink_marker": "marker",
     "annotate": "label", "subtitle": "caption",
     "clear_ink": "clear", "clear_overlay": "clear", "clear_draw": "clear",
@@ -29,8 +29,10 @@ _OVERLAY_OPTIONS = {
 }
 _INK_COLORS = {
     "coral", "amber", "sky", "mint", "violet", "white", "ink",
-    "red", "yellow", "blue", "green", "purple", "pink", "orange",
-    "gold", "emerald", "rose", "cyan", "gray", "grey", "black",
+    "red", "crimson", "maroon", "yellow", "blue", "green", "lime", "purple",
+    "pink", "magenta", "orange", "peach", "gold", "emerald", "rose",
+    "cyan", "teal", "indigo", "navy", "brown", "chocolate", "tan", "beige", "cream",
+    "gray", "grey", "silver", "black",
 }
 
 
@@ -77,8 +79,24 @@ def _unquote(s: str) -> str:
     return t
 
 
+def _strip_inline_comment(body: str) -> str:
+    """Strip trailing `# ...` comments outside quoted strings (preserving `#RRGGBB` hex colors)."""
+    in_quote: str | None = None
+    for idx, ch in enumerate(body):
+        if in_quote:
+            if ch == in_quote and (idx == 0 or body[idx - 1] != "\\"):
+                in_quote = None
+            continue
+        if ch in ('"', "'"):
+            in_quote = ch
+        elif ch == "#" and (idx == 0 or body[idx - 1].isspace()):
+            return body[:idx].rstrip()
+    return body
+
+
 def _parse_overlay_options(body: str, allowed: set[str]) -> tuple[str, dict] | None:
     """Peel trailing key=value overlay options from the right (stops at closing quotes)."""
+    body = _strip_inline_comment(body)
     args: dict = {}
     while body and not body.endswith(('"', "'")):
         pieces = body.rsplit(None, 1)
@@ -96,12 +114,14 @@ def _parse_overlay_options(body: str, allowed: set[str]) -> tuple[str, dict] | N
                 return None
             args[key] = value
         elif key == "width":
-            width = float(value)
+            raw_w = value.lower().removesuffix("px")
+            width = float(raw_w)
             if not math.isfinite(width) or width <= 0:
                 return None
             args[key] = width
         elif key == "ttl":
-            ttl = int(value)
+            raw_t = value.lower().removesuffix("ms")
+            ttl = int(round(float(raw_t)))
             if ttl < 0:
                 return None
             args[key] = ttl
@@ -172,7 +192,17 @@ def _parse_overlay(verb: str, body: str, line: str) -> ActionCommand | None:
     body, args = parsed
 
     if verb in ("pen", "marker"):
-        nums = re.split(r"[\s,;，]+", body)
+        # Tolerate SVG path letters (`M 610 420 L 590 445`, `L590`), arrows (`->`), and tuple brackets
+        cleaned_body = re.sub(r"->|→", " ", body)
+        raw_tokens = [tok for tok in re.split(r"[\s,;，]+", cleaned_body) if tok]
+        nums: list[str] = []
+        for tok in raw_tokens:
+            t = tok.strip("()[]")
+            if not t or re.fullmatch(r"[MLQCSZHVmlqcszhv]", t):
+                continue
+            if re.fullmatch(r"[MLQCSmlqcs][+-]?\d+(?:\.\d+)?", t):
+                t = t[1:]
+            nums.append(t)
         if len(nums) < 4 or len(nums) % 2:
             return None
         args["points"] = [list(_parse_xy(x, y)) for x, y in zip(nums[::2], nums[1::2])]

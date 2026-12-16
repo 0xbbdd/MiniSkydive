@@ -3,11 +3,18 @@ import Combine
 import Foundation
 import QuartzCore
 
+/// Full-screen borderless overlay panel that refuses AppKit's menu-bar frame clamping.
+private final class UnconstrainedOverlayPanel: NSPanel {
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+}
+
 /// Observable state for on-screen Metal ink, draw toolbar, and bottom captions.
 public final class OverlayModel: ObservableObject {
     @Published public var drawModeActive: Bool = false
     @Published public var inkTool: InkToolKind = .pen
-    @Published public var inkColor: String = "sky"
+    @Published public var inkColor: String = "coral"
     @Published public var routeRepliesToCaptions: Bool = false
     @Published public var hasActiveInk: Bool = false
 
@@ -61,7 +68,7 @@ public final class OverlayController {
         self.screen = scr
 
         let frame = scr.frame
-        let panel = NSPanel(
+        let panel = UnconstrainedOverlayPanel(
             contentRect: frame,
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
@@ -77,6 +84,7 @@ public final class OverlayController {
         panel.hidesOnDeactivate = false
         panel.animationBehavior = .none
         panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
+        panel.setFrame(frame, display: false)
 
         let root = NSView(frame: NSRect(origin: .zero, size: frame.size))
         root.wantsLayer = true
@@ -315,12 +323,12 @@ public final class OverlayController {
             return
         }
 
-        // pen | marker | path — restore 5 PM arc-length pacing so flowers & multi-stroke drawings stay crisp & fluid
+        // pen | marker | path — restore 5 PM arc-length pacing & calibrated default palette
         let pts = Self.projectPoints(instruction: instruction, displaySize: displaySize)
         guard pts.count >= 2 else { return }
         let isMarker = (shape == "marker")
         let strokeWidth = CGFloat(instruction.width ?? (isMarker ? 36.0 : 5.0))
-        let color = InkPalette.color(instruction.color)
+        let color = InkPalette.color(instruction.color ?? (isMarker ? "amber" : "coral"))
         let arcLength = zip(pts, pts.dropFirst()).reduce(CGFloat.zero) { total, pair in
             total + hypot(pair.1.x - pair.0.x, pair.1.y - pair.0.y)
         }

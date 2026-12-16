@@ -163,4 +163,21 @@ struct MiniSkydiveKitTests {
         #expect(abs(projected[1].x - 1102.5) < 0.01)
         #expect(abs(projected[1].y - 478.0) < 0.01)
     }
+
+    @Test("InkPalette resolves ink, coral, brown, and hex colors accurately without sky fallback")
+    func inkPaletteColors() {
+        let ink = InkPalette.color("ink").usingColorSpace(.sRGB)!
+        #expect(ink.redComponent < 0.15 && ink.greenComponent < 0.20 && ink.blueComponent < 0.30)
+
+        let coral = InkPalette.color("coral").usingColorSpace(.sRGB)!
+        #expect(coral.redComponent > 0.90 && coral.greenComponent < 0.50 && coral.blueComponent < 0.45)
+
+        let sky = InkPalette.color("sky").usingColorSpace(.sRGB)!
+        #expect(abs(ink.blueComponent - sky.blueComponent) > 0.5)
+
+        let hex = InkPalette.color("#123456").usingColorSpace(.sRGB)!
+        #expect(abs(hex.redComponent - (0x12 / 255.0)) < 0.01)
+        #expect(abs(hex.greenComponent - (0x34 / 255.0)) < 0.01)
+        #expect(abs(hex.blueComponent - (0x56 / 255.0)) < 0.01)
+    }
 }

@@ -731,7 +731,7 @@ class SkyDiveRuntime:
                         flush=True,
                     )
 
-        if not proactive_watch:
+        if not proactive_watch and not early_partial:
             self._tasks_processed += 1
             await self._emit("task.started", goal=goal, source=source)
 
@@ -1559,6 +1559,8 @@ class SkyDiveRuntime:
             raise
         except Exception as exc:
             await self._emit("error", message=str(exc), goal=goal, step=step)
+            if acted_any:
+                await self._emit("task.completed", status="error", goal=goal, total_steps=step)
             return {
                 "status": "error",
                 "goal": goal,

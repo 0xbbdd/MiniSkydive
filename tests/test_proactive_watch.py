@@ -414,3 +414,88 @@ def test_idle_watch_noop_never_sticks_ui_label_on_action(tmp_path):
                     if ev["data"]["label"] == "Idle":
                         break
             assert seen_labels == [("Idle", None)], f"Unexpected label transitions during watch noop / user stop: {seen_labels}"
+
+
+def test_runtime_exception_closes_active_task_and_resets_label_to_listening(tmp_path):
+    """If the LLM stream raises an error mid-task, activeTask MUST close and label MUST return to Listening."""
+
+    class FailingLLM:
+        last_usage = {}
+        last_ttft_ms = 2.0
+
+        async def stream_fast_action(self, messages):
+            raise RuntimeError("transient connection reset")
+            yield ""  # pragma: no cover
+
+        async def reflect_low_thinking(self, messages) -> LLMCallResult:
+            return LLMCallResult(content='{"task_completed": true, "should_continue": false, "next_action_plan": ""}', elapsed_ms=2.0)
+
+        async def aclose(self):
+            return None
+
+    cfg = AppConfig(vad=VADConfig(backend="energy"), agent=AgentConfig(dry_run=True, proactive_screen_watch=False))
+    cfg.context.runs_dir = str(tmp_path)
+    rt = SkyDiveRuntime(cfg, llm=FailingLLM(), asr=MockASR(), history=HistoryStore(tmp_path, session_id="err-reset"))
+    app = create_app(runtime=rt)
+
+    with TestClient(app) as client:
+        with client.websocket_connect("/v1/session") as ws:
+            ws.send_json({
+                "type": "session.create",
+                "id": "c1",
+                "ts": 0.0,
+                "data": {"client": "MiniSkydive/0.2", "displays": [], "modes": ["drive"], "mode": "drive", "drive_consent": True},
+            })
+            assert ws.receive_json()["type"] == "session.created"
+            assert ws.receive_json()["data"]["label"] == "Listening"
+            ws.send_bytes(MEDIA_HEADER.pack(1, 0.1, 1) + _jpeg(color=(40, 80, 120)))
+            ws.send_json({"type": "input.text.append", "id": "t1", "ts": 0.2, "data": {"text": "上。"}})
+
+            task_states: list[str] = []
+            labels: list[str] = []
+            saw_error = False
+            for _ in range(15):
+                ev = ws.receive_json()
+                if ev["type"] == "task.updated":
+                    task_states.append(ev["data"]["state"])
+                elif ev["type"] == "computer.label.updated":
+                    labels.append(ev["data"]["label"])
+                elif ev["type"] == "error":
+                    saw_error = True
+                if saw_error and task_states and task_states[-1] == "stopped" and labels and labels[-1] == "Listening":
+                    break
+
+            assert saw_error, "Expected error event"
+            assert task_states and task_states[-1] == "stopped", f"Active task leaked after error: {task_states}"
+            assert labels and labels[-1] == "Listening", f"Label stayed stuck after error: {labels}"
+
+
+def test_early_partial_noop_never_triggers_working_action_or_stop_button(tmp_path):
+    """Speculative partial speech returning `noop` must NEVER flip the Floating Bar to Working/Action."""
+
+    class OnlyNoopLLM:
+        last_usage = {}
+        last_ttft_ms = 2.0
+
+        async def stream_fast_action(self, messages):
+            yield "noop\n"
+
+        async def reflect_low_thinking(self, messages) -> LLMCallResult:
+            return LLMCallResult(content='{"task_completed": true, "should_continue": false, "next_action_plan": ""}', elapsed_ms=2.0)
+
+        async def aclose(self):
+            return None
+
+    cfg = AppConfig(vad=VADConfig(backend="energy"), agent=AgentConfig(dry_run=True, early_action_on_partial=True))
+    cfg.context.runs_dir = str(tmp_path)
+    rt = SkyDiveRuntime(cfg, llm=OnlyNoopLLM(), asr=MockASR(), history=HistoryStore(tmp_path, session_id="early-noop-ui"))
+    seen_events: list[str] = []
+
+    async def _collect(ev):
+        seen_events.append(ev.type)
+
+    rt.on_event(_collect)
+    import asyncio
+    res = asyncio.run(rt.submit_partial_speech("让我们能玩来玩", wait=True))
+    assert res["status"] == "early_noop"
+    assert "task.started" not in seen_events, f"early_partial should not emit task.started: {seen_events}"

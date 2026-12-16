@@ -114,24 +114,28 @@ public enum InkToolKind: String, CaseIterable, Equatable, Sendable {
 
 public enum InkPalette {
     public static let names: [String] = [
-        "sky", "rose", "gold", "emerald", "purple", "orange", "white",
+        "coral", "amber", "sky", "mint", "violet", "white", "ink",
     ]
 
     public static func color(_ rawName: String?) -> NSColor {
-        switch (rawName ?? "sky").trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-        case "red", "crimson": return NSColor(hex: 0xEF4444)
-        case "rose", "pink": return NSColor(hex: 0xF43F5E)
-        case "orange": return NSColor(hex: 0xF97316)
-        case "amber", "gold": return NSColor(hex: 0xF59E0B)
-        case "yellow": return NSColor(hex: 0xFACC15)
-        case "green", "emerald", "mint": return NSColor(hex: 0x10B981)
-        case "cyan", "teal": return NSColor(hex: 0x06B6D4)
-        case "blue", "indigo": return NSColor(hex: 0x3B82F6)
-        case "purple", "violet": return NSColor(hex: 0xA855F7)
-        case "white": return NSColor(hex: 0xFFFFFF)
-        case "gray", "grey": return NSColor(hex: 0x94A3B8)
-        case "black": return NSColor(hex: 0x0F172A)
-        default: return NSColor(hex: 0x38BDF8) // sky
+        let name = (rawName ?? "coral").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if name.first == "#", name.count == 7, let hex = UInt32(name.dropFirst(), radix: 16) {
+            return NSColor(hex: hex)
+        }
+        switch name {
+        case "coral": return NSColor(hex: 0xFF685C)
+        case "amber", "yellow", "gold": return NSColor(hex: 0xFFD451)
+        case "sky", "blue", "cyan", "teal": return NSColor(hex: 0x45B8FF)
+        case "mint", "green", "emerald", "lime": return NSColor(hex: 0x43DCA4)
+        case "violet", "purple", "indigo": return NSColor(hex: 0xAC8BFF)
+        case "white", "cream": return .white
+        case "ink", "black", "navy": return NSColor(hex: 0x162235)
+        case "gray", "grey", "silver": return NSColor(hex: 0x94A3B8)
+        case "red", "crimson", "maroon": return NSColor(hex: 0xFF4149)
+        case "pink", "rose", "magenta": return NSColor(hex: 0xFF78AE)
+        case "orange", "peach": return NSColor(hex: 0xFF923F)
+        case "brown", "chocolate", "tan", "beige": return NSColor(hex: 0xA16207)
+        default: return NSColor(hex: 0xFF685C)
         }
     }
 

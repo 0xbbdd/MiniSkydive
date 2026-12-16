@@ -601,6 +601,20 @@ class SkydiveAppSession:
         if self._active_task_id and self._active_task_id in self._tasks:
             self._tasks[self._active_task_id]["notes"].append(note)
 
+    async def _close_active_tasks(self, final_state: str = "stopped") -> None:
+        closed_ids: list[str] = []
+        if self._active_task_id and self._active_task_id in self._tasks:
+            rec = self._tasks[self._active_task_id]
+            if rec.get("state") == "active":
+                rec["state"] = final_state
+                await self.emit("task.updated", **rec)
+                closed_ids.append(self._active_task_id)
+        for tid, rec in list(self._tasks.items()):
+            if tid not in closed_ids and rec.get("state") == "active":
+                rec["state"] = final_state
+                await self.emit("task.updated", **rec)
+        self._active_task_id = None
+
     async def _on_runtime_event(self, ev: EngineEvent) -> None:
         try:
             if ev.type == "task.started":
@@ -663,25 +677,23 @@ class SkydiveAppSession:
             elif ev.type == "task.completed":
                 status = ev.data.get("status", "completed")
                 if status in ("early_acted", "early_noop"):
-                    if not self.runtime.vad.in_speech and self._asr_in_flight == 0:
+                    if self.runtime._state != "running" and self._asr_in_flight == 0:
                         await self.set_label("Listening" if self.live_on else "Idle")
                     return
-                if self._active_task_id and self._active_task_id in self._tasks:
-                    rec = self._tasks[self._active_task_id]
-                    rec["state"] = "done" if status == "completed" else "stopped"
-                    await self.emit("task.updated", **rec)
+                await self._close_active_tasks("done" if status == "completed" else "stopped")
                 await self.set_label("Listening" if self.live_on else "Idle")
             elif ev.type == "task.stopped":
-                if self._active_task_id and self._active_task_id in self._tasks:
-                    rec = self._tasks[self._active_task_id]
-                    if rec["state"] == "active":
-                        rec["state"] = "stopped"
-                        await self.emit("task.updated", **rec)
+                await self._close_active_tasks("stopped")
                 if ev.data.get("reason") not in ("superseded_by_new_input", "superseded_by_partial_speech"):
                     await self.set_label("Listening" if self.live_on else "Paused")
             elif ev.type == "error":
+                stage = str(ev.data.get("stage", "runtime"))
                 msg = str(ev.data.get("message") or "Unknown error")[:200]
-                await self.emit("error", code=str(ev.data.get("stage", "runtime")), message=msg)
+                print(f"[ERROR] {stage}: {msg}", flush=True)
+                await self.emit("error", code=stage, message=msg)
+                if ev.data.get("goal") is not None or self.runtime.is_idle:
+                    await self._close_active_tasks("stopped")
+                    await self.set_label("Listening" if self.live_on else "Idle")
         except Exception:
             pass
 
@@ -705,6 +717,7 @@ class SkydiveAppSession:
         # Stop any previous active task/watch FIRST so its `task.stopped` closes the OLD task_id, not the new one!
         if not self.runtime.is_idle:
             await self.runtime.stop_current(reason="superseded_by_new_input")
+        await self._close_active_tasks("stopped")
         # Never wipe ink that was JUST drawn mid-speech during this exact same voice utterance!
         keep_utterance_ink = (source == "voice" and self._utterance_emitted_ink)
         if self._has_emitted_ink and not keep_utterance_ink and not match_instant_clear(goal):
@@ -880,7 +893,6 @@ class SkydiveAppSession:
                         self._cancel_partial_asr()
                         print(f"[VAD] speech_end duration={ev.duration_ms:.0f}ms bytes={len(ev.pcm)}", flush=True)
                         await self.emit("live.activity", who="user", active=False)
-                        await self.set_label("Working", detail="Action")
                         self._spawn_asr_job(ev.pcm)
             else:
                 if len(self._ptt_audio) + len(payload) <= 24000 * 2 * 120:
@@ -1001,6 +1013,7 @@ class SkydiveAppSession:
 
         if etype == "computer.input.nack":
             await self.runtime.stop_current(reason=f"nack:{d.get('scope', 'user')}")
+            await self._close_active_tasks("stopped")
             if d.get("scope") == "escape":
                 self._watch_paused_by_escape = True
                 if self.live_on:
