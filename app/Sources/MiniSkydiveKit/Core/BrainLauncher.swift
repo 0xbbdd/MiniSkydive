@@ -34,12 +34,18 @@ public final class BrainLauncher {
     }
 
     public static var supportDirectoryURL: URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        if let custom = ProcessInfo.processInfo.environment["SKYDIVE_SUPPORT_DIR"], !custom.isEmpty {
+            return URL(fileURLWithPath: custom, isDirectory: true)
+        }
+        return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Skydive-Agent", isDirectory: true)
     }
 
     public static var logDirectoryURL: URL {
-        FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0]
+        if let custom = ProcessInfo.processInfo.environment["SKYDIVE_LOG_DIR"], !custom.isEmpty {
+            return URL(fileURLWithPath: custom, isDirectory: true)
+        }
+        return FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Logs/Skydive-Agent", isDirectory: true)
     }
 
@@ -124,7 +130,8 @@ public final class BrainLauncher {
     public func ensureRunning(
         wsURL: URL,
         extraEnv: [String: String] = [:],
-        timeoutSeconds: TimeInterval = 25
+        timeoutSeconds: TimeInterval = 35,
+        onProgress: (@Sendable (String) -> Void)? = nil
     ) async -> StartOutcome {
         guard Self.isLocalURL(wsURL) else {
             return .alreadyRunning
@@ -137,12 +144,17 @@ public final class BrainLauncher {
         }
 
         // Run first-launch bootstrap script if needed (standalone DMG)
-        if let setup = plan.bootstrapScript, !FileManager.default.isExecutableFile(atPath: plan.pythonExecutable) {
+        let readyMarker = (Self.supportDirectoryURL.path as NSString).appendingPathComponent("venv/.miniskydive_ready")
+        if let setup = plan.bootstrapScript,
+           (!FileManager.default.isExecutableFile(atPath: plan.pythonExecutable)
+            || !FileManager.default.fileExists(atPath: readyMarker)) {
+            onProgress?("First launch: setting up local Python & speech runtime (~30s)…")
             let ok = await runBootstrap(scriptPath: setup, supportDir: Self.supportDirectoryURL.path)
             if !ok {
-                return .failed("Failed to bootstrap Python runtime. Ensure Python 3.11+ or uv is installed.")
+                return .failed("Failed to initialize Python runtime. Check ~/Library/Logs/Skydive-Agent/brain.log")
             }
         }
+        onProgress?("Starting local MiniSkydive engine…")
 
         guard FileManager.default.isExecutableFile(atPath: plan.pythonExecutable) else {
             return .failed("Python executable missing at \(plan.pythonExecutable)")

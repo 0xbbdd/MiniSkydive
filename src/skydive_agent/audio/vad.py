@@ -131,10 +131,14 @@ def _locate_silero_onnx(explicit_path: str = "") -> Path:
         if p.is_file():
             return p
         raise FileNotFoundError(f"Silero VAD ONNX not found: {p}")
-    # Check bundled `models/silero_vad.onnx` inside standalone `.app` / package tree first
+    # Check bundled `models/silero_vad.onnx` inside standalone `.app` / user data dir / package tree first
     here = Path(__file__).resolve()
-    for parent in here.parents:
-        bundled = parent / "models" / "silero_vad.onnx"
+    extra_roots = [
+        Path.cwd(),
+        Path.home() / "Library" / "Application Support" / "Skydive-Agent",
+    ]
+    for root in [*extra_roots, *here.parents]:
+        bundled = root / "models" / "silero_vad.onnx"
         if bundled.is_file():
             return bundled
     spec = importlib.util.find_spec("silero_vad")

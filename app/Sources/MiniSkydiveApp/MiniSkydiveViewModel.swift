@@ -88,6 +88,11 @@ final class MiniSkydiveViewModel: ObservableObject {
         self.driveMode = defaults.object(forKey: "ms.driveMode") == nil ? true : defaults.bool(forKey: "ms.driveMode")
         self.letModelSeeOwnWindow = defaults.bool(forKey: "ms.seeOwnWindow")
         self.routeRepliesToCaptions = defaults.bool(forKey: "ms.routeCaptions")
+        self.llmBaseURL = defaults.string(forKey: "ms.saved.llmBaseURL") ?? ""
+        self.llmModel = defaults.string(forKey: "ms.saved.llmModel") ?? ""
+        self.asrMode = defaults.string(forKey: "ms.saved.asrMode") ?? "local"
+        self.asrEndpoint = defaults.string(forKey: "ms.saved.asrEndpoint") ?? "https://api.siliconflow.cn/v1/audio/transcriptions"
+        self.asrModel = defaults.string(forKey: "ms.saved.asrModel") ?? "FunAudioLLM/SenseVoiceSmall"
         self.hasSavedLLMToken = KeychainStore.load(account: llmKeyAccount) != nil
         self.hasSavedASRToken = KeychainStore.load(account: asrKeyAccount) != nil
 
@@ -130,6 +135,21 @@ final class MiniSkydiveViewModel: ObservableObject {
         connectionNote = "Starting local runtime..."
 
         var env: [String: String] = [:]
+        if let savedURL = defaults.string(forKey: "ms.saved.llmBaseURL"), !savedURL.isEmpty {
+            env["SKYDIVE_API_BASE_URL"] = savedURL
+        }
+        if let savedModel = defaults.string(forKey: "ms.saved.llmModel"), !savedModel.isEmpty {
+            env["SKYDIVE_MODEL"] = savedModel
+        }
+        if let savedASRMode = defaults.string(forKey: "ms.saved.asrMode"), !savedASRMode.isEmpty {
+            env["SKYDIVE_ASR_MODE"] = savedASRMode
+        }
+        if let savedASREndpoint = defaults.string(forKey: "ms.saved.asrEndpoint"), !savedASREndpoint.isEmpty {
+            env["SKYDIVE_ASR_URL"] = savedASREndpoint
+        }
+        if let savedASRModel = defaults.string(forKey: "ms.saved.asrModel"), !savedASRModel.isEmpty {
+            env["SKYDIVE_ASR_MODEL"] = savedASRModel
+        }
         if let llmTok = KeychainStore.load(account: llmKeyAccount) {
             env["SKYDIVE_API_TOKEN"] = llmTok
         }
@@ -138,7 +158,13 @@ final class MiniSkydiveViewModel: ObservableObject {
         }
 
         Task {
-            let outcome = await brainLauncher.ensureRunning(wsURL: wsURL, extraEnv: env)
+            let outcome = await brainLauncher.ensureRunning(
+                wsURL: wsURL,
+                extraEnv: env,
+                onProgress: { [weak self] msg in
+                    Task { @MainActor in self?.connectionNote = msg }
+                }
+            )
             switch outcome {
             case .alreadyRunning, .started:
                 self.connectionNote = nil
@@ -219,6 +245,11 @@ final class MiniSkydiveViewModel: ObservableObject {
                 self.asrModel = updated.asrModel
                 self.hasSavedLLMToken = updated.llmHasToken
                 self.hasSavedASRToken = updated.asrHasToken
+                self.defaults.set(updated.llmBaseURL, forKey: "ms.saved.llmBaseURL")
+                self.defaults.set(updated.llmModel, forKey: "ms.saved.llmModel")
+                self.defaults.set(updated.asrMode, forKey: "ms.saved.asrMode")
+                self.defaults.set(updated.asrEndpoint, forKey: "ms.saved.asrEndpoint")
+                self.defaults.set(updated.asrModel, forKey: "ms.saved.asrModel")
                 self.configBanner = "Saved & applied"
             case .failure(let err):
                 self.configBanner = "Save failed: \(err.localizedDescription)"

@@ -13,12 +13,10 @@ OUT_DIR="$ROOT/dist"
 DMG_NAME="${SKYDIVE_DMG_NAME:-MiniSkydive-macOS-${ARCH}.dmg}"
 DMG_PATH="$OUT_DIR/$DMG_NAME"
 
+# Only use an explicit Apple Developer ID if provided via SKYDIVE_SIGN_ID;
+# otherwise use universal Apple Silicon ad-hoc signing (`-`) so the DMG runs on ANY user's Mac
+# (never embed a machine-local self-signed dev certificate into a public DMG).
 SIGN_ID="${SKYDIVE_SIGN_ID:-}"
-if [ -z "$SIGN_ID" ]; then
-  if security find-identity -v -p codesigning 2>/dev/null | grep -q '"Skydive-Agent Dev"'; then
-    SIGN_ID="Skydive-Agent Dev"
-  fi
-fi
 
 echo "==> Step 1/4: Building Release app bundle"
 "$SCRIPT_DIR/bundle.sh"
@@ -56,9 +54,22 @@ set -euo pipefail
 BACKEND_DIR="$(cd "$(dirname "$0")" && pwd)"
 SUPPORT_DIR="${1:-$HOME/Library/Application Support/Skydive-Agent}"
 VENV_DIR="$SUPPORT_DIR/venv"
+READY_STAMP="$VENV_DIR/.miniskydive_ready"
 
-mkdir -p "$SUPPORT_DIR"
-if [ -x "$VENV_DIR/bin/python" ] && "$VENV_DIR/bin/python" -c "import skydive_agent, sherpa_onnx, onnxruntime" >/dev/null 2>&1; then
+mkdir -p "$SUPPORT_DIR" "$SUPPORT_DIR/models"
+if [ -f "$BACKEND_DIR/models/silero_vad.onnx" ] && [ ! -f "$SUPPORT_DIR/models/silero_vad.onnx" ]; then
+  cp "$BACKEND_DIR/models/silero_vad.onnx" "$SUPPORT_DIR/models/silero_vad.onnx"
+fi
+
+verify_venv() {
+  [ -x "$VENV_DIR/bin/python" ] && "$VENV_DIR/bin/python" -c "
+import skydive_agent, sherpa_onnx, onnxruntime, Quartz
+from skydive_agent.audio.vad import _locate_silero_onnx
+assert _locate_silero_onnx().is_file()
+" >/dev/null 2>&1
+}
+
+if [ -f "$READY_STAMP" ] && verify_venv; then
   exit 0
 fi
 
@@ -67,36 +78,72 @@ TMP_BUILD="$(mktemp -d "${TMPDIR:-/tmp}/skydive-pkg.XXXXXXXX")"
 trap 'rm -rf "$TMP_BUILD"' EXIT
 cp -R "$BACKEND_DIR/pyproject.toml" "$BACKEND_DIR/src" "$TMP_BUILD/"
 
-export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
+export PATH="/opt/homebrew/bin:/usr/local/bin:/Library/Frameworks/Python.framework/Versions/3.13/bin:/Library/Frameworks/Python.framework/Versions/3.12/bin:/Library/Frameworks/Python.framework/Versions/3.11/bin:$HOME/miniconda3/bin:$HOME/anaconda3/bin:/opt/anaconda3/bin:$HOME/miniforge3/bin:$HOME/.pyenv/shims:$SUPPORT_DIR/bin:$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
+
+find_python311() {
+  for cand in python3.12 python3.13 python3.11 python3; do
+    while IFS= read -r bin; do
+      [ -x "$bin" ] || continue
+      if "$bin" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)' 2>/dev/null; then
+        echo "$bin"
+        return 0
+      fi
+    done < <(which -a "$cand" 2>/dev/null || true)
+  done
+  return 1
+}
+
 echo "[MiniSkydive] Bootstrapping local Python runtime into $VENV_DIR ..."
+PYPI_FALLBACK="https://pypi.tuna.tsinghua.edu.cn/simple"
+
+if ! command -v uv >/dev/null 2>&1 && ! find_python311 >/dev/null 2>&1; then
+  echo "[MiniSkydive] No Python 3.11+ or uv found on system; installing local uv into $SUPPORT_DIR/bin ..."
+  mkdir -p "$SUPPORT_DIR/bin"
+  UV_INSTALL_DIR="$SUPPORT_DIR/bin" UV_NO_MODIFY_PATH=1 sh -c "$(curl -fsSL https://astral.sh/uv/install.sh)"
+fi
+
 if command -v uv >/dev/null 2>&1; then
+  rm -rf "$VENV_DIR"
   uv venv --python 3.12 "$VENV_DIR" || uv venv "$VENV_DIR"
-  uv pip install --python "$VENV_DIR/bin/python" --quiet "$TMP_BUILD"
-  if [ ! -f "$BACKEND_DIR/models/silero_vad.onnx" ]; then
-    uv pip install --python "$VENV_DIR/bin/python" --quiet --no-deps silero-vad || true
+  uv pip install --python "$VENV_DIR/bin/python" "$TMP_BUILD" \
+    || uv pip install --python "$VENV_DIR/bin/python" --index-url "$PYPI_FALLBACK" "$TMP_BUILD"
+  if [ ! -f "$SUPPORT_DIR/models/silero_vad.onnx" ]; then
+    uv pip install --python "$VENV_DIR/bin/python" --no-deps silero-vad \
+      || uv pip install --python "$VENV_DIR/bin/python" --index-url "$PYPI_FALLBACK" --no-deps silero-vad || true
   fi
 else
-  PY_BIN="$(command -v python3.12 || command -v python3.11 || command -v python3 || true)"
+  PY_BIN="$(find_python311 || true)"
   if [ -z "$PY_BIN" ]; then
     echo "[MiniSkydive] ERROR: Python 3.11+ or uv is required on first launch." >&2
     exit 1
   fi
+  rm -rf "$VENV_DIR"
   "$PY_BIN" -m venv "$VENV_DIR"
-  "$VENV_DIR/bin/pip" install --quiet --upgrade pip
-  "$VENV_DIR/bin/pip" install --quiet "$TMP_BUILD"
-  if [ ! -f "$BACKEND_DIR/models/silero_vad.onnx" ]; then
-    "$VENV_DIR/bin/pip" install --quiet --no-deps silero-vad || true
+  "$VENV_DIR/bin/pip" install --upgrade pip \
+    || "$VENV_DIR/bin/pip" install -i "$PYPI_FALLBACK" --upgrade pip
+  "$VENV_DIR/bin/pip" install "$TMP_BUILD" \
+    || "$VENV_DIR/bin/pip" install -i "$PYPI_FALLBACK" "$TMP_BUILD"
+  if [ ! -f "$SUPPORT_DIR/models/silero_vad.onnx" ]; then
+    "$VENV_DIR/bin/pip" install --no-deps silero-vad \
+      || "$VENV_DIR/bin/pip" install -i "$PYPI_FALLBACK" --no-deps silero-vad || true
   fi
 fi
-echo "[MiniSkydive] Runtime ready."
+
+if verify_venv; then
+  date -u +"%Y-%m-%dT%H:%M:%SZ" > "$READY_STAMP"
+  echo "[MiniSkydive] Runtime ready."
+else
+  echo "[MiniSkydive] ERROR: Runtime verification failed after install." >&2
+  exit 1
+fi
 SETUP
 chmod +x "$BACKEND_DIR/setup_runtime.sh"
 
 # Re-sign the staged .app cleanly after adding Contents/Resources/backend
 if [ -n "$SIGN_ID" ]; then
-  codesign --force --options runtime --timestamp --entitlements "$APP_DIR/Resources/MiniSkydive.entitlements" --sign "$SIGN_ID" "$DEST_APP"
+  codesign --force --deep --options runtime --timestamp --entitlements "$APP_DIR/Resources/MiniSkydive.entitlements" --sign "$SIGN_ID" "$DEST_APP"
 else
-  codesign --force --entitlements "$APP_DIR/Resources/MiniSkydive.entitlements" --sign - "$DEST_APP"
+  codesign --force --deep --entitlements "$APP_DIR/Resources/MiniSkydive.entitlements" --sign - "$DEST_APP"
 fi
 codesign --verify --strict "$DEST_APP"
 plutil -lint "$DEST_APP/Contents/Info.plist" >/dev/null

@@ -1,8 +1,82 @@
+import AppKit
 import MiniSkydiveKit
 import SwiftUI
 
-/// Sleek minimalist Skydive-style draggable floating capsule (`560pt`) with upward-expanding
-/// reply cards and quick Ink / API / Activity drawers.
+// MARK: - MiniSkydive Adaptive Design Tokens (Light/Dark macOS Material + Indigo/Cyan/Emerald Spectrum)
+
+enum MSDesign {
+    static func adaptive(_ lightHex: UInt32, _ darkHex: UInt32, lightAlpha: CGFloat = 1, darkAlpha: CGFloat = 1) -> Color {
+        Color(nsColor: NSColor(name: nil) { app in
+            let isDark = app.bestMatch(from: [.darkAqua, .vibrantDark, .accessibilityHighContrastDarkAqua]) != nil
+            return isDark ? NSColor(hex: darkHex, alpha: darkAlpha) : NSColor(hex: lightHex, alpha: lightAlpha)
+        })
+    }
+
+    static let indigo = adaptive(0x4F46E5, 0x6366F1)
+    static let indigoHi = adaptive(0x6366F1, 0x818CF8)
+    static let sky = adaptive(0x06B6D4, 0x22D3EE)
+    static let emerald = adaptive(0x059669, 0x10B981)
+    static let amber = adaptive(0xD97706, 0xF59E0B)
+    static let rose = adaptive(0xE11D48, 0xFB7185)
+    static let purple = adaptive(0x7C3AED, 0xA855F7)
+}
+
+struct IndigoSwitchStyle: ToggleStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack {
+            configuration.label
+            Spacer(minLength: 8)
+            ZStack(alignment: configuration.isOn ? .trailing : .leading) {
+                Capsule()
+                    .fill(configuration.isOn ? MSDesign.indigo : Color.primary.opacity(0.16))
+                    .frame(width: 34, height: 19)
+                Circle()
+                    .fill(.white)
+                    .shadow(color: .black.opacity(0.18), radius: 1, y: 1)
+                    .frame(width: 15, height: 15)
+                    .padding(.horizontal, 2)
+            }
+            .animation(.spring(response: 0.22, dampingFraction: 0.82), value: configuration.isOn)
+            .onTapGesture { configuration.isOn.toggle() }
+        }
+    }
+}
+
+struct MSPrimaryButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(LinearGradient(colors: [MSDesign.indigo, MSDesign.sky], startPoint: .topLeading, endPoint: .bottomTrailing))
+                    .opacity(configuration.isPressed ? 0.82 : 1.0)
+            )
+    }
+}
+
+struct MSSecondaryButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(.primary)
+            .padding(.horizontal, 11)
+            .padding(.vertical, 5.5)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Color.primary.opacity(configuration.isPressed ? 0.14 : 0.08))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .stroke(Color.primary.opacity(0.14), lineWidth: 0.8)
+            )
+    }
+}
+
+// MARK: - MiniSkydive Floating Companion Bar (560pt Frosted Material Capsule + Indigo/Cyan Gradient Border)
+
 struct FloatingCompanionView: View {
     @ObservedObject var vm: MiniSkydiveViewModel
     var openSettings: () -> Void
@@ -16,23 +90,14 @@ struct FloatingCompanionView: View {
 
     private let barWidth: CGFloat = 560
 
-    // High-contrast Obsidian Glass palette
-    private let glassFill = Color(red: 0.08, green: 0.10, blue: 0.14).opacity(0.92)
-    private let cardBorder = Color.white.opacity(0.24)
-    private let accentSky = Color(red: 0.22, green: 0.74, blue: 0.97)
-    private let accentMint = Color(red: 0.16, green: 0.78, blue: 0.56)
-    private let accentAmber = Color(red: 0.96, green: 0.65, blue: 0.14)
-    private let accentRose = Color(red: 0.96, green: 0.28, blue: 0.42)
-    private let accentPurple = Color(red: 0.68, green: 0.44, blue: 0.98)
-
     var body: some View {
         VStack(alignment: .center, spacing: 10) {
             if let note = vm.connectionNote, vm.connection != .connected {
-                connectionBanner(note)
+                connectionStrip(note)
             }
 
             if let b = vm.bubble, !b.usesScreenCaption {
-                bubbleCard(b)
+                liveResponseCard(b)
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
 
@@ -40,21 +105,21 @@ struct FloatingCompanionView: View {
             case .none:
                 EmptyView()
             case .ink:
-                inkDrawer
+                inkDrawerCard
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
             case .api:
-                apiDrawer
+                apiDrawerCard
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
             case .activity:
-                activityDrawer
+                activityDrawerCard
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
 
-            mainCapsule
+            mainFloatingBar
         }
         .padding(.horizontal, 18)
-        .padding(.top, 12)
-        .padding(.bottom, 14)
+        .padding(.top, 14)
+        .padding(.bottom, 16)
         .frame(width: barWidth + 36)
         .fixedSize(horizontal: false, vertical: true)
         .background(
@@ -70,45 +135,48 @@ struct FloatingCompanionView: View {
 
     // MARK: - Phase Badge Info
 
-    private var phaseMeta: (label: String, color: Color, busy: Bool) {
+    private var phaseDisplay: (label: String, color: Color, busy: Bool) {
         switch vm.connection {
-        case .offline: return ("OFFLINE", .gray, false)
-        case .connecting: return ("SYNC", accentAmber, false)
-        case .unreachable: return ("RETRY", accentRose, false)
+        case .offline: return ("OFFLINE", .secondary, false)
+        case .connecting: return ("SYNC", MSDesign.amber, false)
+        case .unreachable: return ("RETRY", MSDesign.rose, false)
         case .connected:
             if vm.isSpeaking {
-                return ("HEARING", accentSky, false)
+                return ("HEARING", MSDesign.sky, false)
             }
             let busy = vm.activeTask != nil || vm.phase == .working
             let word = vm.phaseLabel.trimmingCharacters(in: .whitespacesAndNewlines)
             if !vm.liveEnabled && !busy {
-                return ("PAUSED", accentAmber, false)
+                return ("PAUSED", MSDesign.amber, false)
             }
             let lower = word.lowercased()
             if lower.contains("plan") || lower.contains("think") {
-                return (word.uppercased(), accentPurple, true)
+                return (word.uppercased(), MSDesign.indigo, true)
             }
             if lower.contains("search") || lower.contains("recall") {
-                return (word.uppercased(), accentSky, true)
+                return (word.uppercased(), MSDesign.sky, true)
             }
             if lower.contains("tool") || lower.contains("bash") {
-                return (word.uppercased(), accentAmber, true)
+                return (word.uppercased(), MSDesign.amber, true)
             }
             if lower.contains("action") || busy {
-                return ((word.isEmpty ? "ACTION" : word.uppercased()), accentSky, true)
+                return ((word.isEmpty ? "ACTION" : word.uppercased()), MSDesign.sky, true)
             }
-            return vm.liveEnabled ? ("LIVE", accentMint, false) : ("PAUSED", accentAmber, false)
+            if !word.isEmpty && vm.phase == .listening {
+                return ("LISTENING", MSDesign.emerald, false)
+            }
+            return vm.liveEnabled ? ("LIVE", MSDesign.emerald, false) : ("PAUSED", MSDesign.amber, false)
         }
     }
 
-    // MARK: - Main Slim Capsule
+    // MARK: - Main Slim 52pt Floating Bar
 
-    private var mainCapsule: some View {
-        let meta = phaseMeta
-        let hasDraft = !vm.draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    private var mainFloatingBar: some View {
+        let info = phaseDisplay
+        let hasText = !vm.draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
 
         return HStack(spacing: 10) {
-            // Live voice toggle + animated waveform
+            // Left: Live Voice & Vision toggle pill with animated sine waveform
             Button {
                 if vm.liveEnabled {
                     vm.stopCurrentTask()
@@ -120,461 +188,495 @@ struct FloatingCompanionView: View {
                 HStack(spacing: 7) {
                     ZStack {
                         Circle()
-                            .fill(vm.liveEnabled ? meta.color.opacity(0.20) : Color.white.opacity(0.08))
+                            .fill(vm.liveEnabled ? info.color.opacity(0.18) : Color.primary.opacity(0.08))
                             .frame(width: 30, height: 30)
                         if vm.liveEnabled {
-                            LiveWaveformBars(speaking: vm.isSpeaking, level: vm.micLevel, color: meta.color)
+                            BarWaveform(speaking: vm.isSpeaking, level: Double(vm.micLevel), color: info.color)
                         } else {
                             Image(systemName: "mic.slash.fill")
                                 .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(.white.opacity(0.65))
+                                .foregroundStyle(.secondary)
                         }
                     }
-                    Text(meta.label)
-                        .font(.system(size: 10, weight: .bold, design: .rounded))
-                        .foregroundStyle(meta.color)
-                        .tracking(0.5)
+                    Text(info.label)
+                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                        .foregroundStyle(vm.liveEnabled ? info.color : .secondary)
                         .lineLimit(1)
+                        .frame(maxWidth: 116, alignment: .leading)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .padding(.trailing, 4)
                 }
-                .padding(.leading, 4)
-                .padding(.trailing, 8)
-                .padding(.vertical, 4)
-                .background(
-                    Capsule()
-                        .fill(Color.white.opacity(0.06))
-                        .overlay(Capsule().stroke(meta.color.opacity(0.32), lineWidth: 1))
-                )
+                .padding(.leading, 3)
+                .padding(.trailing, 6)
+                .frame(height: 36)
+                .background(Capsule().fill(vm.liveEnabled ? info.color.opacity(0.15) : Color.primary.opacity(0.08)))
+                .overlay(Capsule().strokeBorder(vm.liveEnabled ? info.color.opacity(0.72) : Color.primary.opacity(0.30), lineWidth: 1.2))
+                .clipShape(Capsule())
             }
             .buttonStyle(.plain)
-            .help(vm.liveEnabled ? "Pause 7×24 voice & screen watch (⌃Space)" : "Resume 7×24 voice & screen watch (⌃Space)")
+            .help(vm.liveEnabled ? "Click to pause 24/7 voice & vision (⌃Space)" : "Click to start 24/7 voice & vision (⌃Space)")
 
-            // Inline prompt field
-            TextField("Ask MiniSkydive or speak anytime…", text: $vm.draftText)
+            // Center: Direct inline prompt input
+            TextField(info.busy ? "Ask MiniSkydive…" : "Ask MiniSkydive, or just speak…", text: $vm.draftText)
                 .textFieldStyle(.plain)
                 .font(.system(size: 13.5, weight: .regular))
-                .foregroundStyle(.white)
+                .foregroundStyle(.primary)
                 .focused($inputFocused)
-                .onSubmit { vm.submitDraft() }
+                .onSubmit {
+                    if hasText { vm.submitDraft() }
+                }
 
-            // Stop or Send button
-            if meta.busy {
-                Button {
-                    vm.stopCurrentTask()
-                } label: {
-                    Image(systemName: "stop.fill")
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(.white)
-                        .frame(width: 28, height: 28)
-                        .background(Circle().fill(accentRose))
+            // Primary action: Stop (when running) OR Send (when text entered)
+            if info.busy && !hasText {
+                Button { vm.stopCurrentTask() } label: {
+                    HStack(spacing: 4) {
+                        RoundedRectangle(cornerRadius: 1.5).fill(.white).frame(width: 7, height: 7)
+                        Text("Stop").font(.system(size: 11.5, weight: .semibold)).foregroundStyle(.white)
+                    }
+                    .padding(.horizontal, 10)
+                    .frame(height: 30)
+                    .background(Capsule().fill(MSDesign.rose))
                 }
                 .buttonStyle(.plain)
-                .help("Stop current task (Esc)")
-            } else if hasDraft {
-                Button {
-                    vm.submitDraft()
-                } label: {
+                .help("Stop current action (Esc)")
+            } else if hasText {
+                Button { vm.submitDraft() } label: {
                     Image(systemName: "arrow.up")
                         .font(.system(size: 12, weight: .bold))
-                        .foregroundStyle(.black)
-                        .frame(width: 28, height: 28)
-                        .background(Circle().fill(accentSky))
+                        .foregroundStyle(.white)
+                        .frame(width: 30, height: 30)
+                        .background(
+                            Circle().fill(
+                                LinearGradient(colors: [MSDesign.indigo, MSDesign.sky], startPoint: .topLeading, endPoint: .bottomTrailing)
+                            )
+                        )
                 }
                 .buttonStyle(.plain)
-                .help("Send command")
             }
 
-            Divider()
-                .frame(height: 18)
-                .background(Color.white.opacity(0.18))
+            // Subtle divider
+            Rectangle()
+                .fill(Color.primary.opacity(0.12))
+                .frame(width: 0.8, height: 20)
 
-            // Quick drawer icon buttons: Ink, API, Activity, Settings
-            iconButton(
-                systemName: vm.overlay.model.drawModeActive ? "paintbrush.pointed.fill" : "paintbrush",
-                active: drawer == .ink || vm.overlay.model.drawModeActive,
-                tint: accentSky,
-                tip: "Draw on screen & captions (⌥D)"
-            ) {
-                drawer = (drawer == .ink) ? .none : .ink
-            }
-
-            iconButton(
-                systemName: "key.horizontal",
-                active: drawer == .api,
-                tint: accentMint,
-                tip: "Configure Vision LLM & ASR API"
-            ) {
-                drawer = (drawer == .api) ? .none : .api
-                if drawer == .api {
-                    Task { await vm.syncConfigFromBackend() }
+            // Right: Compact drawer toggles
+            HStack(spacing: 4) {
+                barIconButton(
+                    "paintbrush.pointed",
+                    active: drawer == .ink || vm.overlay.model.drawModeActive || vm.overlay.model.hasActiveInk,
+                    help: "Screen ink and captions (⌥D to draw)"
+                ) {
+                    drawer = (drawer == .ink) ? .none : .ink
                 }
-            }
-
-            iconButton(
-                systemName: "clock.arrow.circlepath",
-                active: drawer == .activity,
-                tint: accentPurple,
-                tip: "Recent tasks & memory"
-            ) {
-                drawer = (drawer == .activity) ? .none : .activity
-            }
-
-            iconButton(
-                systemName: "gearshape",
-                active: false,
-                tint: .white,
-                tip: "Open full settings"
-            ) {
-                openSettings()
+                barIconButton("key.horizontal", active: drawer == .api, help: "API URL, Model & Token") {
+                    drawer = (drawer == .api) ? .none : .api
+                    if drawer == .api {
+                        Task { await vm.syncConfigFromBackend() }
+                    }
+                }
+                barIconButton("list.bullet.rectangle", active: drawer == .activity, help: "Active & Recent Runs") {
+                    drawer = (drawer == .activity) ? .none : .activity
+                }
+                barIconButton("gearshape", active: false, help: "Settings", action: openSettings)
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+        .padding(.horizontal, 9)
         .frame(width: barWidth, height: 52)
         .background(
             Capsule()
-                .fill(glassFill)
-                .overlay(Capsule().stroke(cardBorder, lineWidth: 1.1))
-                .shadow(color: .black.opacity(0.45), radius: 16, y: 6)
+                .fill(.regularMaterial)
+                .shadow(color: Color.black.opacity(0.22), radius: 10, y: 4)
+        )
+        .overlay(
+            Capsule()
+                .stroke(
+                    LinearGradient(
+                        colors: [
+                            (vm.isSpeaking || inputFocused ? MSDesign.sky : MSDesign.indigo).opacity(vm.isSpeaking || inputFocused ? 0.95 : 0.72),
+                            (vm.isSpeaking || inputFocused ? MSDesign.indigo : MSDesign.sky).opacity(vm.isSpeaking || inputFocused ? 0.90 : 0.60),
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: vm.isSpeaking || inputFocused ? 1.8 : 1.5
+                )
         )
     }
 
-    private func iconButton(
-        systemName: String,
-        active: Bool,
-        tint: Color,
-        tip: String,
-        action: @escaping () -> Void
-    ) -> some View {
+    private func barIconButton(_ icon: String, active: Bool, help: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: systemName)
-                .font(.system(size: 13.5, weight: .medium))
-                .foregroundStyle(active ? tint : .white.opacity(0.78))
+            Image(systemName: icon)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(active ? MSDesign.indigo : .secondary)
                 .frame(width: 28, height: 28)
-                .background(
-                    Circle().fill(active ? tint.opacity(0.18) : Color.clear)
-                )
+                .background(Circle().fill(active ? MSDesign.indigo.opacity(0.14) : Color.clear))
         }
         .buttonStyle(.plain)
-        .help(tip)
+        .help(help)
     }
 
     // MARK: - Connection Alert
 
-    private func connectionBanner(_ note: String) -> some View {
+    private func connectionStrip(_ note: String) -> some View {
         HStack(spacing: 8) {
             Image(systemName: "wifi.exclamationmark")
-                .foregroundStyle(accentAmber)
+                .foregroundStyle(MSDesign.amber)
             Text(note)
-                .font(.system(size: 12))
-                .foregroundStyle(.white.opacity(0.9))
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.primary)
                 .lineLimit(2)
             Spacer()
             Button("Reconnect") {
                 vm.bootAndConnect()
             }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.mini)
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 9)
-        .frame(width: barWidth)
-        .background(cardSurface)
-    }
-
-    // MARK: - Live Transcript / Reply Card
-
-    private func bubbleCard(_ b: LiveBubble) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text(b.isTranscript ? "LIVE VOICE" : "MINISKYDIVE")
-                    .font(.system(size: 10, weight: .bold, design: .rounded))
-                    .foregroundStyle(b.isTranscript ? accentSky : accentMint)
-                    .tracking(0.6)
-                Spacer()
-                Button {
-                    vm.dismissBubble()
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.55))
-                }
-                .buttonStyle(.plain)
-            }
-            ScrollView {
-                Text(b.text)
-                    .font(.system(size: 13))
-                    .foregroundStyle(.white.opacity(0.95))
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .frame(maxHeight: 160)
+            .buttonStyle(MSSecondaryButtonStyle())
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .frame(width: barWidth)
-        .background(cardSurface)
+        .background(drawerSurface(stroke: MSDesign.amber.opacity(0.65)))
     }
 
-    // MARK: - Ink Drawer
+    // MARK: - Live Transcript / Assistant Reply Card
 
-    private var inkDrawer: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("SCREEN INK & CAPTIONS")
-                    .font(.system(size: 10, weight: .bold, design: .rounded))
-                    .foregroundStyle(accentSky)
+    private func liveResponseCard(_ b: LiveBubble) -> some View {
+        let accent = b.isTranscript ? MSDesign.sky : MSDesign.indigo
+
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Circle().fill(accent).frame(width: 6, height: 6)
+                Text(b.isTranscript ? "LIVE VOICE" : "MINISKYDIVE")
+                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                    .foregroundStyle(accent)
                 Spacer()
-                Button(vm.overlay.model.drawModeActive ? "Done Drawing" : "Draw on Screen (⌥D)") {
-                    vm.overlay.toggleDrawMode()
+                Button { vm.dismissBubble() } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 18, height: 18)
+                        .background(Circle().fill(Color.primary.opacity(0.06)))
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
-
-                Button("Clear (Esc)") {
-                    vm.overlay.clearInk()
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
+                .buttonStyle(.plain)
             }
 
+            let content = Text(b.text)
+                .font(.system(size: 13.5, weight: .regular))
+                .foregroundStyle(b.isTranscript ? .secondary : .primary)
+                .lineSpacing(3)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+
+            if b.text.count > 260 {
+                ScrollView { content }
+                    .frame(height: 200)
+            } else {
+                content
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .frame(width: barWidth)
+        .fixedSize(horizontal: false, vertical: true)
+        .background(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(.regularMaterial)
+                .shadow(color: Color.black.opacity(0.20), radius: 10, y: 4)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(accent.opacity(0.72), lineWidth: 1.4)
+        )
+    }
+
+    // MARK: - Screen Ink & Captions Drawer
+
+    private var inkDrawerCard: some View {
+        VStack(spacing: 10) {
             HStack(spacing: 12) {
-                Picker("Brush", selection: Binding(
+                Toggle("Draw on Screen (⌥D)", isOn: Binding(
+                    get: { vm.overlay.model.drawModeActive },
+                    set: { vm.overlay.setDrawMode($0) }
+                ))
+                .frame(width: 184)
+                Spacer(minLength: 0)
+                Picker("Tool", selection: Binding(
                     get: { vm.overlay.model.inkTool },
                     set: { vm.overlay.setDrawMode(vm.overlay.model.drawModeActive, tool: $0) }
                 )) {
                     Text("Pen").tag(InkToolKind.pen)
                     Text("Marker").tag(InkToolKind.marker)
                 }
+                .labelsHidden()
                 .pickerStyle(.segmented)
-                .frame(width: 150)
-
-                HStack(spacing: 6) {
+                .tint(MSDesign.indigo)
+                .frame(width: 118)
+                HStack(spacing: 4) {
                     ForEach(InkPalette.names, id: \.self) { name in
-                        Button {
-                            vm.overlay.setDrawMode(vm.overlay.model.drawModeActive, color: name)
-                        } label: {
-                            Circle()
-                                .fill(InkPalette.swiftUIColor(name))
-                                .frame(width: 16, height: 16)
-                                .overlay(
-                                    Circle().stroke(
-                                        vm.overlay.model.inkColor == name ? Color.white : Color.clear,
-                                        lineWidth: 2
-                                    )
-                                )
-                        }
-                        .buttonStyle(.plain)
+                        inkSwatch(name)
                     }
                 }
-
+            }
+            Divider()
+            HStack(spacing: 10) {
+                Toggle("Captions for Replies", isOn: $vm.routeRepliesToCaptions)
+                    .frame(width: 196)
                 Spacer()
-
-                Toggle("Bottom Captions", isOn: $vm.routeRepliesToCaptions)
-                    .toggleStyle(.switch)
-                    .controlSize(.mini)
-                    .foregroundStyle(.white.opacity(0.85))
+                Button { vm.overlay.clearInk() } label: {
+                    Label("Clear Ink", systemImage: "eraser")
+                }
+                .buttonStyle(MSSecondaryButtonStyle())
+                .help("Clear screen ink, labels and captions (Esc)")
             }
         }
+        .font(.system(size: 12, weight: .medium))
+        .toggleStyle(IndigoSwitchStyle())
         .padding(14)
         .frame(width: barWidth)
-        .background(cardSurface)
+        .background(drawerSurface(stroke: MSDesign.indigo.opacity(0.58)))
     }
 
-    // MARK: - Quick API & Model Drawer
+    private func inkSwatch(_ name: String) -> some View {
+        let selected = vm.overlay.model.inkColor == name
+        return Button {
+            vm.overlay.setDrawMode(vm.overlay.model.drawModeActive, color: name)
+        } label: {
+            Circle()
+                .fill(InkPalette.swiftUIColor(name))
+                .overlay(Circle().stroke(.primary.opacity(0.2), lineWidth: 0.8))
+                .frame(width: 17, height: 17)
+                .frame(width: 24, height: 24)
+                .overlay(Circle().stroke(selected ? MSDesign.indigo : .clear, lineWidth: 2))
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .help(name.capitalized)
+    }
 
-    private var apiDrawer: some View {
+    // MARK: - API & Model Quick Drawer
+
+    private var apiDrawerCard: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("API & MODEL CONFIGURATION")
-                    .font(.system(size: 10, weight: .bold, design: .rounded))
-                    .foregroundStyle(accentMint)
+                Text("OPEN API CONFIGURATION")
+                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                    .foregroundStyle(MSDesign.indigo)
                 Spacer()
                 if let banner = vm.configBanner {
                     Text(banner)
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(banner.hasPrefix("Saved") ? accentMint : accentRose)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(banner.hasPrefix("Saved") ? MSDesign.emerald : MSDesign.rose)
+                }
+                Button { drawer = .none } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .padding(.leading, 4)
+            }
+
+            Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 6) {
+                GridRow {
+                    Text("LLM URL").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+                    TextField("https://api.example.com/v1", text: $vm.llmBaseURL)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 11.5, design: .monospaced))
+                }
+                GridRow {
+                    Text("Model").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+                    TextField("your-vision-model", text: $vm.llmModel)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 11.5, design: .monospaced))
+                }
+                GridRow {
+                    Text("LLM Key").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+                    HStack(spacing: 6) {
+                        SecureField(vm.hasSavedLLMToken ? "Saved (paste to replace)" : "sk-...", text: $vm.llmTokenInput)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 11.5, design: .monospaced))
+                        if vm.hasSavedLLMToken {
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.system(size: 11))
+                                .foregroundStyle(MSDesign.emerald)
+                            Button("Clear") { vm.applyConfig(clearLLMToken: true) }
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.secondary)
+                                .buttonStyle(.plain)
+                        }
+                    }
                 }
             }
 
-            Group {
-                drawerField("Vision URL", text: $vm.llmBaseURL, placeholder: "https://api.example.com/v1")
-                drawerField("Vision Model", text: $vm.llmModel, placeholder: "your-vision-model")
-                drawerSecureField(
-                    "Vision Key",
-                    text: $vm.llmTokenInput,
-                    placeholder: vm.hasSavedLLMToken ? "Saved (paste to replace)" : "sk-...",
-                    hasSaved: vm.hasSavedLLMToken,
-                    onClear: { vm.applyConfig(clearLLMToken: true) }
-                )
-            }
-
-            Divider().background(Color.white.opacity(0.16))
+            Divider().opacity(0.35)
 
             HStack {
-                Text("ASR Engine")
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.78))
-                    .frame(width: 82, alignment: .leading)
+                Text("SPEECH / ASR")
+                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                Spacer()
                 Picker("", selection: $vm.asrMode) {
-                    Text("Built-in Local (SenseVoice int8)").tag("local")
+                    Text("Built-in Local").tag("local")
                     Text("Remote API").tag("http")
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
+                .controlSize(.small)
+                .frame(width: 196)
             }
 
             if vm.asrMode == "local" {
-                Text("On-device SenseVoice-Small int8 (~20ms partial streaming, zero ASR API key needed).")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.white.opacity(0.65))
+                HStack(spacing: 6) {
+                    Image(systemName: "waveform.circle.fill")
+                        .font(.system(size: 12))
+                        .foregroundStyle(MSDesign.emerald)
+                    Text("SenseVoice-Small int8 · On-device streaming (~20ms, no API key needed)")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                }
             } else {
-                drawerField("ASR URL", text: $vm.asrEndpoint, placeholder: "https://api.siliconflow.cn/v1/audio/transcriptions")
-                drawerField("ASR Model", text: $vm.asrModel, placeholder: "FunAudioLLM/SenseVoiceSmall")
-                drawerSecureField(
-                    "ASR Key",
-                    text: $vm.asrTokenInput,
-                    placeholder: vm.hasSavedASRToken ? "Saved (paste to replace)" : "Independent ASR key",
-                    hasSaved: vm.hasSavedASRToken,
-                    onClear: { vm.applyConfig(clearASRToken: true) }
-                )
+                Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 6) {
+                    GridRow {
+                        Text("ASR URL").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+                        TextField("https://api.siliconflow.cn/v1/audio/transcriptions", text: $vm.asrEndpoint)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 11.5, design: .monospaced))
+                    }
+                    GridRow {
+                        Text("ASR Model").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+                        TextField("FunAudioLLM/SenseVoiceSmall", text: $vm.asrModel)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 11.5, design: .monospaced))
+                    }
+                    GridRow {
+                        Text("ASR Key").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+                        HStack(spacing: 6) {
+                            SecureField(vm.hasSavedASRToken ? "Saved (paste to replace)" : "sk-... (independent ASR key)", text: $vm.asrTokenInput)
+                                .textFieldStyle(.roundedBorder)
+                                .font(.system(size: 11.5, design: .monospaced))
+                            if vm.hasSavedASRToken {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(MSDesign.emerald)
+                                Button("Clear") { vm.applyConfig(clearASRToken: true) }
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(.secondary)
+                                    .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                }
             }
 
             HStack {
-                Button("Full Settings…") {
-                    drawer = .none
-                    openSettings()
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-
+                Button("All Settings...") { drawer = .none; openSettings() }
+                    .font(.system(size: 11.5)).foregroundStyle(.secondary).buttonStyle(.plain)
                 Spacer()
-
                 Button(vm.isSavingConfig ? "Applying…" : "Save & Apply") {
                     vm.applyConfig()
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
+                .buttonStyle(MSPrimaryButtonStyle())
                 .disabled(vm.isSavingConfig)
             }
         }
         .padding(14)
         .frame(width: barWidth)
-        .background(cardSurface)
+        .background(drawerSurface(stroke: MSDesign.indigo.opacity(0.58)))
     }
 
-    private func drawerField(_ label: String, text: Binding<String>, placeholder: String) -> some View {
-        HStack(spacing: 8) {
-            Text(label)
-                .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(.white.opacity(0.78))
-                .frame(width: 82, alignment: .leading)
-            TextField(placeholder, text: text)
-                .textFieldStyle(.roundedBorder)
-                .font(.system(size: 12, design: .monospaced))
-        }
-    }
+    // MARK: - Activity & Recent Runs Drawer
 
-    private func drawerSecureField(
-        _ label: String,
-        text: Binding<String>,
-        placeholder: String,
-        hasSaved: Bool,
-        onClear: @escaping () -> Void
-    ) -> some View {
-        HStack(spacing: 8) {
-            Text(label)
-                .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(.white.opacity(0.78))
-                .frame(width: 82, alignment: .leading)
-            SecureField(placeholder, text: text)
-                .textFieldStyle(.roundedBorder)
-                .font(.system(size: 12, design: .monospaced))
-            if hasSaved {
-                Button("Clear", action: onClear)
-                    .buttonStyle(.borderless)
-                    .font(.system(size: 11))
-                    .foregroundStyle(accentRose)
-            }
-        }
-    }
-
-    // MARK: - Activity Drawer
-
-    private var activityDrawer: some View {
-        VStack(alignment: .leading, spacing: 8) {
+    private var activityDrawerCard: some View {
+        VStack(alignment: .leading, spacing: 9) {
             HStack {
-                Text("RECENT RUNS")
-                    .font(.system(size: 10, weight: .bold, design: .rounded))
-                    .foregroundStyle(accentPurple)
+                Text(vm.activeTask != nil ? "ACTIVE TASK" : "RECENT RUNS")
+                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                    .foregroundStyle(MSDesign.indigo)
                 Spacer()
-                Button("Open History…") {
-                    drawer = .none
-                    openHistory()
+                Button("Full History") { drawer = .none; openHistory() }
+                    .font(.system(size: 11, weight: .medium)).foregroundStyle(MSDesign.indigo).buttonStyle(.plain)
+                Button { NSApp.terminate(nil) } label: {
+                    Text("Quit").font(.system(size: 11, weight: .medium)).foregroundStyle(MSDesign.rose)
                 }
-                .buttonStyle(.borderless)
-                .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(accentSky)
+                .buttonStyle(.plain)
+                .padding(.leading, 8)
+                Button { drawer = .none } label: {
+                    Image(systemName: "xmark").font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .padding(.leading, 4)
             }
 
             if vm.tasks.isEmpty {
-                Text("No runs yet in this session. Speak or type a command to begin.")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.white.opacity(0.6))
-                    .padding(.vertical, 6)
+                Text("No runs yet — speak or type below to get started.")
+                    .font(.system(size: 12)).foregroundStyle(.secondary)
             } else {
-                ForEach(vm.tasks.prefix(5)) { task in
+                ForEach(vm.tasks.prefix(4)) { t in
                     HStack(spacing: 8) {
                         Circle()
-                            .fill(task.isActive ? accentSky : (task.state == "done" ? accentMint : accentAmber))
-                            .frame(width: 7, height: 7)
-                        Text(task.title)
-                            .font(.system(size: 12.5))
-                            .foregroundStyle(.white.opacity(0.92))
-                            .lineLimit(1)
+                            .fill(t.isActive ? MSDesign.sky : (t.state == "done" ? MSDesign.emerald : MSDesign.rose))
+                            .frame(width: 6, height: 6)
+                        Text(t.title).font(.system(size: 12)).lineLimit(1).truncationMode(.middle)
                         Spacer()
-                        Text(task.state.uppercased())
-                            .font(.system(size: 9.5, weight: .semibold, design: .rounded))
-                            .foregroundStyle(.white.opacity(0.55))
+                        Text(relativeAge(t.updatedAt))
+                            .font(.system(size: 10.5, design: .monospaced))
+                            .foregroundStyle(.secondary)
                     }
-                    .padding(.vertical, 2)
                 }
             }
+
+            HStack(spacing: 12) {
+                Text("⌃Space Voice · ⌥Space Show/Hide Bar · Esc×2 Pause")
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                Spacer()
+            }
+            .padding(.top, 2)
         }
         .padding(14)
         .frame(width: barWidth)
-        .background(cardSurface)
+        .background(drawerSurface(stroke: MSDesign.indigo.opacity(0.58)))
     }
 
-    private var cardSurface: some View {
+    private func drawerSurface(stroke: Color) -> some View {
         RoundedRectangle(cornerRadius: 16, style: .continuous)
-            .fill(glassFill)
+            .fill(.regularMaterial)
+            .shadow(color: Color.black.opacity(0.20), radius: 10, y: 4)
             .overlay(
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .stroke(cardBorder, lineWidth: 1.0)
+                    .stroke(stroke, lineWidth: 1.4)
             )
-            .shadow(color: .black.opacity(0.42), radius: 14, y: 6)
+    }
+
+    private func relativeAge(_ date: Date) -> String {
+        let s = Date().timeIntervalSince(date)
+        if s < 60 { return "now" }
+        if s < 3600 { return "\(max(1, Int(s / 60)))m" }
+        if s < 86400 { return "\(Int(s / 3600))h" }
+        let f = DateFormatter()
+        f.dateFormat = "EEE"
+        return f.string(from: date)
     }
 }
 
-/// Compact 4-bar real-time audio waveform inside the Floating Bar live toggle.
-struct LiveWaveformBars: View {
+/// Compact 4-bar animated sine-wave + mic-boosted waveform inside the MiniSkydive Floating Bar.
+private struct BarWaveform: View {
     let speaking: Bool
-    let level: Float
+    let level: Double
     let color: Color
 
     var body: some View {
-        HStack(spacing: 2) {
-            ForEach(0..<4, id: \.self) { idx in
-                let scale: CGFloat = {
-                    let weights: [CGFloat] = [0.55, 1.0, 0.85, 0.60]
-                    let amp = speaking ? max(0.35, CGFloat(level)) : max(0.18, CGFloat(level) * 0.6)
-                    return max(4, min(16, 4 + 12 * amp * weights[idx]))
-                }()
-                Capsule()
-                    .fill(color)
-                    .frame(width: 2.5, height: scale)
+        TimelineView(.animation(minimumInterval: 0.08)) { ctx in
+            let t = ctx.date.timeIntervalSinceReferenceDate
+            HStack(spacing: 2.2) {
+                ForEach(0..<4, id: \.self) { i in
+                    let w: [Double] = [0.55, 1.0, 0.82, 0.50]
+                    let wave = 0.28 + 0.24 * abs(sin(t * (speaking ? 10.0 : 3.2) + Double(i) * 1.1))
+                    let boost = min(1.0, level * 1.7 + (speaking ? 0.42 : 0.0))
+                    let h = max(4, min(16, (wave + boost * 0.72) * w[i] * 16))
+                    Capsule().fill(color).frame(width: 2.4, height: h)
+                }
             }
         }
-        .animation(.easeOut(duration: 0.08), value: level)
     }
 }

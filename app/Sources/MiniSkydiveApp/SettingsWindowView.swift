@@ -11,12 +11,12 @@ struct SettingsWindowView: View {
         case shortcuts = "Shortcuts"
 
         var id: String { rawValue }
-        var icon: String {
+        var icon: (String, Color) {
             switch self {
-            case .api: return "key.horizontal.fill"
-            case .general: return "gearshape.fill"
-            case .permissions: return "lock.shield.fill"
-            case .shortcuts: return "command"
+            case .api: return ("key.horizontal.fill", MSDesign.sky)
+            case .general: return ("gearshape.fill", .gray)
+            case .permissions: return ("lock.fill", MSDesign.emerald)
+            case .shortcuts: return ("command", .gray)
             }
         }
     }
@@ -26,10 +26,18 @@ struct SettingsWindowView: View {
     var body: some View {
         NavigationSplitView {
             List(SectionTab.allCases, selection: $selectedTab) { tab in
-                Label(tab.rawValue, systemImage: tab.icon)
-                    .tag(tab)
+                Label {
+                    Text(tab.rawValue).font(.system(size: 13))
+                } icon: {
+                    Image(systemName: tab.icon.0)
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 20, height: 20)
+                        .background(RoundedRectangle(cornerRadius: 5).fill(tab.icon.1.opacity(0.85)))
+                }
+                .tag(tab)
             }
-            .navigationSplitViewColumnWidth(165)
+            .navigationSplitViewColumnWidth(170)
         } detail: {
             Group {
                 switch selectedTab ?? .api {
@@ -40,7 +48,9 @@ struct SettingsWindowView: View {
                 }
             }
             .formStyle(.grouped)
+            .toggleStyle(IndigoSwitchStyle())
         }
+        .tint(MSDesign.indigo)
         .frame(width: 680, height: 500)
         .onAppear {
             vm.refreshPermissions()
