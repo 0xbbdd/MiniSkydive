@@ -5,7 +5,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleDisplayName</key>
-	<string>Mini-Skydive</string>
+	<string>MiniSkydive</string>
 	<key>CFBundleExecutable</key>
 	<string>Skydive-Agent</string>
 	<key>CFBundleIconFile</key>
@@ -33,13 +33,13 @@
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
 	<key>NSScreenCaptureUsageDescription</key>
-	<string>Mini-Skydive observes your screen so it can understand your visual context and verify actions.</string>
+	<string>MiniSkydive observes your screen so it can understand your visual context and verify actions.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Mini-Skydive listens to your voice so you can speak naturally and trigger desktop actions.</string>
+	<string>MiniSkydive listens to your voice so you can speak naturally and trigger desktop actions.</string>
 	<key>NSAppleEventsUsageDescription</key>
-	<string>Mini-Skydive uses Apple Events to launch and coordinate apps on your Mac.</string>
+	<string>MiniSkydive uses Apple Events to launch and coordinate apps on your Mac.</string>
 	<key>NSAccessibilityUsageDescription</key>
-	<string>Mini-Skydive uses Accessibility to click, type, and draw on macOS while stopping immediately when you take over.</string>
+	<string>MiniSkydive uses Accessibility to click, type, and draw on macOS while stopping immediately when you take over.</string>
 	<key>NSHumanReadableCopyright</key>
 	<string>Apache-2.0 License</string>
 </dict>

@@ -46,7 +46,7 @@ import Testing
     }
 
     @Test func resolvesStandaloneDmgBundledBackendAndPerUserVenv() throws {
-        let dmgApp = "/Applications/Mini-Skydive.app"
+        let dmgApp = "/Applications/MiniSkydive.app"
         let backend = BrainLaunch.bundledBackend(bundlePath: dmgApp)
         let support = "/Users/demo/Library/Application Support/Skydive-Agent"
         let files: Set<String> = [

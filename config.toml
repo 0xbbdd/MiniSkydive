@@ -1,4 +1,4 @@
-# Mini-Skydive configuration
+# MiniSkydive configuration
 # Compatible with any OpenAI-style Vision LLM API and ASR endpoint.
 # Every URL, model, and API token below can be set here, via `.env.local`,
 # via `POST /v1/config`, or directly inside the macOS App UI.

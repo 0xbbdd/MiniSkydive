@@ -1,5 +1,5 @@
 // swift-tools-version: 6.0
-// Mini-Skydive macOS client. Builds with Command Line Tools only (no Xcode):
+// MiniSkydive macOS client. Builds with Command Line Tools only (no Xcode):
 //   swift build && swift test
 import Foundation
 import PackageDescription

@@ -41,7 +41,7 @@ public struct ObservedInput: Equatable, Sendable {
     public enum Kind: String, Sendable { case keyDown, keyUp, flagsChanged, mouseDown, mouseUp, mouseMove, mouseDrag, scroll }
     public var kind: Kind
     public var keyCode: UInt16?
-    /// kCGEventSourceUserData of the event; Mini-Skydive tags its own events.
+    /// kCGEventSourceUserData of the event; MiniSkydive tags its own events.
     public var userData: Int64
     public var time: Double
 

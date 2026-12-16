@@ -1,6 +1,6 @@
 <div align="center">
-  <a href="https://miniskydive.github.io"><img src="assets/logo.png" width="104" height="104" alt="Mini-Skydive Logo" /></a>
-  <h1><a href="https://miniskydive.github.io">Mini-Skydive</a></h1>
+  <a href="https://miniskydive.github.io"><img src="assets/logo.png" width="104" height="104" alt="MiniSkydive Logo" /></a>
+  <h1><a href="https://miniskydive.github.io">MiniSkydive</a></h1>
   <p><strong>You Speak, I Act</strong> — 开源的 Skydive 风格桌面 Agent</p>
 
   <p>
@@ -19,7 +19,7 @@
 <br />
 
 <p align="center">
-  <img src="assets/framework.zh-CN.svg" alt="Mini-Skydive 核心能力" width="100%" />
+  <img src="assets/framework.zh-CN.svg" alt="MiniSkydive 核心能力" width="100%" />
 </p>
 
 <br />
@@ -27,7 +27,7 @@
 ## 方法架构
 
 <p align="center">
-  <img src="assets/method.zh-CN.svg" alt="Mini-Skydive 方法架构图" width="100%" />
+  <img src="assets/method.zh-CN.svg" alt="MiniSkydive 方法架构图" width="100%" />
 </p>
 
 - **主动流式交互（未说完已动手）**：由实时语音流与桌面画面变化双流驱动——未说完即抢先行动、画面变化主动触发响应，并支持随时开口打断与可中断等待。
@@ -71,7 +71,7 @@ curl -X POST http://127.0.0.1:8790/v1/config \
 
 **方式一 · 直接下载 macOS `.dmg` 安装包（Apple Silicon，macOS 14+）**
 
-前往 [GitHub Releases](https://github.com/MiG-NJU/MiniSkydive/releases/latest) 直接下载 [**`Mini-Skydive-macOS-arm64.dmg`**](https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/Mini-Skydive-macOS-arm64.dmg)，将 `Mini-Skydive.app` 拖入 **应用程序（Applications）** 打开，在菜单栏界面填入任意 OpenAI 兼容**视觉大模型**的 URL / Model / API Key 即可使用（语音识别默认内置本地 `SenseVoice-Small int8`，免配 ASR Key）。
+前往 [GitHub Releases](https://github.com/MiG-NJU/MiniSkydive/releases/latest) 直接下载 [**`MiniSkydive-macOS-arm64.dmg`**](https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-macOS-arm64.dmg)，将 `MiniSkydive.app` 拖入 **应用程序（Applications）** 打开，在菜单栏界面填入任意 OpenAI 兼容**视觉大模型**的 URL / Model / API Key 即可使用（语音识别默认内置本地 `SenseVoice-Small int8`，免配 ASR Key）。
 
 **方式二 · 从源码编译运行**
 
@@ -87,11 +87,11 @@ cd MiniSkydive
 # 2. 配置 API Base URL、Model 与 Token（也可启动后直接在 App 界面填写）
 cp .env.example .env.local
 
-# 3. 启动 Mini-Skydive
+# 3. 启动 MiniSkydive
 ./start_app.sh
 ```
 
-> 首次启动请在 **系统设置 → 隐私与安全性** 中授予 `Mini-Skydive` 的 **麦克风**、**辅助功能** 和 **屏幕录制** 权限。（如通过 `.dmg` 首次打开遇到系统未签名提示，右键点击 App 选择 **打开** 即可。）
+> 首次启动请在 **系统设置 → 隐私与安全性** 中授予 `MiniSkydive` 的 **麦克风**、**辅助功能** 和 **屏幕录制** 权限。（如通过 `.dmg` 首次打开遇到系统未签名提示，右键点击 App 选择 **打开** 即可。）
 
 <br />
 

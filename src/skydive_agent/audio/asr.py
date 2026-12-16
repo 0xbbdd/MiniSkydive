@@ -78,7 +78,7 @@ def ensure_sensevoice_model(model_dir: Path) -> Path:
             url = f"{base}/{fname}"
             try:
                 print(f"[ASR] Downloading built-in SenseVoice-Small ({fname}) -> {dst} ...", flush=True)
-                req = urllib.request.Request(url, headers={"User-Agent": "Mini-Skydive/0.2"})
+                req = urllib.request.Request(url, headers={"User-Agent": "MiniSkydive/0.2"})
                 with urllib.request.urlopen(req, timeout=180) as resp, tmp.open("wb") as out:
                     while chunk := resp.read(256 * 1024):
                         out.write(chunk)

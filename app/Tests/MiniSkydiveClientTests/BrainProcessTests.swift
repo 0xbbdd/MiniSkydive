@@ -3,7 +3,7 @@ import Testing
 @testable import MiniSkydiveClient
 @testable import MiniSkydiveCore
 
-/// Starting the local brain the way Mini-Skydive.app does. The live test needs the
+/// Starting the local brain the way MiniSkydive.app does. The live test needs the
 /// repo's .venv (`make app` or `scripts/install.sh --brain`) and is skipped
 /// without it. It binds 127.0.0.1 only, uses the scripted demo model and no keys.
 @Suite(.serialized) struct BrainProcessTests {
@@ -27,7 +27,7 @@ import Testing
     @Test func notInstalledSaysWhatToRun() {
         let b = BrainProcess()
         b.install = BrainLaunch.Install(python: "/nonexistent/python", root: "/nonexistent")
-        b.bundlePath = "/nonexistent/app/build/Mini-Skydive.app"
+        b.bundlePath = "/nonexistent/app/build/MiniSkydive.app"
         b.logURL = scratchLog("missing")
         #expect(b.start(host: "127.0.0.1", port: freePort(), providerSpec: "fake:demo", keys: [:])
             == .failed(BrainLaunch.notInstalledMessage))
@@ -37,7 +37,7 @@ import Testing
     @Test func brainThatExitsIsExplained() {
         let b = BrainProcess()
         b.install = BrainLaunch.Install(python: "/usr/bin/false")
-        b.bundlePath = "/nonexistent/app/build/Mini-Skydive.app"
+        b.bundlePath = "/nonexistent/app/build/MiniSkydive.app"
         b.logURL = scratchLog("exits")
         b.startTimeout = 5
         guard case .failed(let why) = b.start(host: "127.0.0.1", port: freePort(), providerSpec: "fake:demo", keys: [:]) else {

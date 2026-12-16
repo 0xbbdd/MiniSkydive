@@ -187,7 +187,7 @@ public final class BuddyModel: ObservableObject {
         labelText = text ?? s.word
         if changed {
             lastStateChange = Self.now
-            Announcer.shared.announce("Mini-Skydive is \(labelText.isEmpty ? "idle" : labelText)")
+            Announcer.shared.announce("MiniSkydive is \(labelText.isEmpty ? "idle" : labelText)")
         }
         errorStart = s == .error ? Self.now : nil
         if s == .done { burstStart = Self.now }
@@ -215,7 +215,7 @@ public final class BuddyModel: ObservableObject {
     public func requestConfirm(id: String, summary: String, countdown: Double) {
         confirm = Confirm(id: id, summary: summary, total: max(1, countdown), start: Self.now)
         set(state: .waiting, text: "Waiting for you")
-        Announcer.shared.announce("Mini-Skydive wants to \(summary.lowercased()) in \(Int(countdown)) seconds", high: true)
+        Announcer.shared.announce("MiniSkydive wants to \(summary.lowercased()) in \(Int(countdown)) seconds", high: true)
     }
 
     public func answerConfirm(_ approved: Bool) {

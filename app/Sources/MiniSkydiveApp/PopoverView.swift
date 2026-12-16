@@ -2,7 +2,7 @@ import MiniSkydiveClient
 import MiniSkydiveCore
 import SwiftUI
 
-/// Mini-Skydive Floating Companion Bar (Skydive-style minimalist draggable glass capsule).
+/// MiniSkydive Floating Companion Bar (Skydive-style minimalist draggable glass capsule).
 /// Anchored cleanly above the macOS Dock by default (draggable anywhere):
 ///   - Single slim horizontal bar: Live Voice toggle + Inline text input + Phase badge + Stop/Send + Ink/API/Activity/Settings
 ///   - Cards (replies, live transcripts, API config, active steps) expand smoothly UPWARD above the bar with zero overlap.
@@ -143,7 +143,7 @@ struct PopoverView: View {
             .help(state.live ? "Click to pause 24/7 voice & vision (⌃Space)" : "Click to start 24/7 voice & vision (⌃Space)")
 
             // Center: Direct inline prompt input
-            TextField(info.busy ? "Ask Mini-Skydive…" : "Ask Mini-Skydive, or just speak…", text: $state.draft)
+            TextField(info.busy ? "Ask MiniSkydive…" : "Ask MiniSkydive, or just speak…", text: $state.draft)
                 .textFieldStyle(.plain)
                 .font(.system(size: 13.5, weight: .regular))
                 .foregroundStyle(.primary)
@@ -246,7 +246,7 @@ struct PopoverView: View {
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Circle().fill(accent).frame(width: 6, height: 6)
-                Text(isTranscript ? "LIVE VOICE" : "MINI-SKYDIVE")
+                Text(isTranscript ? "LIVE VOICE" : "MINISKYDIVE")
                     .font(.system(size: 9.5, weight: .bold, design: .monospaced))
                     .foregroundStyle(accent)
                 Spacer()
@@ -630,7 +630,7 @@ struct PopoverView: View {
     }
 }
 
-/// Compact 4-bar animated waveform inside the Mini-Skydive Floating Bar.
+/// Compact 4-bar animated waveform inside the MiniSkydive Floating Bar.
 private struct BarWaveform: View {
     let speaking: Bool
     let level: Double

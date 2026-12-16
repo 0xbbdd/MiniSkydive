@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// Mini-Skydive design tokens: obsidian glass, electric indigo-cyan-emerald spectrum.
+/// MiniSkydive design tokens: obsidian glass, electric indigo-cyan-emerald spectrum.
 public enum Theme {
     /// Light/dark colour from two hex values (alpha optional).
     static func dynamic(_ light: UInt32, _ dark: UInt32, la: CGFloat = 1, da: CGFloat = 1) -> Color {
@@ -12,7 +12,7 @@ public enum Theme {
     }
 
     public enum Palette {
-        // Mini-Skydive Obsidian + Indigo / Cyan / Emerald identity
+        // MiniSkydive Obsidian + Indigo / Cyan / Emerald identity
         public static let canopy = dynamic(0x4F46E5, 0x6366F1)
         public static let canopyHi = dynamic(0x6366F1, 0x818CF8)
         public static let canopyDeep = dynamic(0x312E81, 0x3730A3)

@@ -133,7 +133,7 @@ final class DoodleInput: NSView {
 }
 
 /// Works even before the first client session. Leave Esc available to the
-/// session's kill switch and ignore Mini-Skydive's own posted keystrokes.
+/// session's kill switch and ignore MiniSkydive's own posted keystrokes.
 final class InkShortcuts {
     private var monitors: [Any] = []
     private weak var controller: OverlayController?

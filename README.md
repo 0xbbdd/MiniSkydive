@@ -1,6 +1,6 @@
 <div align="center">
-  <a href="https://miniskydive.github.io"><img src="assets/logo.png" width="104" height="104" alt="Mini-Skydive Logo" /></a>
-  <h1><a href="https://miniskydive.github.io">Mini-Skydive</a></h1>
+  <a href="https://miniskydive.github.io"><img src="assets/logo.png" width="104" height="104" alt="MiniSkydive Logo" /></a>
+  <h1><a href="https://miniskydive.github.io">MiniSkydive</a></h1>
   <p><strong>You Speak, I Act</strong> — An open-source Skydive style desktop agent</p>
 
   <p>
@@ -19,7 +19,7 @@
 <br />
 
 <p align="center">
-  <img src="assets/framework.svg" alt="Mini-Skydive Core Capabilities" width="100%" />
+  <img src="assets/framework.svg" alt="MiniSkydive Core Capabilities" width="100%" />
 </p>
 
 <br />
@@ -27,7 +27,7 @@
 ## Method
 
 <p align="center">
-  <img src="assets/method.svg" alt="Mini-Skydive Method Overview" width="100%" />
+  <img src="assets/method.svg" alt="MiniSkydive Method Overview" width="100%" />
 </p>
 
 - **Proactive Real-Time Streaming (Act Before You Finish)**: Driven continuously by live voice and screen changes — acting mid-speech before you finish talking, waking proactively on visual events, and supporting instant barge-in.
@@ -71,7 +71,7 @@ curl -X POST http://127.0.0.1:8790/v1/config \
 
 **Option 1 · macOS `.dmg` Installer (Apple Silicon, macOS 14+)**
 
-Download [**`Mini-Skydive-macOS-arm64.dmg`**](https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/Mini-Skydive-macOS-arm64.dmg) from [GitHub Releases](https://github.com/MiG-NJU/MiniSkydive/releases/latest), drag `Mini-Skydive.app` into **Applications**, launch it, and enter your OpenAI-compatible **Vision LLM** URL, Model, and API Key in the menu bar UI (speech recognition runs locally out of the box via built-in `SenseVoice-Small int8`).
+Download [**`MiniSkydive-macOS-arm64.dmg`**](https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-macOS-arm64.dmg) from [GitHub Releases](https://github.com/MiG-NJU/MiniSkydive/releases/latest), drag `MiniSkydive.app` into **Applications**, launch it, and enter your OpenAI-compatible **Vision LLM** URL, Model, and API Key in the menu bar UI (speech recognition runs locally out of the box via built-in `SenseVoice-Small int8`).
 
 **Option 2 · Build &amp; Run from Source**
 
@@ -87,11 +87,11 @@ cd MiniSkydive
 # 2. Configure your API Base URL, Model & Token (or enter them directly in the App UI)
 cp .env.example .env.local
 
-# 3. Launch Mini-Skydive
+# 3. Launch MiniSkydive
 ./start_app.sh
 ```
 
-> On first launch, grant `Mini-Skydive` **Microphone**, **Accessibility**, and **Screen Recording** permissions in *System Settings → Privacy &amp; Security*. (For ad-hoc signed `.dmg` builds, right-click → **Open** on first launch if macOS Gatekeeper prompts.)
+> On first launch, grant `MiniSkydive` **Microphone**, **Accessibility**, and **Screen Recording** permissions in *System Settings → Privacy &amp; Security*. (For ad-hoc signed `.dmg` builds, right-click → **Open** on first launch if macOS Gatekeeper prompts.)
 
 <br />
 

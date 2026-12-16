@@ -88,7 +88,7 @@ def test_real_local_sensevoice_if_model_cached() -> None:
 def test_app_bundle_config_redirects_runs_dir_outside_readonly_bundle(tmp_path: Path) -> None:
     from skydive_agent.config import load_config
 
-    bundle_backend = tmp_path / "Mini-Skydive.app" / "Contents" / "Resources" / "backend"
+    bundle_backend = tmp_path / "MiniSkydive.app" / "Contents" / "Resources" / "backend"
     bundle_backend.mkdir(parents=True)
     cfg_file = bundle_backend / "config.toml"
     cfg_file.write_text('[context]\nruns_dir = "runs"\n', encoding="utf-8")

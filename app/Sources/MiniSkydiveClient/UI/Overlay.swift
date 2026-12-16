@@ -23,7 +23,7 @@ final class OverlayPanel: NSPanel {
             canvas = try MetalInkCanvas(size: area.size, scale: scale)
         } catch {
             canvas = nil
-            NSLog("Mini-Skydive Metal canvas unavailable: %@", error.localizedDescription)
+            NSLog("MiniSkydive Metal canvas unavailable: %@", error.localizedDescription)
         }
         labels = SkydiveScreenLabelLayer(frame: bounds)
         caption = SkydiveSubtitlePlatter(screen: screen)
@@ -175,7 +175,7 @@ public final class OverlayController {
     public weak var floatingBar: NSWindow?
     /// When true, short `say` replies and live voice transcripts also route to the
     /// bottom Liquid-Glass subtitle platter instead of the Floating Bar reply card.
-    /// Defaults to false to preserve Mini-Skydive's standard Floating Bar card UX;
+    /// Defaults to false to preserve MiniSkydive's standard Floating Bar card UX;
     /// explicit `caption "..."` overlay commands always display on the platter.
     public var captionsEnabled = false {
         didSet {

@@ -4,7 +4,7 @@ import MiniSkydiveClient
 import MiniSkydiveCore
 import SwiftUI
 
-// Mini-Skydive: minimalist draggable Floating Bar (Skydive-style companion capsule)
+// MiniSkydive: minimalist draggable Floating Bar (Skydive-style companion capsule)
 // anchored cleanly above the Dock, paired with a quiet menu-bar icon.
 
 /// Borderless, non-activating, draggable floating bar panel.
@@ -49,7 +49,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         item.button?.target = self
         item.button?.action = #selector(statusItemClicked)
         item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
-        item.button?.setAccessibilityLabel("Mini-Skydive")
+        item.button?.setAccessibilityLabel("MiniSkydive")
         statusItem = item
 
         let root = PopoverView(
@@ -77,10 +77,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         labelObserver = state.$label.sink { [weak self] s in
             self?.statusItem?.button?.image = StatusIcon.image(running: s != .idle)
-            self?.statusItem?.button?.setAccessibilityLabel(s == .idle ? "Mini-Skydive" : "Mini-Skydive, \(s.word)")
+            self?.statusItem?.button?.setAccessibilityLabel(s == .idle ? "MiniSkydive" : "MiniSkydive, \(s.word)")
         }
 
-        // ⌃Space toggles 24/7 voice mute/resume; ⌥Space toggles the Mini-Skydive Floating Bar
+        // ⌃Space toggles 24/7 voice mute/resume; ⌥Space toggles the MiniSkydive Floating Bar
         hotkey = Hotkey(id: 1, keyCode: UInt32(kVK_Space), modifiers: UInt32(controlKey),
                         down: { [weak self] in
                             guard let self else { return }
@@ -210,7 +210,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         menu.addItem(.separator())
 
-        let quitItem = NSMenuItem(title: "Quit Mini-Skydive", action: #selector(menuQuit), keyEquivalent: "q")
+        let quitItem = NSMenuItem(title: "Quit MiniSkydive", action: #selector(menuQuit), keyEquivalent: "q")
         quitItem.target = self
         menu.addItem(quitItem)
 
@@ -262,7 +262,7 @@ enum AppWindows {
                      openSettings: @escaping () -> Void = {}, openHistory: @escaping () -> Void = {}) -> NSWindow {
         let view: AnyView
         var style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable]
-        var title = "Mini-Skydive"
+        var title = "MiniSkydive"
         switch name {
         case "settings":
             view = AnyView(SettingsView(state: state))

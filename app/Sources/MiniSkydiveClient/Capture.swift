@@ -35,7 +35,7 @@ public struct CaptureOptions: Sendable {
     public var jpegQuality: Double = 0.7
     /// Send at least one frame this often even when nothing changed (s).
     public var heartbeat: Double = 1.0
-    /// Let the model see Mini-Skydive's own windows (overlay, popover).
+    /// Let the model see MiniSkydive's own windows (overlay, popover).
     public var includeOwnWindows = false
     /// Capture only this app's windows (name, bundle id or pid), at their screen positions.
     public var targetApp: String?

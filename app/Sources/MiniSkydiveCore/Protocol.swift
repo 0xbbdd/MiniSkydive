@@ -118,7 +118,7 @@ public struct SessionCreate: Codable, Equatable, Sendable {
 // MARK: - Live mode (README: Live mode)
 
 /// Live backends the app may start. Untested ones (the Qwen Omni stub) and
-/// the offline fake stay reachable from `mini-skydive-client` for development only.
+/// the offline fake stay reachable from `miniskydive-client` for development only.
 public enum LiveProviders {
     public static let appDefault = "skydive:silero-vad+qwen3-asr"
     public static let appVendors: Set<String> = ["skydive", "qwen4", "deepseek", "gemini-live", "gemini", "openai-realtime", "realtime", "openai"]
@@ -441,7 +441,7 @@ public struct ErrorEvent: Codable, Equatable, Sendable {
 public enum MiniSkydive {
     public static let version = "0.2.0"
     public static let clientName = "Skydive-Agent.app/0.2"
-    /// Value put in kCGEventSourceUserData on every event Mini-Skydive posts, so the
+    /// Value put in kCGEventSourceUserData on every event MiniSkydive posts, so the
     /// listen-only tap can tell agent input from user input. Same as the Python core.
     public static let eventTag: Int64 = 0x05C7_D1FE
     public static let defaultBrainURL = "ws://127.0.0.1:8790/v1/session"

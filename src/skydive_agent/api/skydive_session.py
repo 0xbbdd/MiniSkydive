@@ -1,4 +1,4 @@
-"""Mini-Skydive Protocol v1 WebSocket bridge (`/v1/session`) for Mini-Skydive.app.
+"""MiniSkydive Protocol v1 WebSocket bridge (`/v1/session`) for MiniSkydive.app.
 
 Connects the native macOS Swift App shell (ScreenCaptureKit + MicStreamer + native
 Quartz/AX Executor + floating Buddy/HUD overlay) directly to `SkyDiveRuntime`:
@@ -133,7 +133,7 @@ def translate_command_to_skydive(
     coord_space: str = "normalized",
     model_frame: ScreenFrame | None = None,
 ) -> tuple[str | None, dict[str, Any] | None]:
-    """Translate an ActionCommand into Mini-Skydive Swift CommandParser grammar.
+    """Translate an ActionCommand into MiniSkydive Swift CommandParser grammar.
 
     Returns `(wire_line, target_dict)`. `wire_line` is `None` for verbs that should be
     handled locally on the brain side (e.g. `open_app`, `noop`).

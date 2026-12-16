@@ -159,7 +159,7 @@ struct SettingsView: View {
             Toggle(isOn: $state.autoStartBrain) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Start local runtime automatically")
-                    Text("When nothing answers at a local URL, Mini-Skydive starts its backend automatically.")
+                    Text("When nothing answers at a local URL, MiniSkydive starts its backend automatically.")
                         .font(T.callout).foregroundStyle(P.ink2)
                 }
             }
@@ -254,7 +254,7 @@ struct SettingsView: View {
             Section(header: FormHeader("Voice")) {
                 LabeledContent("Microphone") { Text("System default").foregroundStyle(P.ink2) }
                 LabeledContent("Listening mode") { Text("24/7 Always-On Voice Activity").foregroundStyle(P.ink2) }
-                Text("Mini-Skydive listens continuously while Live is enabled — just speak and it acts immediately. Press ⌃Space anytime to mute.").font(T.callout).foregroundStyle(P.ink2)
+                Text("MiniSkydive listens continuously while Live is enabled — just speak and it acts immediately. Press ⌃Space anytime to mute.").font(T.callout).foregroundStyle(P.ink2)
             }
         }
     }
@@ -265,7 +265,7 @@ struct SettingsView: View {
                 HStack(spacing: 12) {
                     DropMark(size: 36)
                     VStack(alignment: .leading) {
-                        Text("Mini-Skydive").font(T.title)
+                        Text("MiniSkydive").font(T.title)
                         Text("You Speak, I Act — An open-source Skydive style desktop agent.").font(T.callout).foregroundStyle(P.ink2)
                     }
                 }

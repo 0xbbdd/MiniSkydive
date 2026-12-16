@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Mini-Skydive orbital ring silhouette used across app icons and indicators.
+/// MiniSkydive orbital ring silhouette used across app icons and indicators.
 public struct DropShape: Shape {
     public init() {}
     public func path(in rect: CGRect) -> Path {
@@ -9,7 +9,7 @@ public struct DropShape: Shape {
     }
 }
 
-/// Accent color resolver for Mini-Skydive status phases (`Action`, `Planning`, `Search`, `Tool`, `Listening`).
+/// Accent color resolver for MiniSkydive status phases (`Action`, `Planning`, `Search`, `Tool`, `Listening`).
 public func miniSkydivePhaseColor(state: BuddyState, text: String) -> Color {
     let lower = text.lowercased()
     if lower.contains("plan") || state == .thinking {
@@ -33,7 +33,7 @@ public func miniSkydivePhaseColor(state: BuddyState, text: String) -> Color {
     }
 }
 
-/// Compact animated orbital emblem rendered inside the Mini-Skydive Dynamic Island HUD.
+/// Compact animated orbital emblem rendered inside the MiniSkydive Dynamic Island HUD.
 public struct BuddyView: View {
     public let state: BuddyState
     public var micLevel: Double = 0
@@ -107,7 +107,7 @@ public struct BuddyView: View {
     }
 }
 
-/// Mini-Skydive Obsidian Dynamic Island status dock (anchored top-center, never chases cursor).
+/// MiniSkydive Obsidian Dynamic Island status dock (anchored top-center, never chases cursor).
 public struct LabelPill: View {
     public let state: BuddyState
     public let text: String
@@ -131,7 +131,7 @@ public struct LabelPill: View {
             BuddyView(state: state, micLevel: micLevel, time: time, phaseText: displayWord)
 
             HStack(spacing: 6) {
-                Text("Mini-Skydive")
+                Text("MiniSkydive")
                     .font(.system(size: 11.5, weight: .semibold, design: .rounded))
                     .foregroundStyle(Color.white.opacity(0.88))
 
@@ -154,7 +154,7 @@ public struct LabelPill: View {
                 .frame(width: 20, height: 20)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Stop Mini-Skydive")
+            .accessibilityLabel("Stop MiniSkydive")
         }
         .padding(.leading, 8)
         .padding(.trailing, 7)
@@ -178,7 +178,7 @@ public struct LabelPill: View {
         )
         .fixedSize()
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("Mini-Skydive, \(displayWord)")
+        .accessibilityLabel("MiniSkydive, \(displayWord)")
     }
 }
 
@@ -233,7 +233,7 @@ public struct ConfirmPill: View {
         .overlay(Capsule().stroke(Theme.Palette.hold.opacity(0.65), lineWidth: 1.0))
         .fixedSize()
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Mini-Skydive wants to \(summary.lowercased()) in \(secs) seconds")
+        .accessibilityLabel("MiniSkydive wants to \(summary.lowercased()) in \(secs) seconds")
         .accessibilityAction(named: "Cancel", onCancel)
         .accessibilityAction(named: "Run Now", onApprove)
     }
@@ -253,7 +253,7 @@ struct PillTextButton: ButtonStyle {
     }
 }
 
-/// Sleek Obsidian Glass notification card anchored directly beneath the Mini-Skydive Island (no comic tail).
+/// Sleek Obsidian Glass notification card anchored directly beneath the MiniSkydive Island (no comic tail).
 public struct SpeechBubble: View {
     public let bubble: BuddyModel.Bubble
     public let time: Double
@@ -278,7 +278,7 @@ public struct SpeechBubble: View {
                     .fill(accent)
                     .frame(width: 5.5, height: 5.5)
                     .shadow(color: accent.opacity(0.8), radius: 3)
-                Text(isTranscript ? "LIVE VOICE" : "MINI-SKYDIVE")
+                Text(isTranscript ? "LIVE VOICE" : "MINISKYDIVE")
                     .font(.system(size: 9.5, weight: .bold, design: .monospaced))
                     .foregroundStyle(accent)
                 Spacer(minLength: 0)

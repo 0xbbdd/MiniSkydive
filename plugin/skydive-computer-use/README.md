@@ -1,6 +1,6 @@
-# Mini-Skydive Computer Use — Portable Plugin & Universal Skill
+# MiniSkydive Computer Use — Portable Plugin & Universal Skill
 
-Package of **Mini-Skydive**'s native macOS desktop control capabilities as a standard **MCP Stdio Server (`skydive-agent-mcp`)** + **Universal Agent Skill (`SKILL.md`)** + **Antigravity Plugin (`plugin.json`)**.
+Package of **MiniSkydive**'s native macOS desktop control capabilities as a standard **MCP Stdio Server (`skydive-agent-mcp`)** + **Universal Agent Skill (`SKILL.md`)** + **Antigravity Plugin (`plugin.json`)**.
 
 Works across **Antigravity**, **Codex CLI**, **Claude Code**, and **any MCP-compatible agent harness**.
 

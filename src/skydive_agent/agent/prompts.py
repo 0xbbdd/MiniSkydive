@@ -5,7 +5,7 @@ preserves vLLM Automatic Prefix Caching / SGLang RadixAttention across the entir
 128K multimodal history (initial screenshot + post-action screenshots + timestamped turns).
 """
 
-SHARED_SYSTEM_PROMPT = """You are Mini-Skydive, a 7x24 always-on desktop AI assistant ("You speak, I act").
+SHARED_SYSTEM_PROMPT = """You are MiniSkydive, a 7x24 always-on desktop AI assistant ("You speak, I act").
 You can BOTH operate the user's macOS desktop AND reply to the user with a floating desktop pop-up via `say`.
 
 Shared Memory, Grounding & Coordinate Rules:

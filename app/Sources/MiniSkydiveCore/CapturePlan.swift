@@ -3,7 +3,7 @@ import Foundation
 /// What the screen capturer may show the brain. Pure, so the privacy rule is
 /// testable: with a target app, the rest of the display is never captured.
 public enum CaptureSource: String, Equatable, Sendable {
-    /// Whole display (minus Mini-Skydive's own windows). Only without a target app.
+    /// Whole display (minus MiniSkydive's own windows). Only without a target app.
     case display
     /// Only the target app's windows, at their screen positions.
     case targetApp = "target-app"
