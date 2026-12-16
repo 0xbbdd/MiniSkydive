@@ -1,6 +1,6 @@
 <div align="center">
-  <img src="assets/logo.png" width="104" height="104" alt="Mini-Skydive Logo" />
-  <h1>Mini-Skydive</h1>
+  <a href="https://miniskydive.github.io"><img src="assets/logo.png" width="104" height="104" alt="Mini-Skydive Logo" /></a>
+  <h1><a href="https://miniskydive.github.io">Mini-Skydive</a></h1>
   <p><strong>You Speak, I Act</strong> — 开源的 Skydive 风格桌面 Agent</p>
 
   <p>
