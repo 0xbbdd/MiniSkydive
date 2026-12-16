@@ -4,7 +4,7 @@
   <p><strong>You Speak, I Act</strong> — 开源的 Skydive 风格桌面 Agent</p>
 
   <p>
-    <a href="#快速开始"><img src="https://img.shields.io/badge/App-macOS%2014%2B-0ea5e9?style=flat-square&logo=apple&logoColor=white" alt="macOS App" /></a>
+    <a href="https://github.com/MiG-NJU/MiniSkydive/releases/latest"><img src="https://img.shields.io/badge/App-macOS%2014%2B%20(.dmg)-0ea5e9?style=flat-square&logo=apple&logoColor=white" alt="macOS App (.dmg)" /></a>
     <a href="plugin/skydive-computer-use"><img src="https://img.shields.io/badge/Plugin-MCP%20Server-7c3aed?style=flat-square" alt="MCP Plugin" /></a>
     <a href="plugin/skydive-computer-use/skills/skydive-computer-use/SKILL.md"><img src="https://img.shields.io/badge/Skill-SKILL.md-10b981?style=flat-square" alt="Universal Skill" /></a>
     <a href="#开放模型配置url--model--token"><img src="https://img.shields.io/badge/API-OpenAI--Compatible-334155?style=flat-square" alt="OpenAI-Compatible API" /></a>
@@ -69,7 +69,13 @@ curl -X POST http://127.0.0.1:8790/v1/config \
 
 ## 快速开始
 
-**环境要求：** macOS 14+（推荐 Apple Silicon）、Xcode Command Line Tools（`xcode-select --install`）、Python 3.11+（或 `uv`），以及任意**支持视觉输入**的 OpenAI 兼容大模型 API（语音默认由本地内置 `SenseVoice-Small int8` 驱动，也支持单独配置远程 ASR API Key）。
+**方式一 · 直接下载 macOS `.dmg` 安装包（Apple Silicon，macOS 14+）**
+
+前往 [GitHub Releases](https://github.com/MiG-NJU/MiniSkydive/releases/latest) 直接下载 [**`Mini-Skydive-macOS-arm64.dmg`**](https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/Mini-Skydive-macOS-arm64.dmg)，将 `Mini-Skydive.app` 拖入 **应用程序（Applications）** 打开，在菜单栏界面填入任意 OpenAI 兼容**视觉大模型**的 URL / Model / API Key 即可使用（语音识别默认内置本地 `SenseVoice-Small int8`，免配 ASR Key）。
+
+**方式二 · 从源码编译运行**
+
+**环境要求：** macOS 14+（推荐 Apple Silicon）、Xcode Command Line Tools（`xcode-select --install`）、Python 3.11+（或 `uv`），以及任意**支持视觉输入**的 OpenAI 兼容大模型 API。
 
 ```bash
 git clone https://github.com/MiG-NJU/MiniSkydive.git
@@ -85,7 +91,7 @@ cp .env.example .env.local
 ./start_app.sh
 ```
 
-> 首次启动请在 **系统设置 → 隐私与安全性** 中授予 `Mini-Skydive` 的 **麦克风**、**辅助功能** 和 **屏幕录制** 权限。
+> 首次启动请在 **系统设置 → 隐私与安全性** 中授予 `Mini-Skydive` 的 **麦克风**、**辅助功能** 和 **屏幕录制** 权限。（如通过 `.dmg` 首次打开遇到系统未签名提示，右键点击 App 选择 **打开** 即可。）
 
 <br />
 

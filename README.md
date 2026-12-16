@@ -4,7 +4,7 @@
   <p><strong>You Speak, I Act</strong> — An open-source Skydive style desktop agent</p>
 
   <p>
-    <a href="#quick-start"><img src="https://img.shields.io/badge/App-macOS%2014%2B-0ea5e9?style=flat-square&logo=apple&logoColor=white" alt="macOS App" /></a>
+    <a href="https://github.com/MiG-NJU/MiniSkydive/releases/latest"><img src="https://img.shields.io/badge/App-macOS%2014%2B%20(.dmg)-0ea5e9?style=flat-square&logo=apple&logoColor=white" alt="macOS App (.dmg)" /></a>
     <a href="plugin/skydive-computer-use"><img src="https://img.shields.io/badge/Plugin-MCP%20Server-7c3aed?style=flat-square" alt="MCP Plugin" /></a>
     <a href="plugin/skydive-computer-use/skills/skydive-computer-use/SKILL.md"><img src="https://img.shields.io/badge/Skill-SKILL.md-10b981?style=flat-square" alt="Universal Skill" /></a>
     <a href="#open-api-configuration-url-model--token"><img src="https://img.shields.io/badge/API-OpenAI--Compatible-334155?style=flat-square" alt="OpenAI-Compatible API" /></a>
@@ -69,7 +69,13 @@ curl -X POST http://127.0.0.1:8790/v1/config \
 
 ## Quick Start
 
-**Requirements:** macOS 14+ (Apple Silicon recommended), Xcode Command Line Tools (`xcode-select --install`), Python 3.11+ (or `uv`), and any OpenAI-compatible **vision-capable** LLM API (speech recognition runs locally out of the box via built-in `SenseVoice-Small int8`, with optional remote ASR API key support).
+**Option 1 · macOS `.dmg` Installer (Apple Silicon, macOS 14+)**
+
+Download [**`Mini-Skydive-macOS-arm64.dmg`**](https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/Mini-Skydive-macOS-arm64.dmg) from [GitHub Releases](https://github.com/MiG-NJU/MiniSkydive/releases/latest), drag `Mini-Skydive.app` into **Applications**, launch it, and enter your OpenAI-compatible **Vision LLM** URL, Model, and API Key in the menu bar UI (speech recognition runs locally out of the box via built-in `SenseVoice-Small int8`).
+
+**Option 2 · Build &amp; Run from Source**
+
+**Requirements:** macOS 14+ (Apple Silicon recommended), Xcode Command Line Tools (`xcode-select --install`), Python 3.11+ (or `uv`), and any OpenAI-compatible **vision-capable** LLM API.
 
 ```bash
 git clone https://github.com/MiG-NJU/MiniSkydive.git
@@ -85,7 +91,7 @@ cp .env.example .env.local
 ./start_app.sh
 ```
 
-> On first launch, grant `Mini-Skydive` **Microphone**, **Accessibility**, and **Screen Recording** permissions in *System Settings → Privacy &amp; Security*.
+> On first launch, grant `Mini-Skydive` **Microphone**, **Accessibility**, and **Screen Recording** permissions in *System Settings → Privacy &amp; Security*. (For ad-hoc signed `.dmg` builds, right-click → **Open** on first launch if macOS Gatekeeper prompts.)
 
 <br />
 
