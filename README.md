@@ -16,10 +16,10 @@
 </div>
 
 <p align="center">
-  <a href="https://youtu.be/qmbuZ-vZGl4"><img src="assets/demo.gif" alt="MiniSkydive Live Demo" width="100%" /></a>
+  [<a href="https://miniskydive.github.io">🌐 Project Homepage</a>] &nbsp;|&nbsp; [<a href="https://youtu.be/qmbuZ-vZGl4">📽️ MiniSkydive Demo Show! Watch on YouTube 🔥</a>]
 </p>
 <p align="center">
-  [<a href="https://youtu.be/qmbuZ-vZGl4">📽️ MiniSkydive Demo Show! Watch on YouTube 🔥</a>]
+  <a href="https://youtu.be/qmbuZ-vZGl4"><img src="assets/demo.gif" alt="MiniSkydive Live Demo" width="100%" /></a>
 </p>
 
 <br />
