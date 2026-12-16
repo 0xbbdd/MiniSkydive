@@ -475,37 +475,59 @@ struct PopoverView: View {
 
             Divider().opacity(0.35)
 
-            Text("SPEECH / ASR")
-                .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                .foregroundStyle(.secondary)
+            HStack {
+                Text("SPEECH / ASR")
+                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Picker("", selection: $state.asrMode) {
+                    Text("Built-in Local").tag("local")
+                    Text("Remote API").tag("http")
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .controlSize(.small)
+                .frame(width: 196)
+            }
 
-            Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 6) {
-                GridRow {
-                    Text("ASR URL").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
-                    TextField("https://asr.example.com/v1/audio/transcriptions", text: $state.asrEndpoint)
-                        .textFieldStyle(.roundedBorder)
-                        .font(.system(size: 11.5, design: .monospaced))
+            if state.asrMode == "local" {
+                HStack(spacing: 6) {
+                    Image(systemName: "waveform.circle.fill")
+                        .font(.system(size: 12))
+                        .foregroundStyle(P.landed)
+                    Text("SenseVoice-Small int8 · On-device streaming (~20ms, no API key needed)")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
                 }
-                GridRow {
-                    Text("ASR Model").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
-                    TextField("your-asr-model", text: $state.asrModel)
-                        .textFieldStyle(.roundedBorder)
-                        .font(.system(size: 11.5, design: .monospaced))
-                }
-                GridRow {
-                    Text("ASR Key").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
-                    HStack(spacing: 6) {
-                        SecureField(state.hasSavedASRToken ? "Saved (paste to replace)" : "sk-... (independent ASR key)", text: $state.asrTokenInput)
+            } else {
+                Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 6) {
+                    GridRow {
+                        Text("ASR URL").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+                        TextField("https://api.siliconflow.cn/v1/audio/transcriptions", text: $state.asrEndpoint)
                             .textFieldStyle(.roundedBorder)
                             .font(.system(size: 11.5, design: .monospaced))
-                        if state.hasSavedASRToken {
-                            Image(systemName: "checkmark.circle.fill")
-                                .font(.system(size: 11))
-                                .foregroundStyle(P.landed)
-                            Button("Clear") { state.clearASRToken() }
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(.secondary)
-                                .buttonStyle(.plain)
+                    }
+                    GridRow {
+                        Text("ASR Model").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+                        TextField("FunAudioLLM/SenseVoiceSmall", text: $state.asrModel)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 11.5, design: .monospaced))
+                    }
+                    GridRow {
+                        Text("ASR Key").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+                        HStack(spacing: 6) {
+                            SecureField(state.hasSavedASRToken ? "Saved (paste to replace)" : "sk-... (independent ASR key)", text: $state.asrTokenInput)
+                                .textFieldStyle(.roundedBorder)
+                                .font(.system(size: 11.5, design: .monospaced))
+                            if state.hasSavedASRToken {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(P.landed)
+                                Button("Clear") { state.clearASRToken() }
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(.secondary)
+                                    .buttonStyle(.plain)
+                            }
                         }
                     }
                 }

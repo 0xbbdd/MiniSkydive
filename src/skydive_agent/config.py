@@ -78,9 +78,10 @@ class VADConfig:
 
 @dataclass
 class ASRConfig:
-    mode: str = "http"  # http (OpenAI-compatible /v1/audio/transcriptions) | ws | mock
+    mode: str = "local"  # local (built-in SenseVoice-Small int8) | http (remote OpenAI-compatible) | ws | auto | mock
     endpoint: str = "http://127.0.0.1:8001/v1/audio/transcriptions"
-    model: str = "Qwen/Qwen3-ASR-1.7B"
+    model: str = "FunAudioLLM/SenseVoiceSmall"
+    local_model_dir: str = ""
     api_key_env: str = "SKYDIVE_ASR_TOKEN"
     api_key_value: str = ""
     api_key_cleared: bool = False
@@ -174,8 +175,10 @@ def load_config(path: str | Path | None = None) -> AppConfig:
         or os.environ.get("OPENAI_API_KEY")
     ):
         cfg.llm.api_key_value = v
-    if v := os.environ.get("SKYDIVE_DS_ASR_MODE"):
+    if v := (os.environ.get("SKYDIVE_ASR_MODE") or os.environ.get("SKYDIVE_DS_ASR_MODE")):
         cfg.asr.mode = v
+    if v := os.environ.get("SKYDIVE_LOCAL_ASR_DIR"):
+        cfg.asr.local_model_dir = v
     if v := (os.environ.get("SKYDIVE_ASR_URL") or os.environ.get("SKYDIVE_DS_ASR_ENDPOINT")):
         cfg.asr.endpoint = v
     if v := (os.environ.get("SKYDIVE_ASR_MODEL") or os.environ.get("SKYDIVE_DS_ASR_MODEL")):

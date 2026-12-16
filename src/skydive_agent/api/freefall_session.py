@@ -908,10 +908,13 @@ class FreefallAppSession:
             self.live_on = True
             self._watch_paused_by_escape = False
             self.runtime.vad.reset()
+            if hasattr(self.runtime.asr, "prewarm"):
+                asyncio.create_task(self._prewarm_asr())
+            asr_label = getattr(self.runtime.asr, "name", self.runtime.cfg.asr.model.split("/")[-1])
             await self.emit(
                 "live.state",
                 on=True,
-                provider=f"skydive:{self.runtime.vad.backend_name}+{self.runtime.cfg.asr.model.split('/')[-1]}",
+                provider=f"skydive:{self.runtime.vad.backend_name}+{asr_label}",
                 fps=1.0,
             )
             await self.set_label("Listening")
@@ -1016,6 +1019,12 @@ class FreefallAppSession:
         self._last_watch_at = now
         print(f"[WATCH] Screen changed {ratio * 100:.1f}% (seq={self.latest_app_seq}) -> fast check", flush=True)
         await self.runtime.submit_screen_watch(self.latest_app_frame, change_ratio=ratio, wait=False)
+
+    async def _prewarm_asr(self) -> None:
+        try:
+            await self.runtime.asr.prewarm()  # type: ignore[attr-defined]
+        except Exception as exc:
+            print(f"[ASR] Background prewarm warning: {exc}", flush=True)
 
     def _on_global_esc(self, is_double: bool) -> None:
         """Called on the asyncio loop when the user presses physical Esc on macOS."""

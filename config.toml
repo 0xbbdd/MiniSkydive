@@ -46,10 +46,11 @@ partial_min_ms = 300
 partial_interval_ms = 250
 
 [asr]
-# OpenAI-compatible /v1/audio/transcriptions endpoint
-mode = "http"  # http | ws | mock
-endpoint = "http://127.0.0.1:8001/v1/audio/transcriptions"
-model = "your-asr-model"
+# Built-in on-device SenseVoice-Small int8 (`local`, ~20ms streaming, zero API key needed)
+# Switch to `http` (or toggle in App UI) anytime to use a remote OpenAI-compatible ASR API with its own key.
+mode = "local"  # local | http | ws | auto | mock
+endpoint = "https://api.siliconflow.cn/v1/audio/transcriptions"
+model = "FunAudioLLM/SenseVoiceSmall"
 api_key_env = "SKYDIVE_ASR_TOKEN"
 language = ""
 

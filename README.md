@@ -48,23 +48,28 @@ Bring **any OpenAI-compatible Vision LLM and ASR endpoint**. Configure your **AP
 | **Runtime HTTP API** | Live-switch without restarting via `GET` / `POST http://127.0.0.1:8790/v1/config` |
 
 ```bash
-# Example: live-update API URL, Model, and Token at runtime
+# Example: live-update Vision LLM (and optional remote ASR) at runtime
 curl -X POST http://127.0.0.1:8790/v1/config \
   -H "Content-Type: application/json" \
   -d '{
     "url": "https://api.example.com/v1",
     "model": "your-vision-model",
-    "token": "sk-your-api-token",
-    "asr_url": "https://asr.example.com/v1/audio/transcriptions",
-    "asr_model": "your-asr-model"
+    "token": "sk-your-vision-llm-api-key",
+    "asr": {
+      "mode": "local"
+    }
   }'
 ```
+
+> **Model Requirements:**
+> - **Vision Reasoning LLM**: Must support **vision / image input** (`image_url` via OpenAI-compatible `/v1/chat/completions`).
+> - **Speech Recognition (ASR)**: Ships with **built-in on-device streaming ASR (`SenseVoice-Small int8`)** enabled by default (~20 ms partial latency, zero ASR API key required, auto-cached on first run). You can also switch to **Remote API** anytime in the App UI with an **independent ASR API key** (e.g. `FunAudioLLM/SenseVoiceSmall` on [SiliconFlow](https://cloud.siliconflow.cn)).
 
 <br />
 
 ## Quick Start
 
-**Requirements:** macOS 14+ (Apple Silicon recommended), Xcode Command Line Tools (`xcode-select --install`), Python 3.11+ (or `uv`), and any OpenAI-compatible Vision LLM + ASR API endpoint.
+**Requirements:** macOS 14+ (Apple Silicon recommended), Xcode Command Line Tools (`xcode-select --install`), Python 3.11+ (or `uv`), and any OpenAI-compatible **vision-capable** LLM API (speech recognition runs locally out of the box via built-in `SenseVoice-Small int8`, with optional remote ASR API key support).
 
 ```bash
 git clone https://github.com/MiG-NJU/MiniSkydive.git

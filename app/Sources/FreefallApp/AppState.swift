@@ -51,6 +51,7 @@ final class AppState: ObservableObject {
     }
     @Published var brainURL: String { didSet { defaults.set(brainURL, forKey: "brainURL") } }
     @Published var llmBaseURL: String { didSet { defaults.set(llmBaseURL, forKey: "llmBaseURL") } }
+    @Published var asrMode: String { didSet { defaults.set(asrMode, forKey: "asrMode") } }
     @Published var asrEndpoint: String { didSet { defaults.set(asrEndpoint, forKey: "asrEndpoint") } }
     @Published var asrModel: String { didSet { defaults.set(asrModel, forKey: "asrModel") } }
     @Published var provider: String { didSet { defaults.set(provider, forKey: "provider") } }
@@ -111,8 +112,9 @@ final class AppState: ObservableObject {
         mode = .drive
         brainURL = d.string(forKey: "brainURL") ?? "ws://127.0.0.1:8790/v1/session"
         llmBaseURL = d.string(forKey: "llmBaseURL") ?? "http://127.0.0.1:8000/v1"
-        asrEndpoint = d.string(forKey: "asrEndpoint") ?? "http://127.0.0.1:8001/v1/audio/transcriptions"
-        asrModel = d.string(forKey: "asrModel") ?? "your-asr-model"
+        asrMode = d.string(forKey: "asrMode") ?? "local"
+        asrEndpoint = d.string(forKey: "asrEndpoint") ?? "https://api.siliconflow.cn/v1/audio/transcriptions"
+        asrModel = d.string(forKey: "asrModel") ?? "FunAudioLLM/SenseVoiceSmall"
         let savedProvider = d.string(forKey: "provider") ?? "OpenAI-Compatible"
         provider = savedProvider.lowercased() == "deepseek" ? "OpenAI-Compatible" : savedProvider
         model = d.string(forKey: "model") ?? ""
@@ -160,6 +162,11 @@ final class AppState: ObservableObject {
             out["SKYDIVE_MODEL"] = m
             out["SKYDIVE_DS_LLM_MODEL"] = m
         }
+        let amode = asrMode.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !amode.isEmpty {
+            out["SKYDIVE_ASR_MODE"] = amode
+            out["SKYDIVE_DS_ASR_MODE"] = amode
+        }
         let asrURL = asrEndpoint.trimmingCharacters(in: .whitespacesAndNewlines)
         if !asrURL.isEmpty {
             out["SKYDIVE_ASR_URL"] = asrURL
@@ -198,6 +205,9 @@ final class AppState: ObservableObject {
                 }
                 if let hasK = (llm?["has_api_key"] as? Bool) ?? (json["has_token"] as? Bool) {
                     self.hasSavedLLMToken = hasK || KeychainStore.has(account: "SKYDIVE_API_TOKEN") || KeychainStore.has(account: "SKYDIVE_LLM_API_KEY") || KeychainStore.has(account: "SKYDIVE_DS_LLM_API_KEY")
+                }
+                if let amode = asr?["mode"] as? String, !amode.isEmpty {
+                    self.asrMode = (amode.lowercased() == "local") ? "local" : "http"
                 }
                 if let au = asr?["endpoint"] as? String, !au.isEmpty {
                     self.asrEndpoint = au
@@ -259,6 +269,7 @@ final class AppState: ObservableObject {
             llmPayload["api_key"] = k
         }
         var asrPayload: [String: Any] = [
+            "mode": asrMode == "local" ? "local" : "http",
             "endpoint": asrEndpoint.trimmingCharacters(in: .whitespacesAndNewlines),
             "model": asrModel.trimmingCharacters(in: .whitespacesAndNewlines),
         ]

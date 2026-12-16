@@ -71,11 +71,14 @@ check_services() {
   if curl -sS --max-time 2 "${llm_root}/_dedup_health" >/dev/null 2>&1; then
     echo "[OK] Session-isolated Image-Dedup Proxy active on ${llm_root}"
   fi
-  if [[ "$ASR_URL" == http://127.0.0.1:* ]]; then
+  local asr_mode="${SKYDIVE_ASR_MODE:-${SKYDIVE_DS_ASR_MODE:-local}}"
+  if [ "$asr_mode" = "local" ]; then
+    echo "[OK] Built-in local streaming ASR enabled (SenseVoice-Small int8, on-device)"
+  elif [[ "$ASR_URL" == http://127.0.0.1:* ]]; then
     if nc -z 127.0.0.1 "${PORT_ASR}" 2>/dev/null; then
-      echo "[OK] ASR endpoint reachable on ${ASR_URL}"
+      echo "[OK] Remote ASR endpoint reachable on ${ASR_URL}"
     else
-      echo "[WARN] ASR port 127.0.0.1:${PORT_ASR} is not listening (voice ASR unavailable; text still works)"
+      echo "[WARN] Remote ASR port 127.0.0.1:${PORT_ASR} is not listening (switch to local ASR in Settings or start remote ASR)"
     fi
   else
     echo "[OK] Configured remote ASR endpoint: ${ASR_URL}"

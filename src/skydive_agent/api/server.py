@@ -149,10 +149,18 @@ def create_app(cfg: AppConfig | None = None, *, runtime: SkyDiveRuntime | None =
 
     @asynccontextmanager
     async def lifespan(_app: Starlette):
+        if hasattr(rt.asr, "prewarm"):
+            asyncio.create_task(_safe_prewarm(rt.asr))
         try:
             yield
         finally:
             await sessions.aclose_all()
+
+    async def _safe_prewarm(asr_obj: Any) -> None:
+        try:
+            await asr_obj.prewarm()
+        except Exception as exc:
+            print(f"[ASR] Startup prewarm warning: {exc}", flush=True)
 
     async def health(req: Request) -> JSONResponse:
         target = sessions.get(_extract_session_id(req))
@@ -244,6 +252,8 @@ def create_app(cfg: AppConfig | None = None, *, runtime: SkyDiveRuntime | None =
                 val = asr_in["api_key"].strip()
                 r.cfg.asr.api_key_value = val
                 r.cfg.asr.api_key_cleared = val == ""
+        if rt.cfg.asr.mode.strip().lower() == "local" and hasattr(rt.asr, "prewarm"):
+            asyncio.create_task(_safe_prewarm(rt.asr))
         return await get_config(req)
 
     async def list_sessions(_req: Request) -> JSONResponse:

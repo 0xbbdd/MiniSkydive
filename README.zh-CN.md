@@ -48,23 +48,28 @@
 | **运行时 HTTP 接口** | 无需重启，通过 `GET` / `POST http://127.0.0.1:8790/v1/config` 动态热切换 |
 
 ```bash
-# 示例：运行时动态修改 API URL、Model 与 Token
+# 示例：运行时动态修改视觉推理模型（及可选远程 ASR）配置
 curl -X POST http://127.0.0.1:8790/v1/config \
   -H "Content-Type: application/json" \
   -d '{
     "url": "https://api.example.com/v1",
     "model": "your-vision-model",
-    "token": "sk-your-api-token",
-    "asr_url": "https://asr.example.com/v1/audio/transcriptions",
-    "asr_model": "your-asr-model"
+    "token": "sk-your-vision-llm-api-key",
+    "asr": {
+      "mode": "local"
+    }
   }'
 ```
+
+> **模型配置说明：**
+> - **视觉推理大模型**：所选模型**必须支持视觉/图像输入**（兼容 OpenAI `/v1/chat/completions` 的 `image_url` 多模态格式）。
+> - **语音识别模型（ASR）**：**默认内置本地 `SenseVoice-Small int8` 流式语音模型**（本机 CPU 约 `20 ms` 实时切片、零 API Key 开箱即用、首次运行自动缓存）；同时支持在 App 界面随时切换为 **Remote API** 并单独配置独立 ASR Key（如在 [硅基流动 SiliconFlow](https://cloud.siliconflow.cn) 获取 `FunAudioLLM/SenseVoiceSmall` 的 API Key）。
 
 <br />
 
 ## 快速开始
 
-**环境要求：** macOS 14+（推荐 Apple Silicon）、Xcode Command Line Tools（`xcode-select --install`）、Python 3.11+（或 `uv`），以及任意可用的 OpenAI 兼容视觉大模型与 ASR 接口。
+**环境要求：** macOS 14+（推荐 Apple Silicon）、Xcode Command Line Tools（`xcode-select --install`）、Python 3.11+（或 `uv`），以及任意**支持视觉输入**的 OpenAI 兼容大模型 API（语音默认由本地内置 `SenseVoice-Small int8` 驱动，也支持单独配置远程 ASR API Key）。
 
 ```bash
 git clone https://github.com/MiG-NJU/MiniSkydive.git

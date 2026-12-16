@@ -16,6 +16,7 @@ dependencies = [
     "pillow>=10.0",
     "pydantic>=2.6",
     "python-multipart>=0.0.9",
+    "sherpa-onnx>=1.10",
     "sounddevice>=0.4.7",
     "starlette>=0.37",
     "uvicorn>=0.29",

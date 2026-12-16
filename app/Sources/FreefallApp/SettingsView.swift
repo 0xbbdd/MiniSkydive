@@ -89,28 +89,40 @@ struct SettingsView: View {
                 }
             }
 
-            Section(header: FormHeader("Speech Recognition / ASR (OpenAI-Compatible)")) {
-                LabeledContent("ASR Endpoint") {
-                    TextField("http://127.0.0.1:8001/v1/audio/transcriptions", text: $state.asrEndpoint)
-                        .font(T.mono).textFieldStyle(.roundedBorder).frame(width: 310)
-                        .onSubmit { state.brainSettingsChanged() }
+            Section(header: FormHeader("Speech Recognition / ASR")) {
+                Picker("ASR Engine", selection: $state.asrMode) {
+                    Text("Built-in Local (SenseVoice-Small int8)").tag("local")
+                    Text("Remote OpenAI-Compatible API").tag("http")
                 }
-                LabeledContent("ASR Model") {
-                    TextField("your-asr-model", text: $state.asrModel)
-                        .font(T.mono).textFieldStyle(.roundedBorder).frame(width: 310)
-                        .onSubmit { state.brainSettingsChanged() }
-                }
-                LabeledContent("ASR API Key") {
-                    HStack(spacing: 8) {
-                        SecureField(state.hasSavedASRToken ? "Saved in Keychain (paste to replace)" : "sk-... (independent ASR key)", text: $state.asrTokenInput)
-                            .font(T.mono).textFieldStyle(.roundedBorder).frame(width: 220)
+                .pickerStyle(.segmented)
+                .onChange(of: state.asrMode) { _, _ in state.brainSettingsChanged() }
+
+                if state.asrMode == "local" {
+                    Text("Runs SenseVoice-Small int8 locally on-device (~20ms partial streaming, zero API key required).")
+                        .font(T.callout).foregroundStyle(P.ink2)
+                } else {
+                    LabeledContent("ASR Endpoint") {
+                        TextField("https://api.siliconflow.cn/v1/audio/transcriptions", text: $state.asrEndpoint)
+                            .font(T.mono).textFieldStyle(.roundedBorder).frame(width: 310)
                             .onSubmit { state.brainSettingsChanged() }
-                        if state.hasSavedASRToken {
-                            Image(systemName: "checkmark.circle.fill").foregroundStyle(P.landed)
-                                .help("ASR API Key saved in login Keychain")
-                            Button("Clear") { state.clearASRToken() }
-                                .buttonStyle(.borderless)
-                                .font(T.caption)
+                    }
+                    LabeledContent("ASR Model") {
+                        TextField("FunAudioLLM/SenseVoiceSmall", text: $state.asrModel)
+                            .font(T.mono).textFieldStyle(.roundedBorder).frame(width: 310)
+                            .onSubmit { state.brainSettingsChanged() }
+                    }
+                    LabeledContent("ASR API Key") {
+                        HStack(spacing: 8) {
+                            SecureField(state.hasSavedASRToken ? "Saved in Keychain (paste to replace)" : "sk-... (independent ASR key)", text: $state.asrTokenInput)
+                                .font(T.mono).textFieldStyle(.roundedBorder).frame(width: 220)
+                                .onSubmit { state.brainSettingsChanged() }
+                            if state.hasSavedASRToken {
+                                Image(systemName: "checkmark.circle.fill").foregroundStyle(P.landed)
+                                    .help("ASR API Key saved in login Keychain")
+                                Button("Clear") { state.clearASRToken() }
+                                    .buttonStyle(.borderless)
+                                    .font(T.caption)
+                            }
                         }
                     }
                 }
