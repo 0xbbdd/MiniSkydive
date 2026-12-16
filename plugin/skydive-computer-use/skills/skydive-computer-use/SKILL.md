@@ -12,6 +12,7 @@ Use the `skydive-computer-use` MCP server to see and operate the local macOS des
 - **`computer_screenshot`**: Capture the current macOS display as JPEG and inspect its exact pixel dimensions (`W x H`). Always call this first before clicking or typing into an unfamiliar screen state.
 - **`computer_action`**: Execute one or more desktop commands using exact pixel coordinates matching the latest screenshot (`0, 0` = top-left; `W, H` = bottom-right). Returns a fresh post-action screenshot by default (`return_screenshot: true`).
   - Pointer: `move X Y`, `click X Y [left|right|middle]`, `double_click X Y`, `right_click X Y`, `drag X1 Y1 X2 Y2`, `mouse_down X Y`, `mouse_up X Y`, `scroll X Y DX DY`
+  - Screen Overlay (zero-mouse-hijack transparent HUD ink, labels & subtitles): `pen X1 Y1 X2 Y2 ... [color=...] [width=N] [ttl=MS]`, `marker X1 Y1 X2 Y2 ... [color=...] [width=N] [ttl=MS]`, `label X Y "text" [color=...]`, `caption "subtitle" [ttl=MS]`, `clear`
   - Drawing (continuous spline curves on open canvases/whiteboards): `stroke X1 Y1 X2 Y2 ...`, `circle CX CY R [SEGMENTS]`, `ellipse CX CY RX RY [ANGLE]`
   - Keyboard: `type "text"`, `press KEY`, `hotkey KEY+KEY`
   - System / Timing: `open_app "App Name"`, `open_url "https://..."`, `wait MS`

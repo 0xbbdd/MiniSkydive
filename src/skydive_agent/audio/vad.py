@@ -131,6 +131,12 @@ def _locate_silero_onnx(explicit_path: str = "") -> Path:
         if p.is_file():
             return p
         raise FileNotFoundError(f"Silero VAD ONNX not found: {p}")
+    # Check bundled `models/silero_vad.onnx` inside standalone `.app` / package tree first
+    here = Path(__file__).resolve()
+    for parent in here.parents:
+        bundled = parent / "models" / "silero_vad.onnx"
+        if bundled.is_file():
+            return bundled
     spec = importlib.util.find_spec("silero_vad")
     if spec is None or not spec.submodule_search_locations:
         raise FileNotFoundError("silero_vad not installed; run `pip install --no-deps silero-vad`")

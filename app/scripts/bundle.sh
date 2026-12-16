@@ -18,8 +18,8 @@ mkdir -p "$OUT"
 stage="$(mktemp -d "$PWD/$OUT/.bundle.XXXXXXXX")"
 trap 'rm -rf "$stage"' EXIT
 build_with_swiftpm() {
-  echo "==> Building FreefallApp with SwiftPM ($CONFIG)"
-  swift build -c "$CONFIG" --product FreefallApp &&
+  echo "==> Building MiniSkydiveApp with SwiftPM ($CONFIG)"
+  swift build -c "$CONFIG" --product MiniSkydiveApp &&
     BIN="$(swift build -c "$CONFIG" --show-bin-path)"
 }
 
@@ -33,7 +33,7 @@ else
       cat "$stage/swiftpm.log" >&2
     fi
   fi
-  echo "==> Building FreefallApp with swiftc ($CONFIG)"
+  echo "==> Building MiniSkydiveApp with swiftc ($CONFIG)"
   BIN="$stage"
   target="$(uname -m)-apple-macosx14.0"
   SDKROOT="$(xcrun --show-sdk-path)"
@@ -52,24 +52,24 @@ else
     flags+=(-O)
   fi
   shopt -s nullglob
-  for module in FreefallCore FreefallClient; do
+  for module in MiniSkydiveCore MiniSkydiveClient; do
     echo "==> Compiling $module"
     swiftc "${flags[@]}" -module-name "$module" -parse-as-library \
       -emit-module -emit-module-path "$BIN/$module.swiftmodule" \
       -emit-library -static -o "$BIN/lib$module.a" Sources/"$module"/*.swift Sources/"$module"/*/*.swift
   done
-  swiftc "${flags[@]}" -module-name FreefallApp Sources/FreefallApp/*.swift \
-    -L "$BIN" -lFreefallClient -lFreefallCore -framework ScreenCaptureKit \
+  swiftc "${flags[@]}" -module-name MiniSkydiveApp Sources/MiniSkydiveApp/*.swift \
+    -L "$BIN" -lMiniSkydiveClient -lMiniSkydiveCore -framework ScreenCaptureKit \
     -framework AVFoundation -framework ApplicationServices -framework AppKit \
     -framework Carbon -framework Security -framework Metal -framework MetalKit \
-    -framework QuartzCore -framework CoreText -framework NaturalLanguage -o "$BIN/FreefallApp"
+    -framework QuartzCore -framework CoreText -framework NaturalLanguage -o "$BIN/MiniSkydiveApp"
 fi
 
 APP="$OUT/Skydive-Agent.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp "$BIN/FreefallApp" "$APP/Contents/MacOS/Skydive-Agent"
-cp "Resources/Freefall-Info.plist" "$APP/Contents/Info.plist"
+cp "$BIN/MiniSkydiveApp" "$APP/Contents/MacOS/Skydive-Agent"
+cp "Resources/MiniSkydive-Info.plist" "$APP/Contents/Info.plist"
 if [ ! -f "Resources/AppIcon.icns" ] && [ -x "$ROOT/.venv/bin/python" ]; then
   "$ROOT/.venv/bin/python" "scripts/make_icon.py"
 fi
@@ -82,9 +82,9 @@ fi
 printf 'APPL????' > "$APP/Contents/PkgInfo"
 
 if [ -n "$SIGN_ID" ]; then
-  codesign --force --options runtime --timestamp --entitlements "Resources/Freefall.entitlements" --sign "$SIGN_ID" "$APP"
+  codesign --force --options runtime --timestamp --entitlements "Resources/MiniSkydive.entitlements" --sign "$SIGN_ID" "$APP"
 else
-  codesign --force --options runtime --entitlements "Resources/Freefall.entitlements" --sign - "$APP"
+  codesign --force --options runtime --entitlements "Resources/MiniSkydive.entitlements" --sign - "$APP"
 fi
 codesign --verify --strict "$APP"
 plutil -lint "$APP/Contents/Info.plist" >/dev/null

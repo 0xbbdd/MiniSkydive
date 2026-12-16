@@ -2,10 +2,17 @@
 from __future__ import annotations
 
 import os
+import sys
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+
+def _default_user_data_dir() -> Path:
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "Skydive-Agent"
+    return Path.home() / ".local" / "share" / "skydive-agent"
 
 
 @dataclass
@@ -153,10 +160,16 @@ def load_config(path: str | Path | None = None) -> AppConfig:
         for sec in ("server", "llm", "context", "vad", "asr", "agent"):
             if isinstance(raw.get(sec), dict):
                 _apply_section(getattr(cfg, sec), raw[sec])
-        # Resolve relative runs_dir against the config file's folder (critical when launched from .app with cwd=/)
+        # Resolve relative runs_dir safely: never write inside a signed/read-only `.app` bundle or read-only DMG!
         runs_p = Path(cfg.context.runs_dir).expanduser()
         if not runs_p.is_absolute():
-            cfg.context.runs_dir = str((p.parent / runs_p).resolve())
+            in_app_bundle = ".app/Contents/" in p.as_posix()
+            base_dir = _default_user_data_dir() if (in_app_bundle or not os.access(p.parent, os.W_OK)) else p.parent
+            cfg.context.runs_dir = str((base_dir / runs_p).resolve())
+    else:
+        runs_p = Path(cfg.context.runs_dir).expanduser()
+        if not runs_p.is_absolute() and not os.access(Path.cwd(), os.W_OK):
+            cfg.context.runs_dir = str((_default_user_data_dir() / runs_p).resolve())
 
     if v := os.environ.get("SKYDIVE_DS_HOST"):
         cfg.server.host = v

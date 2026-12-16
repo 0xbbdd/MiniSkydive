@@ -257,12 +257,20 @@ class HistoryStore:
         self.session_id = session_id or (
             datetime.now().strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
         )
-        self.session_dir = Path(runs_dir).expanduser() / self.session_id
+        base_runs = Path(runs_dir).expanduser()
+        try:
+            candidate_frames = base_runs / self.session_id / "frames"
+            candidate_frames.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            from ..config import _default_user_data_dir
+
+            base_runs = _default_user_data_dir() / "runs"
+            (base_runs / self.session_id / "frames").mkdir(parents=True, exist_ok=True)
+        self.session_dir = base_runs / self.session_id
         self.frames_dir = self.session_dir / "frames"
         self.history_path = self.session_dir / "history.txt"
         self.events_path = self.session_dir / "events.jsonl"
         self._event_seq = 0
-        self.frames_dir.mkdir(parents=True, exist_ok=True)
         if not self.history_path.exists():
             self._append_line(
                 f"=== SKYDIVE-AGENT SESSION {self.session_id} STARTED AT {format_ts()} ==="

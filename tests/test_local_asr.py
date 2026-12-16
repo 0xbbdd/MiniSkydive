@@ -83,3 +83,16 @@ def test_real_local_sensevoice_if_model_cached() -> None:
     # 0.5s silence returns empty string without error and verifies ONNX session loads cleanly
     ev = asyncio.run(asr.transcribe(b"\x00\x00" * 8000, 16000))
     assert isinstance(ev.text, str) and ev.elapsed_ms < 5000.0
+
+
+def test_app_bundle_config_redirects_runs_dir_outside_readonly_bundle(tmp_path: Path) -> None:
+    from skydive_agent.config import load_config
+
+    bundle_backend = tmp_path / "Mini-Skydive.app" / "Contents" / "Resources" / "backend"
+    bundle_backend.mkdir(parents=True)
+    cfg_file = bundle_backend / "config.toml"
+    cfg_file.write_text('[context]\nruns_dir = "runs"\n', encoding="utf-8")
+
+    cfg = load_config(cfg_file)
+    assert ".app/Contents/" not in Path(cfg.context.runs_dir).as_posix()
+    assert cfg.context.runs_dir.endswith("/runs")

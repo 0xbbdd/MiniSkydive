@@ -35,11 +35,19 @@ DEST_APP="$DMG_ROOT/$APP_NAME"
 cp -R "$APP_DIR/build/Skydive-Agent.app" "$DEST_APP"
 
 BACKEND_DIR="$DEST_APP/Contents/Resources/backend"
-mkdir -p "$BACKEND_DIR"
+mkdir -p "$BACKEND_DIR" "$BACKEND_DIR/models"
 cp "$ROOT/pyproject.toml" "$BACKEND_DIR/pyproject.toml"
 cp "$ROOT/config.toml" "$BACKEND_DIR/config.toml"
 rsync -a --exclude '__pycache__' --exclude '*.pyc' --exclude '*.pyo' --exclude '.DS_Store' \
   "$ROOT/src" "$BACKEND_DIR/"
+
+# Bundle lightweight Silero VAD ONNX (~1.8 MB) directly so local VAD works offline out of the box
+if [ -x "$ROOT/.venv/bin/python" ]; then
+  SILERO_ONNX="$("$ROOT/.venv/bin/python" -c 'from skydive_agent.audio.vad import _locate_silero_onnx; print(_locate_silero_onnx())' 2>/dev/null || true)"
+  if [ -n "$SILERO_ONNX" ] && [ -f "$SILERO_ONNX" ]; then
+    cp "$SILERO_ONNX" "$BACKEND_DIR/models/silero_vad.onnx"
+  fi
+fi
 
 cat > "$BACKEND_DIR/setup_runtime.sh" <<'SETUP'
 #!/bin/bash
@@ -50,15 +58,23 @@ SUPPORT_DIR="${1:-$HOME/Library/Application Support/Skydive-Agent}"
 VENV_DIR="$SUPPORT_DIR/venv"
 
 mkdir -p "$SUPPORT_DIR"
-if [ -x "$VENV_DIR/bin/python" ] && "$VENV_DIR/bin/python" -c "import skydive_agent" >/dev/null 2>&1; then
+if [ -x "$VENV_DIR/bin/python" ] && "$VENV_DIR/bin/python" -c "import skydive_agent, sherpa_onnx, onnxruntime" >/dev/null 2>&1; then
   exit 0
 fi
+
+# Stage read-only bundle backend into a writable temp dir so pip/uv never writes inside .app
+TMP_BUILD="$(mktemp -d "${TMPDIR:-/tmp}/skydive-pkg.XXXXXXXX")"
+trap 'rm -rf "$TMP_BUILD"' EXIT
+cp -R "$BACKEND_DIR/pyproject.toml" "$BACKEND_DIR/src" "$TMP_BUILD/"
 
 export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
 echo "[Mini-Skydive] Bootstrapping local Python runtime into $VENV_DIR ..."
 if command -v uv >/dev/null 2>&1; then
   uv venv --python 3.12 "$VENV_DIR" || uv venv "$VENV_DIR"
-  uv pip install --python "$VENV_DIR/bin/python" --quiet "$BACKEND_DIR"
+  uv pip install --python "$VENV_DIR/bin/python" --quiet "$TMP_BUILD"
+  if [ ! -f "$BACKEND_DIR/models/silero_vad.onnx" ]; then
+    uv pip install --python "$VENV_DIR/bin/python" --quiet --no-deps silero-vad || true
+  fi
 else
   PY_BIN="$(command -v python3.12 || command -v python3.11 || command -v python3 || true)"
   if [ -z "$PY_BIN" ]; then
@@ -67,7 +83,10 @@ else
   fi
   "$PY_BIN" -m venv "$VENV_DIR"
   "$VENV_DIR/bin/pip" install --quiet --upgrade pip
-  "$VENV_DIR/bin/pip" install --quiet "$BACKEND_DIR"
+  "$VENV_DIR/bin/pip" install --quiet "$TMP_BUILD"
+  if [ ! -f "$BACKEND_DIR/models/silero_vad.onnx" ]; then
+    "$VENV_DIR/bin/pip" install --quiet --no-deps silero-vad || true
+  fi
 fi
 echo "[Mini-Skydive] Runtime ready."
 SETUP
@@ -75,9 +94,9 @@ chmod +x "$BACKEND_DIR/setup_runtime.sh"
 
 # Re-sign the staged .app cleanly after adding Contents/Resources/backend
 if [ -n "$SIGN_ID" ]; then
-  codesign --force --options runtime --timestamp --entitlements "$APP_DIR/Resources/Freefall.entitlements" --sign "$SIGN_ID" "$DEST_APP"
+  codesign --force --options runtime --timestamp --entitlements "$APP_DIR/Resources/MiniSkydive.entitlements" --sign "$SIGN_ID" "$DEST_APP"
 else
-  codesign --force --entitlements "$APP_DIR/Resources/Freefall.entitlements" --sign - "$DEST_APP"
+  codesign --force --entitlements "$APP_DIR/Resources/MiniSkydive.entitlements" --sign - "$DEST_APP"
 fi
 codesign --verify --strict "$DEST_APP"
 plutil -lint "$DEST_APP/Contents/Info.plist" >/dev/null

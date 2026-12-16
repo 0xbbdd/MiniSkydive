@@ -11,7 +11,7 @@ from starlette.testclient import TestClient
 from skydive_agent.actions.executor import CallbackExecutor, MacOSExecutor
 from skydive_agent.actions.parser import LineActionParser, match_instant_partial_prep, parse_action_line
 from skydive_agent.agent.runtime import SkyDiveRuntime
-from skydive_agent.api.freefall_session import MEDIA_HEADER, translate_command_to_freefall
+from skydive_agent.api.skydive_session import MEDIA_HEADER, translate_command_to_skydive
 from skydive_agent.api.server import create_app
 from skydive_agent.audio.asr import MockASR
 from skydive_agent.config import AppConfig, VADConfig
@@ -111,12 +111,12 @@ def test_overlay_wire_lines_round_trip_without_pointer_targets():
     frame = ScreenFrame(jpeg_bytes=b"", width=800, height=500)
     for line in (_FLOWER + "clear_ink").splitlines():
         cmd = parse_action_line(line)
-        wire, target = translate_command_to_freefall(cmd, frame, coord_space="pixel")
+        wire, target = translate_command_to_skydive(cmd, frame, coord_space="pixel")
         assert target is None
         assert wire.split()[0] == cmd.verb
         assert parse_action_line(wire).args == cmd.args
     pen = parse_action_line("pen 0 0 500 500 1000 1000 width=3")
-    wire, target = translate_command_to_freefall(pen, frame, coord_space="normalized")
+    wire, target = translate_command_to_skydive(pen, frame, coord_space="normalized")
     assert target is None
     assert parse_action_line(wire).args == {"points": [[0, 0], [400, 250], [799, 499]], "width": 3}
 
@@ -162,9 +162,9 @@ def test_session_streams_ink_without_mouse_or_ack(tmp_path, monkeypatch, has_fra
     rt.cfg.agent.coord_space = coord_space
     local = AsyncMock(side_effect=AssertionError("Unexpected local execution"))
     capture = Mock(return_value=ScreenFrame(jpeg_bytes=_jpeg(), width=800, height=500))
-    monkeypatch.setattr("skydive_agent.api.freefall_session.sys", Mock(platform="darwin"))
+    monkeypatch.setattr("skydive_agent.api.skydive_session.sys", Mock(platform="darwin"))
     monkeypatch.setattr(MacOSExecutor, "execute", local)
-    monkeypatch.setattr("skydive_agent.api.freefall_session.capture_macos_screen", capture)
+    monkeypatch.setattr("skydive_agent.api.skydive_session.capture_macos_screen", capture)
     events = []
     with TestClient(create_app(runtime=rt)) as client, client.websocket_connect("/v1/session") as ws:
         ws.send_json({"type": "session.create", "data": {"mode": mode, "drive_consent": True}})
@@ -282,7 +282,7 @@ def test_styled_circle_and_ellipse_convert_to_overlay_polylines():
 
 
 def test_ink_payload_scales_downscaled_model_frame_and_accepts_extended_colors():
-    from skydive_agent.api.freefall_session import _build_ink_stroke, _ink_payload
+    from skydive_agent.api.skydive_session import _build_ink_stroke, _ink_payload
 
     app_frame = ScreenFrame(jpeg_bytes=b"", width=1470, height=956)
     model_frame = ScreenFrame(jpeg_bytes=b"", width=896, height=583)

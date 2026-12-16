@@ -8,7 +8,7 @@ from PIL import Image
 from starlette.testclient import TestClient
 
 from skydive_agent.agent.runtime import SkyDiveRuntime
-from skydive_agent.api.freefall_session import MEDIA_HEADER
+from skydive_agent.api.skydive_session import MEDIA_HEADER
 from skydive_agent.api.server import create_app
 from skydive_agent.audio.asr import MockASR
 from skydive_agent.config import AgentConfig, AppConfig, VADConfig

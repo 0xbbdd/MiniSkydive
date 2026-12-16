@@ -27,7 +27,7 @@ from starlette.websockets import WebSocket, WebSocketDisconnect
 from ..agent.runtime import SkyDiveRuntime
 from ..config import AppConfig
 from ..context.history_store import HistoryStore
-from .freefall_session import FreefallAppSession
+from .skydive_session import SkydiveAppSession
 
 _SAFE_SID_RE = re.compile(r"[^A-Za-z0-9._-]+")
 
@@ -47,7 +47,7 @@ class SessionManager:
     def __init__(self, base_runtime: SkyDiveRuntime) -> None:
         self.base = base_runtime
         self._sessions: dict[str, SkyDiveRuntime] = {}
-        self._app_sessions: dict[str, FreefallAppSession] = {}
+        self._app_sessions: dict[str, SkydiveAppSession] = {}
 
     def get(self, session_id: str | None) -> SkyDiveRuntime:
         sid = _sanitize_session_id(session_id)
@@ -72,7 +72,7 @@ class SessionManager:
             self._sessions[sid] = rt
         return rt
 
-    def register_app_session(self, session: FreefallAppSession) -> None:
+    def register_app_session(self, session: SkydiveAppSession) -> None:
         self._app_sessions[session.session_id] = session
 
     def unregister_app_session(self, session_id: str) -> None:
@@ -423,8 +423,8 @@ def create_app(cfg: AppConfig | None = None, *, runtime: SkyDiveRuntime | None =
             await asyncio.gather(sender, return_exceptions=True)
             target.unsubscribe(q)
 
-    async def freefall_session_ws(ws: WebSocket) -> None:
-        session = FreefallAppSession(ws, rt)
+    async def skydive_session_ws(ws: WebSocket) -> None:
+        session = SkydiveAppSession(ws, rt)
         sessions.register_app_session(session)
         try:
             await session.run()
@@ -446,7 +446,7 @@ def create_app(cfg: AppConfig | None = None, *, runtime: SkyDiveRuntime | None =
             Route("/v1/input/audio", input_audio, methods=["POST"]),
             Route("/v1/control/stop", control_stop, methods=["POST"]),
             WebSocketRoute("/v1/stream", stream_ws),
-            WebSocketRoute("/v1/session", freefall_session_ws),
+            WebSocketRoute("/v1/session", skydive_session_ws),
         ],
         lifespan=lifespan,
     )

@@ -126,7 +126,7 @@ See [`plugin/skydive-computer-use/README.md`](plugin/skydive-computer-use/README
 
 ## Acknowledgments
 
-We gratefully acknowledge **SkyDive** and the open-source **Freefall** project for their pioneering work and inspiration in macOS computer-use interaction, native overlay design, and desktop agent architecture.
+We gratefully acknowledge **SkyDive** for its pioneering work and inspiration in macOS computer-use interaction, native overlay design, and desktop agent architecture.
 
 ## License
 

@@ -42,7 +42,7 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--llm-base-url")
     s.add_argument("--model")
     s.add_argument("--vad-backend", choices=["auto", "silero", "energy"])
-    s.add_argument("--asr-mode", choices=["ws", "http", "mock"])
+    s.add_argument("--asr-mode", choices=["local", "auto", "ws", "http", "mock"])
     s.add_argument("--asr-endpoint")
     s.add_argument("--dry-run", action="store_true", help="Force dry-run executor")
     s.add_argument("--live", action="store_true", help="Force real macOS executor")
@@ -70,7 +70,10 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
 
     if args.cmd == "serve":
-        cfg = load_config(args.config)
+        from pathlib import Path
+
+        cfg_arg = args.config if (args.config != "config.toml" or Path(args.config).is_file()) else None
+        cfg = load_config(cfg_arg)
         if args.host:
             cfg.server.host = args.host
         if args.port:
