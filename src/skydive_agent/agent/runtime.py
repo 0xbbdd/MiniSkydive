@@ -686,6 +686,25 @@ class SkyDiveRuntime:
 
         self._prefill_task = asyncio.create_task(_run_prefill())
 
+    @staticmethod
+    def _visual_diff_ratio(prev_jpg: bytes | None, curr_jpg: bytes) -> float:
+        """True changed-tile fraction (0.0..1.0) masking macOS menu bar & bottom Floating Bar."""
+        if prev_jpg is None:
+            return 1.0
+        if prev_jpg == curr_jpg:
+            return 0.0
+        try:
+            import numpy as np
+            with Image.open(io.BytesIO(prev_jpg)) as im_a, Image.open(io.BytesIO(curr_jpg)) as im_b:
+                a = np.asarray(im_a.convert("L").resize((64, 36), Image.Resampling.BILINEAR), dtype=np.int16)
+                b = np.asarray(im_b.convert("L").resize((64, 36), Image.Resampling.BILINEAR), dtype=np.int16)
+            diff = np.abs(a - b)
+            diff[0, :] = 0  # mask menu-bar clock / network meter
+            diff[int(36 * 0.76):, int(64 * 0.22):int(64 * 0.78)] = 0  # mask floating bar
+            return float(np.count_nonzero(diff >= 15)) / float(35 * 64)
+        except Exception:
+            return 1.0
+
     # ------------------------------------------------------------ core loop
     async def _run_goal(
         self,
@@ -741,7 +760,22 @@ class SkyDiveRuntime:
             )
             initial_frame = self._latest_frame if not fresh_needed else await asyncio.to_thread(self._capture_if_enabled, "initial")
         elif self._frame_provider is not None or self.cfg.agent.auto_capture_screen or self._latest_frame is None:
-            initial_frame = self._capture_if_enabled("initial")
+            # If the user just had a fresh frame recorded (< 2.0s ago, e.g. from partial speech or live stream)
+            # and the screen has NOT visually changed, reuse it to hit 100% KV cache without re-uploading a 200KB JPEG.
+            if (
+                source == "voice"
+                and self._latest_frame is not None
+                and self._last_visual_seq_seen == self._latest_frame.seq
+                and (time.time() - self._latest_frame.ts) < 2.0
+                and self._frame_provider is not None
+            ):
+                cand = await asyncio.to_thread(self._frame_provider, self._frame_seq + 1)
+                if cand is not None and self._visual_diff_ratio(self._latest_frame.jpeg_bytes, cand.jpeg_bytes) < 0.015:
+                    initial_frame = self._latest_frame
+                else:
+                    initial_frame = await asyncio.to_thread(self._capture_if_enabled, "initial")
+            else:
+                initial_frame = await asyncio.to_thread(self._capture_if_enabled, "initial")
         else:
             initial_frame = self._latest_frame
 
@@ -1279,23 +1313,6 @@ class SkyDiveRuntime:
                 think_captured_frames: list[ScreenFrame] = []
                 think_stop = asyncio.Event()
 
-                def _frame_visual_diff_ratio(prev_jpg: bytes | None, curr_jpg: bytes) -> float:
-                    if prev_jpg is None:
-                        return 1.0
-                    if prev_jpg == curr_jpg:
-                        return 0.0
-                    try:
-                        import numpy as np
-                        with Image.open(io.BytesIO(prev_jpg)) as im_a, Image.open(io.BytesIO(curr_jpg)) as im_b:
-                            a = np.asarray(im_a.convert("L").resize((64, 36), Image.Resampling.BILINEAR), dtype=np.int16)
-                            b = np.asarray(im_b.convert("L").resize((64, 36), Image.Resampling.BILINEAR), dtype=np.int16)
-                        diff = np.abs(a - b)
-                        diff[0, :] = 0  # mask menu-bar clock / network meter
-                        diff[int(36 * 0.76):, int(64 * 0.22):int(64 * 0.78)] = 0  # mask floating bar
-                        return float(np.count_nonzero(diff >= 15)) / float(35 * 64)
-                    except Exception:
-                        return 1.0
-
                 async def _record_frames_during_think() -> None:
                     interval_s = max(0.18, self.cfg.agent.think_frame_interval_ms / 1000.0)
                     last_raw_bytes: bytes | None = self._latest_frame.jpeg_bytes if self._latest_frame is not None else None
@@ -1322,7 +1339,7 @@ class SkyDiveRuntime:
                         for cand in candidates:
                             if cand.jpeg_bytes == last_raw_bytes:
                                 continue
-                            ratio = await asyncio.to_thread(_frame_visual_diff_ratio, last_raw_bytes, cand.jpeg_bytes)
+                            ratio = await asyncio.to_thread(self._visual_diff_ratio, last_raw_bytes, cand.jpeg_bytes)
                             if ratio < 0.015:
                                 continue
                             last_raw_bytes = cand.jpeg_bytes
@@ -1466,7 +1483,7 @@ class SkyDiveRuntime:
                     if end_cand is not None:
                         prev_b = (think_captured_frames[-1] if think_captured_frames else self._latest_frame)
                         ratio = await asyncio.to_thread(
-                            _frame_visual_diff_ratio,
+                            self._visual_diff_ratio,
                             prev_b.jpeg_bytes if prev_b is not None else None,
                             end_cand.jpeg_bytes,
                         )
