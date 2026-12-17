@@ -211,6 +211,9 @@ class UnifiedDualModeLLM:
                         ev = json.loads(data_str)
                     except json.JSONDecodeError:
                         continue
+                    if ev.get("error") is not None:
+                        # Normal stream completion would flush a potentially truncated action.
+                        raise RuntimeError("Fast action LLM stream error")
                     if isinstance(ev.get("usage"), dict):
                         self.last_usage = ev["usage"]
                     choices = ev.get("choices") or []
