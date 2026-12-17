@@ -7,6 +7,7 @@ c) Shared 32K KV-cache memory (immutable system prompt + append-only timestamped
 from __future__ import annotations
 
 import asyncio
+import inspect
 import io
 import math
 import time
@@ -55,6 +56,7 @@ class SkyDiveRuntime:
         executor: ActionExecutor | None = None,
         history: HistoryStore | None = None,
         frame_provider: Callable[[int], ScreenFrame] | None = None,
+        fresh_frame_provider: Callable[[int], ScreenFrame | Awaitable[ScreenFrame] | None] | None = None,
     ):
         self.cfg = cfg or AppConfig()
         self.history: HistoryStore = history or HistoryStore(self.cfg.context.runs_dir)
@@ -70,6 +72,7 @@ class SkyDiveRuntime:
         self.memory = SharedKVCacheMemory32K(SHARED_SYSTEM_PROMPT, self.cfg.context)
         self.reflector = PostActionReflector(self.llm)
         self._frame_provider = frame_provider
+        self._fresh_frame_provider = fresh_frame_provider
 
         self._latest_frame: ScreenFrame | None = None
         self._initial_frame_recorded: bool = False
@@ -374,6 +377,83 @@ class SkyDiveRuntime:
                 return self._latest_frame
         return self._latest_frame
 
+    def _store_captured_frame(self, frame: ScreenFrame, label: str) -> ScreenFrame:
+        """Sequence, archive, and publish a frame obtained from a pull/fresh capture source."""
+        self._frame_seq += 1
+        sequenced = ScreenFrame(
+            jpeg_bytes=frame.jpeg_bytes,
+            width=frame.width,
+            height=frame.height,
+            seq=self._frame_seq,
+            ts=frame.ts,
+            mime_type=frame.mime_type,
+        )
+        saved = self.history.save_frame(sequenced, label=label)
+        self._latest_frame = saved
+        self._notify_frame_sync(saved, label)
+        return saved
+
+    async def _capture_post_action_frame(
+        self,
+        label: str,
+        *,
+        fresh_after: float,
+    ) -> tuple[ScreenFrame | None, bool]:
+        """Obtain a post-action confirmation frame that is guaranteed to postdate `fresh_after`.
+
+        The streaming ScreenCaptureKit path can lag behind an action by up to ~2s (emission throttle,
+        change-gated emit, heartbeat), and cached "latest frame" providers keep returning pre-action
+        bytes/seq. Pulling a fresh frame (on-demand app capture, or waiting for a frame with a newer
+        timestamp) prevents the model from verifying a toggle action against an old screenshot.
+        Returns `(frame, is_fresh)` where `is_fresh=False` marks a timeout fallback.
+        """
+        if self._fresh_frame_provider is not None:
+            try:
+                cand = self._fresh_frame_provider(self._frame_seq + 1)
+                if inspect.isawaitable(cand):
+                    cand = await cand
+                if cand is not None and cand.ts > fresh_after:
+                    return self._store_captured_frame(cand, label), True
+            except Exception as exc:
+                print(f"[SCREEN] Fresh post-action capture failed ({label}): {exc}", flush=True)
+
+        if self._frame_provider is not None:
+            timeout_s = max(0.0, self.cfg.agent.post_action_fresh_timeout_ms / 1000.0)
+            deadline = time.monotonic() + timeout_s
+            last: ScreenFrame | None = None
+            while True:
+                try:
+                    cand = await asyncio.to_thread(self._frame_provider, self._frame_seq + 1)
+                except Exception:
+                    cand = None
+                if cand is not None:
+                    last = cand
+                    if cand.ts > fresh_after:
+                        return self._store_captured_frame(cand, label), True
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                await asyncio.sleep(min(0.04, remaining))
+            if last is not None:
+                return self._store_captured_frame(last, label), False
+
+        if self.cfg.agent.auto_capture_screen:
+            try:
+                self._frame_seq += 1
+                f = await asyncio.to_thread(
+                    capture_macos_screen,
+                    max_edge=self.cfg.agent.watch_max_edge,
+                    jpeg_quality=self.cfg.agent.jpeg_quality,
+                    seq=self._frame_seq,
+                )
+                saved = self.history.save_frame(f, label=label)
+                self._latest_frame = saved
+                self._notify_frame_sync(saved, label)
+                return saved, True
+            except Exception:
+                return self._latest_frame, False
+        return self._latest_frame, True
+
     # ----------------------------------------------------------------- intake
     async def feed_audio_pcm(self, pcm16: bytes, sample_rate: int | None = None) -> list[dict[str, Any]]:
         rate = sample_rate or self.cfg.vad.sample_rate
@@ -557,12 +637,14 @@ class SkyDiveRuntime:
         self._latest_frame = saved
         return saved
 
-    def _drain_live_frames(self, *, label: str) -> list[ScreenFrame]:
+    def _drain_live_frames(self, *, label: str, min_ts: float | None = None) -> list[ScreenFrame]:
         """Archive and return all distinct queued live frames in chronological order."""
         if not self._live_stream_frames:
             return []
         raw_list = list(self._live_stream_frames)
         self._live_stream_frames.clear()
+        if min_ts is not None:
+            raw_list = [raw for raw in raw_list if raw.ts >= min_ts]
         archived: list[ScreenFrame] = []
         for raw in raw_list:
             prev_seq = self._frame_seq
@@ -789,6 +871,7 @@ class SkyDiveRuntime:
         recalled_history = ""
         pending_fast_frame: ScreenFrame | None = None
         pending_fast_summary = ""
+        post_action_stale_note = ""
         recent_signatures: list[str] = []
         consecutive_waits = 0
         from_reflect = False
@@ -890,12 +973,15 @@ class SkyDiveRuntime:
                     )
                 elif not from_reflect:
                     # Fast closed-loop continuation: feed the freshly captured post-action screenshot
-                    # AND any chronological motion frames + live audio updates that arrived while acting/waiting!
-                    live_frames = self._drain_live_frames(label=f"live_step_{step}")
-                    if pending_fast_frame is not None and (
-                        not live_frames or pending_fast_frame.seq > live_frames[-1].seq
-                    ):
-                        live_frames.append(pending_fast_frame)
+                    # AND any chronological motion frames + live audio updates that arrived AFTER it!
+                    live_frames = self._drain_live_frames(
+                        label=f"live_step_{step}",
+                        min_ts=pending_fast_frame.ts if pending_fast_frame is not None else None,
+                    )
+                    if pending_fast_frame is not None:
+                        live_frames = [fr for fr in live_frames if fr.seq != pending_fast_frame.seq]
+                        if not live_frames or pending_fast_frame.ts >= live_frames[-1].ts:
+                            live_frames.append(pending_fast_frame)
                     pending_fast_frame = None
                     motion_note = ""
                     if len(live_frames) >= 2:
@@ -926,7 +1012,7 @@ class SkyDiveRuntime:
                         f"Step: {step}/{self.cfg.agent.max_steps_per_task} (fast {burst_steps}/{self.cfg.agent.fast_burst_max_steps})\n"
                         f"Previous action: {pending_fast_summary}\n"
                         f"{motion_note}"
-                        f"{stream_notes}"
+                        f"{post_action_stale_note}{stream_notes}"
                         f"{plan_line}"
                         "Inspect the latest screenshot and stream updates. If complete, emit `done \"brief summary\"`. "
                         + _FAST_OUTPUT
@@ -972,7 +1058,7 @@ class SkyDiveRuntime:
                         f"{_res_note(res_frame)}"
                         f"Step: {step}/{self.cfg.agent.max_steps_per_task}\n"
                         f"{think_update_note}"
-                        f"{stream_notes}"
+                        f"{post_action_stale_note}{stream_notes}"
                         f"Execute the planner's next_action_plan: {active_plan}"
                         f"{recall_block}"
                         + _FAST_OUTPUT
@@ -982,6 +1068,7 @@ class SkyDiveRuntime:
                 latest_attached = attach_extra_frames[-1] if attach_extra_frames else attach_frame
                 if latest_attached is not None:
                     self._last_visual_seq_seen = latest_attached.seq
+                post_action_stale_note = ""
                 evicted_fast = self.memory.append_user(
                     fast_user_text,
                     frame=attach_frame,
@@ -1119,7 +1206,13 @@ class SkyDiveRuntime:
                         if any(r.command.verb not in _OVERLAY_VERBS for r in executed_safe):
                             if self.cfg.agent.post_action_settle_ms > 0 and not self.cfg.agent.dry_run:
                                 await asyncio.sleep(self.cfg.agent.post_action_settle_ms / 1000.0)
-                            self._capture_if_enabled("after_early_action")
+                            if all(r.command.verb == "wait" for r in executed_safe):
+                                self._capture_if_enabled("after_early_action")
+                            else:
+                                await self._capture_post_action_frame(
+                                    "after_early_action",
+                                    fresh_after=time.time(),
+                                )
                         final_status = "early_acted"
                     else:
                         final_status = "early_noop"
@@ -1165,11 +1258,22 @@ class SkyDiveRuntime:
                 if had_gui_action and not is_pure_wait and self.cfg.agent.post_action_settle_ms > 0 and not self.cfg.agent.dry_run:
                     await asyncio.sleep(self.cfg.agent.post_action_settle_ms / 1000.0)
 
-                post_frame = (
-                    self._capture_if_enabled(f"after_step_{step}")
-                    if (had_gui_action and not (is_pure_wait and self._live_stream_frames))
-                    else None
-                )
+                post_frame: ScreenFrame | None = None
+                post_frame_fresh = True
+                if had_gui_action and not (is_pure_wait and self._live_stream_frames):
+                    if is_pure_wait:
+                        post_frame = self._capture_if_enabled(f"after_step_{step}")
+                    else:
+                        post_frame, post_frame_fresh = await self._capture_post_action_frame(
+                            f"after_step_{step}",
+                            fresh_after=time.time(),
+                        )
+                if had_gui_action and not is_pure_wait and not post_frame_fresh:
+                    post_action_stale_note = (
+                        "IMPORTANT: the post-action screenshot above could NOT be confirmed as fresh "
+                        "(screen stream lagged behind your last action). Do NOT blindly repeat a toggle action "
+                        "such as pressing space or clicking play/pause; emit `wait 600` and re-check first.\n"
+                    )
                 marker_pt: tuple[int, int] | None = None
                 if post_frame is not None and had_gui_action and not is_pure_wait:
                     post_frame, marker_pt = self._annotate_pointer_marker(
@@ -1359,6 +1463,7 @@ class SkyDiveRuntime:
                         post_action_frame=post_frame,
                         history_path=str(self.history.history_path),
                         loop_note=loop_note,
+                        frame_warning=post_action_stale_note,
                         history_bounds=self.history.time_bounds(),
                         session_index=self.history.session_index(),
                     )

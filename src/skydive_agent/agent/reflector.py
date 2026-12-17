@@ -62,6 +62,7 @@ class PostActionReflector:
         loop_note: str = "",
         history_bounds: tuple[str, str] | None = None,
         session_index: str = "",
+        frame_warning: str = "",
     ) -> ReflectionReport:
         executed = "\n".join(
             f"- [{format_ts(r.finished_at)}] {r.command.raw} -> {'ok' if r.ok else 'error: ' + (r.error or 'unknown')}"
@@ -75,6 +76,8 @@ class PostActionReflector:
             if post_action_frame is not None
             else f"No new screenshot attached (full history archived in {history_path})."
         )
+        if frame_warning:
+            frame_note = f"{frame_note}\n{frame_warning.strip()}"
         if session_index:
             bounds_note = (
                 f"\n{session_index}\n"
