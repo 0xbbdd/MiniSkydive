@@ -478,6 +478,9 @@ class SkydiveAppSession:
         self.latest_app_frame: ScreenFrame | None = None
         self.latest_app_seq: int = 0
         self._last_app_frame_at: float = 0.0
+        self.client_capabilities: set[str] = set()
+        self._app_frames_by_seq: dict[int, ScreenFrame] = {}
+        self._fresh_frame_futures: dict[str, asyncio.Future[ScreenFrame | None]] = {}
         self._local_watch_seq: int = 0
         self._local_watch_prev_gray: np.ndarray | None = None
         self._local_watch_task: asyncio.Task[Any] | None = None
@@ -508,6 +511,7 @@ class SkydiveAppSession:
             executor=self._wire_executor,
             history=HistoryStore(cfg.context.runs_dir, session_id=self.session_id),
             frame_provider=self._provide_latest_frame,
+            fresh_frame_provider=self._capture_fresh_frame,
         )
         self.runtime.on_event(self._on_runtime_event)
 
@@ -546,6 +550,30 @@ class SkydiveAppSession:
         buf = BytesIO()
         im.save(buf, format="JPEG", quality=60)
         return ScreenFrame(jpeg_bytes=buf.getvalue(), width=896, height=560, seq=seq)
+
+    async def _capture_fresh_frame(self, seq: int) -> ScreenFrame | None:
+        """Request a pull-based fresh screenshot from the App (captures the current display on demand).
+
+        Returns None when the App does not advertise `fresh_frame` (or times out), letting the runtime
+        fall back to its freshness wait / cached frame path.
+        """
+        if "fresh_frame" not in self.client_capabilities or self.runtime.cfg.agent.dry_run:
+            return None
+        loop = asyncio.get_running_loop()
+        req_id = "fr_" + uuid.uuid4().hex[:16]
+        fut: asyncio.Future[ScreenFrame | None] = loop.create_future()
+        self._fresh_frame_futures[req_id] = fut
+        try:
+            await self.emit("media.frame.request", request_id=req_id)
+            return await asyncio.wait_for(fut, timeout=0.9)
+        except TimeoutError:
+            print("[SCREEN] On-demand fresh frame request timed out; falling back", flush=True)
+            return None
+        except Exception as exc:
+            print(f"[SCREEN] On-demand fresh frame request failed: {exc}", flush=True)
+            return None
+        finally:
+            self._fresh_frame_futures.pop(req_id, None)
 
     async def emit(self, kind: str, **data: Any) -> None:
         if kind == "ink.draw":
@@ -853,9 +881,15 @@ class SkydiveAppSession:
                     w, h = im.size
             except Exception:
                 return
-            self.latest_app_seq = seq
-            self.latest_app_frame = ScreenFrame(jpeg_bytes=payload, width=w, height=h, seq=seq)
-            self._last_app_frame_at = time.monotonic()
+            frame = ScreenFrame(jpeg_bytes=payload, width=w, height=h, seq=seq)
+            self._app_frames_by_seq[seq] = frame
+            if len(self._app_frames_by_seq) > 64:
+                for old_seq in sorted(self._app_frames_by_seq)[:-64]:
+                    self._app_frames_by_seq.pop(old_seq, None)
+            if seq >= self.latest_app_seq:
+                self.latest_app_seq = seq
+                self.latest_app_frame = frame
+                self._last_app_frame_at = time.monotonic()
             self._frame_ready.set()
             return
 
@@ -923,6 +957,9 @@ class SkydiveAppSession:
                 self.display_id = displays[0]["id"]
             target = d.get("target_app")
             self.target_app = target.strip() if isinstance(target, str) and target.strip() else None
+            caps = d.get("capabilities")
+            if isinstance(caps, list):
+                self.client_capabilities = {str(c) for c in caps if isinstance(c, str)}
 
             await self.emit(
                 "session.created",
@@ -938,6 +975,19 @@ class SkydiveAppSession:
             if isinstance(d.get("display"), int):
                 self.display_id = d["display"]
             await self._maybe_trigger_screen_watch(d)
+            return
+
+        if etype == "media.frame.result":
+            req_id = d.get("request_id")
+            fut = self._fresh_frame_futures.get(req_id) if isinstance(req_id, str) else None
+            if fut is not None and not fut.done():
+                seq_num = d.get("seq")
+                frame: ScreenFrame | None = None
+                if d.get("ok") is True and isinstance(seq_num, int):
+                    frame = self._app_frames_by_seq.pop(seq_num, None)
+                    if frame is None and self.latest_app_seq == seq_num:
+                        frame = self.latest_app_frame
+                fut.set_result(frame)
             return
 
         if etype == "client.state":

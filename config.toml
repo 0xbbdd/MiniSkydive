@@ -61,6 +61,7 @@ reflect_mode = "always"  # "always" (verify EVERY real user task with slow model
 coord_space = "pixel"
 dry_run = false
 post_action_settle_ms = 180
+post_action_fresh_timeout_ms = 400
 auto_capture_screen = true
 # Continuous visual screen-change trigger (audio + vision dual-driven)
 proactive_screen_watch = true

@@ -114,6 +114,7 @@ class AgentConfig:
     coord_space: str = "pixel"  # "pixel" (native WxH screenshot pixels) | "normalized" (0..1000)
     dry_run: bool = True
     post_action_settle_ms: int = 250
+    post_action_fresh_timeout_ms: int = 400
     auto_capture_screen: bool = False
     # Continuous visual screen-change trigger (audio + vision dual-driven)
     proactive_screen_watch: bool = False
