@@ -22,9 +22,13 @@
   [<a href="https://miniskydive.github.io">🌐 项目主页</a>] &nbsp;|&nbsp; [<a href="https://youtu.be/d3icdHYXgNI">📽️ 演示视频（中文）</a>] &nbsp;|&nbsp; [<a href="https://youtu.be/8TUHeB0NAtU">📽️ Demo Video (English)</a>]
 </p>
 <p align="center">
+  
+https://github.com/user-attachments/assets/1f8a1316-9ca6-4552-9b19-08eb231611d2
 
-https://github.com/user-attachments/assets/19e9d738-2c3b-4779-b8a5-374a15b0f628
+</p>
 
+<p align="center">
+  <b>🔊 请开启声音，以享受完整体验!</b>
 </p>
 
 <br />
