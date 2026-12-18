@@ -27,7 +27,15 @@ from PIL import Image
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from ..actions.esc_monitor import GlobalEscMonitor
-from ..actions.executor import MacOSExecutor, _catmull_rom_smooth, capture_macos_screen
+from ..actions.executor import (
+    ActionExecutor,
+    MacOSExecutor,
+    _catmull_rom_smooth,
+    capture_macos_screen,
+    capture_platform_screen,
+    make_platform_executor,
+    normalize_device_target,
+)
 from ..actions.parser import match_instant_clear, match_instant_partial_prep
 from ..agent.runtime import SkyDiveRuntime, _OVERLAY_VERBS
 from ..context.history_store import HistoryStore
@@ -297,6 +305,25 @@ class _SkydiveWireExecutor:
     def __init__(self, session: "SkydiveAppSession") -> None:
         self._session = session
         self._local_macos = MacOSExecutor(coord_space=session.base_runtime.cfg.agent.coord_space)
+        self._alt_executors: dict[tuple[str, str], ActionExecutor] = {}
+
+    def _local_executor(self) -> ActionExecutor:
+        target = self._session._resolved_target()
+        if target == "macos":
+            return self._local_macos
+        cfg_a = self._session.runtime.cfg.agent
+        key = (target, cfg_a.adb_serial)
+        ex = self._alt_executors.get(key)
+        if ex is None:
+            ex = make_platform_executor(
+                target=target,
+                dry_run=False,
+                coord_space=cfg_a.coord_space,
+                adb_serial=cfg_a.adb_serial,
+                adb_path=cfg_a.adb_path,
+            )
+            self._alt_executors[key] = ex
+        return ex
 
     async def execute(self, cmd: ActionCommand, frame: ScreenFrame | None) -> ActionResult:
         t0 = time.perf_counter()
@@ -330,7 +357,7 @@ class _SkydiveWireExecutor:
             await self._session.emit("say", text=f"Opening {app_name}")
             if self._session.mode == "dry-run":
                 return ActionResult(command=cmd, ok=True, elapsed_ms=(time.perf_counter() - t0) * 1000.0, simulated=True)
-            res = await self._local_macos.execute(cmd, frame)
+            res = await self._local_executor().execute(cmd, frame)
             return res
 
         if verb == "open_url":
@@ -339,7 +366,7 @@ class _SkydiveWireExecutor:
             await self._session.emit("say", text=f"Opening {url[:60]}")
             if self._session.mode == "dry-run":
                 return ActionResult(command=cmd, ok=True, elapsed_ms=(time.perf_counter() - t0) * 1000.0, simulated=True)
-            res = await self._local_macos.execute(cmd, frame)
+            res = await self._local_executor().execute(cmd, frame)
             return res
 
         if verb in ("stroke", "circle", "ellipse", "mouse_down", "mouse_up"):
@@ -361,16 +388,35 @@ class _SkydiveWireExecutor:
                     )
             if self._session.mode == "dry-run":
                 return ActionResult(command=cmd, ok=True, elapsed_ms=(time.perf_counter() - t0) * 1000.0, simulated=True)
-            return await self._local_macos.execute(cmd, use_frame)
+            return await self._local_executor().execute(cmd, use_frame)
 
-        # If the App hasn't streamed ScreenCaptureKit frames (e.g. App TCC not pre-granted),
-        # execute ALL real GUI/keyboard/wait actions directly via local Python Quartz executor
-        # (which holds persistent macOS Accessibility permission and cancels waits instantly).
-        if self._session.latest_app_frame is None and self._session.mode != "dry-run" and verb in (
-            "move", "click", "double_click", "right_click", "drag", "scroll",
-            "type", "press", "hotkey", "wait",
+        # Android phone target (ADB) or headless/WebConsole session without an App ScreenCaptureKit stream:
+        # execute touch/GUI/keyboard/wait actions directly via the resolved target executor.
+        target_kind = self._session._resolved_target()
+        if (target_kind == "android" or self._session.latest_app_frame is None) and (
+            verb == "done"
+            or (
+                self._session.mode != "dry-run"
+                and verb in (
+                    "move", "click", "double_click", "right_click", "drag", "scroll",
+                    "type", "press", "hotkey", "wait",
+                )
+            )
         ):
-            return await self._local_macos.execute(cmd, frame)
+            if frame and frame.width > 0 and frame.height > 0:
+                if "x" in cmd.args and "y" in cmd.args:
+                    await self._session.emit(
+                        "touch.ripple",
+                        nx=max(0.0, min(1.0, float(cmd.args["x"]) / frame.width)),
+                        ny=max(0.0, min(1.0, float(cmd.args["y"]) / frame.height)),
+                    )
+                elif "x2" in cmd.args and "y2" in cmd.args:
+                    await self._session.emit(
+                        "touch.ripple",
+                        nx=max(0.0, min(1.0, float(cmd.args["x2"]) / frame.width)),
+                        ny=max(0.0, min(1.0, float(cmd.args["y2"]) / frame.height)),
+                    )
+            return await self._local_executor().execute(cmd, frame)
 
         use_frame = self._session.latest_app_frame or frame
         wire_line, target = translate_command_to_skydive(
@@ -410,9 +456,9 @@ class _SkydiveWireExecutor:
         err = None if ok else ((reply or {}).get("error") or "no acknowledgement")
 
         if not ok and err in ("no_frame_mapping", "accessibility_not_granted") and self._session.mode != "dry-run":
-            # App ScreenCaptureKit / Accessibility TCC not granted on ad-hoc bundle -> fall back seamlessly to local Quartz.
-            print(f"[EXEC] App returned {err} for `{cmd.raw}`; falling back to local Quartz executor", flush=True)
-            local_res = await self._local_macos.execute(cmd, frame)
+            # App ScreenCaptureKit / Accessibility TCC not granted on ad-hoc bundle -> fall back seamlessly to local executor.
+            print(f"[EXEC] App returned {err} for `{cmd.raw}`; falling back to local executor", flush=True)
+            local_res = await self._local_executor().execute(cmd, frame)
             ok = local_res.ok
             err = local_res.error
             elapsed_ms = (time.perf_counter() - t0) * 1000.0
@@ -531,10 +577,28 @@ class SkydiveAppSession:
         self._cmd_serial += 1
         return f"c_{self._cmd_serial:012d}"
 
+    def _resolved_target(self) -> str:
+        return normalize_device_target(self.runtime.cfg.agent.device_target, platform_override=sys.platform)
+
+    def _capture_local_target(self, *, max_edge: int, jpeg_quality: int, seq: int) -> ScreenFrame:
+        target = self._resolved_target()
+        if target == "macos":
+            return capture_macos_screen(max_edge=max_edge, jpeg_quality=jpeg_quality, seq=seq)
+        cfg_a = self.runtime.cfg.agent
+        return capture_platform_screen(
+            target=target,
+            max_edge=max_edge,
+            jpeg_quality=jpeg_quality,
+            seq=seq,
+            adb_serial=cfg_a.adb_serial,
+            adb_path=cfg_a.adb_path,
+        )
+
     def _provide_latest_frame(self, seq: int) -> ScreenFrame:
         max_edge = max(640, self.runtime.cfg.agent.watch_max_edge)
         quality = getattr(self.runtime.cfg.agent, "jpeg_quality", 48)
-        if self.latest_app_frame is not None:
+        target = self._resolved_target()
+        if target != "android" and self.latest_app_frame is not None:
             f = self.latest_app_frame
             f = SkyDiveRuntime._downscale_frame(f, max_edge)
             return ScreenFrame(
@@ -545,28 +609,40 @@ class SkydiveAppSession:
                 ts=f.ts,
                 mime_type=f.mime_type,
             )
-        if sys.platform == "darwin" and not self.runtime.cfg.agent.dry_run:
+        can_local = (target == "android") or (target == "macos" and sys.platform == "darwin") or (target == "windows" and sys.platform == "win32")
+        if can_local and not self.runtime.cfg.agent.dry_run:
             try:
-                return capture_macos_screen(
+                return self._capture_local_target(
                     max_edge=max_edge,
                     jpeg_quality=quality,
                     seq=seq,
                 )
             except Exception as exc:
-                print(f"[SCREEN] Local macOS capture fallback failed: {exc}", flush=True)
-        # Fallback synthetic empty frame only if neither App nor local macOS capture succeeded
+                print(f"[SCREEN] Local {target} capture fallback failed: {exc}", flush=True)
+        # Fallback synthetic empty frame only if neither App nor local device capture succeeded
         im = Image.new("RGB", (896, 560), (24, 28, 36))
         buf = BytesIO()
         im.save(buf, format="JPEG", quality=60)
         return ScreenFrame(jpeg_bytes=buf.getvalue(), width=896, height=560, seq=seq)
 
     async def _capture_fresh_frame(self, seq: int) -> ScreenFrame | None:
-        """Request a pull-based fresh screenshot from the App (captures the current display on demand).
-
-        Returns None when the App does not advertise `fresh_frame` (or times out), letting the runtime
-        fall back to its freshness wait / cached frame path.
-        """
-        if "fresh_frame" not in self.client_capabilities or self.runtime.cfg.agent.dry_run:
+        """Request a pull-based fresh screenshot from the App or connected Android phone."""
+        if self.runtime.cfg.agent.dry_run:
+            return None
+        if self._resolved_target() == "android":
+            max_edge = max(640, self.runtime.cfg.agent.watch_max_edge)
+            quality = getattr(self.runtime.cfg.agent, "jpeg_quality", 55)
+            try:
+                return await asyncio.to_thread(
+                    self._capture_local_target,
+                    max_edge=max_edge,
+                    jpeg_quality=quality,
+                    seq=seq,
+                )
+            except Exception as exc:
+                print(f"[SCREEN] Android fresh post-action capture failed: {exc}", flush=True)
+                return None
+        if "fresh_frame" not in self.client_capabilities:
             return None
         loop = asyncio.get_running_loop()
         req_id = "fr_" + uuid.uuid4().hex[:16]
@@ -763,7 +839,8 @@ class SkydiveAppSession:
         # Only wait for App ScreenCaptureKit frame on non-macOS or dry-run; on macOS live drive,
         # local capture_macos_screen grabs the Retina screen in ~70ms without a 1.5s stall!
         if (
-            self.latest_app_frame is None and (sys.platform != "darwin" or self.runtime.cfg.agent.dry_run)
+            self.latest_app_frame is None
+            and (self._resolved_target() not in ("android",) and sys.platform not in ("darwin", "win32") or self.runtime.cfg.agent.dry_run)
             and not match_instant_clear(goal)
         ):
             try:
@@ -884,6 +961,9 @@ class SkydiveAppSession:
         payload = raw[MEDIA_HEADER.size :]
 
         if kind == 1:
+            # Ignore host desktop App ScreenCaptureKit stream while controlling an Android phone via ADB
+            if self._resolved_target() == "android":
+                return
             # ScreenCaptureKit JPEG frame
             try:
                 with Image.open(BytesIO(payload)) as im:
@@ -1234,7 +1314,7 @@ class SkydiveAppSession:
                 self._local_watch_seq += 1
                 seq = self._local_watch_seq
                 frame = await asyncio.to_thread(
-                    capture_macos_screen,
+                    self._capture_local_target,
                     max_edge=max_edge,
                     jpeg_quality=quality,
                     seq=seq,
@@ -1288,7 +1368,9 @@ class SkydiveAppSession:
 
     async def run(self) -> None:
         await self.ws.accept()
-        if sys.platform == "darwin" and not self.base_runtime.cfg.agent.dry_run:
+        if not self.base_runtime.cfg.agent.dry_run and (
+            sys.platform in ("darwin", "win32") or self._resolved_target() == "android"
+        ):
             mon = GlobalEscMonitor(asyncio.get_running_loop(), self._on_global_esc)
             if mon.start():
                 self._esc_monitor = mon

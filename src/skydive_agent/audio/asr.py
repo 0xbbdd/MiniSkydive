@@ -40,6 +40,10 @@ def pcm_to_wav(pcm: bytes, rate: int) -> bytes:
 def default_local_asr_dir() -> Path:
     if sys.platform == "darwin":
         return Path.home() / "Library" / "Application Support" / "Skydive-Agent" / "models" / "sensevoice"
+    if sys.platform == "win32":
+        local_appdata = os.environ.get("LOCALAPPDATA")
+        base = Path(local_appdata) if local_appdata else (Path.home() / "AppData" / "Local")
+        return base / "MiniSkydive" / "models" / "sensevoice"
     return Path.home() / ".cache" / "skydive-agent" / "models" / "sensevoice"
 
 

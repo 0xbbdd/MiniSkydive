@@ -20,13 +20,16 @@ from typing import Any
 
 from starlette.applications import Starlette
 from starlette.requests import Request
-from starlette.responses import JSONResponse, PlainTextResponse
+from starlette.responses import HTMLResponse, JSONResponse, PlainTextResponse, Response
 from starlette.routing import Route, WebSocketRoute
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
+from ..actions.android_executor import list_android_devices
+from ..actions.executor import check_platform_permissions, normalize_device_target
 from ..agent.runtime import SkyDiveRuntime
 from ..config import AppConfig
 from ..context.history_store import HistoryStore
+from .console_ui import CONSOLE_HTML
 from .skydive_session import SkydiveAppSession
 
 _SAFE_SID_RE = re.compile(r"[^A-Za-z0-9._-]+")
@@ -431,9 +434,82 @@ def create_app(cfg: AppConfig | None = None, *, runtime: SkyDiveRuntime | None =
         finally:
             sessions.unregister_app_session(session.session_id)
 
+    async def console_page(_req: Request) -> HTMLResponse:
+        return HTMLResponse(CONSOLE_HTML)
+
+    async def get_device(_req: Request) -> JSONResponse:
+        cfg_a = rt.cfg.agent
+        resolved = normalize_device_target(cfg_a.device_target)
+        adb_devs = await asyncio.to_thread(list_android_devices, cfg_a.adb_path)
+        perms = await asyncio.to_thread(
+            check_platform_permissions,
+            target=resolved,
+            adb_serial=cfg_a.adb_serial,
+            adb_path=cfg_a.adb_path,
+        )
+        return JSONResponse({
+            "configured_target": cfg_a.device_target,
+            "resolved_target": resolved,
+            "adb_serial": cfg_a.adb_serial,
+            "adb_devices": adb_devs,
+            "permissions": perms,
+        })
+
+    async def set_device(req: Request) -> JSONResponse:
+        try:
+            body = await req.json()
+        except Exception:
+            body = {}
+        if "device_target" in body and isinstance(body["device_target"], str):
+            val = body["device_target"].strip().lower()
+            if val == "phone":
+                val = "android"
+            if val in ("auto", "macos", "windows", "android"):
+                rt.cfg.agent.device_target = val
+        if "adb_serial" in body and isinstance(body["adb_serial"], str):
+            rt.cfg.agent.adb_serial = body["adb_serial"].strip()
+        if not rt._custom_executor:
+            rt.executor = rt._build_default_executor()
+        # Propagate updated target/serial to all live app/console sessions
+        for sess in list(sessions._app_sessions.values()):
+            sess.runtime.cfg.agent.device_target = rt.cfg.agent.device_target
+            sess.runtime.cfg.agent.adb_serial = rt.cfg.agent.adb_serial
+            if rt._resolved_target() == "android":
+                sess.latest_app_frame = None
+        return await get_device(req)
+
+    async def device_screenshot(_req: Request) -> Response:
+        # Serve live JPEG from the active device target (Phone via ADB, Windows, or macOS)
+        for sess in list(sessions._app_sessions.values()):
+            if sess._resolved_target() != "android" and sess.latest_app_frame is not None:
+                return Response(sess.latest_app_frame.jpeg_bytes, media_type="image/jpeg")
+        try:
+            frame = await asyncio.to_thread(
+                rt._capture_native_screen,
+                max_edge=max(640, rt.cfg.agent.watch_max_edge),
+                jpeg_quality=58,
+                seq=0,
+            )
+            return Response(frame.jpeg_bytes, media_type="image/jpeg")
+        except Exception:
+            if rt.latest_frame is not None:
+                return Response(rt.latest_frame.jpeg_bytes, media_type="image/jpeg")
+            from PIL import Image
+            import io
+
+            im = Image.new("RGB", (640, 400), (18, 24, 38))
+            buf = io.BytesIO()
+            im.save(buf, format="JPEG", quality=60)
+            return Response(buf.getvalue(), media_type="image/jpeg")
+
     app = Starlette(
         routes=[
+            Route("/console", console_page, methods=["GET"]),
+            Route("/phone", console_page, methods=["GET"]),
             Route("/health", health, methods=["GET"]),
+            Route("/v1/device", get_device, methods=["GET"]),
+            Route("/v1/device", set_device, methods=["POST"]),
+            Route("/v1/device/screenshot.jpg", device_screenshot, methods=["GET"]),
             Route("/v1/config", get_config, methods=["GET"]),
             Route("/v1/config", update_config, methods=["POST"]),
             Route("/v1/sessions", list_sessions, methods=["GET"]),

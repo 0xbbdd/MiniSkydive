@@ -18,7 +18,14 @@ from typing import Any
 
 import httpx
 
-from .actions.executor import DryRunExecutor, MacOSExecutor, capture_macos_screen
+from .actions.executor import (
+    DryRunExecutor,
+    MacOSExecutor,
+    capture_macos_screen,
+    capture_platform_screen,
+    make_platform_executor,
+    normalize_device_target,
+)
 from .actions.parser import parse_action_line
 from .types import ScreenFrame
 
@@ -132,13 +139,36 @@ class SkydiveMCPServer:
 
     def __init__(self, *, dry_run: bool = False) -> None:
         self._dry_run = dry_run or os.environ.get("SKYDIVE_MCP_DRY_RUN", "").lower() in {"1", "true", "yes"}
-        self._executor = DryRunExecutor() if self._dry_run else MacOSExecutor(coord_space="pixel")
+        self._target = normalize_device_target(os.environ.get("SKYDIVE_TARGET", "auto"))
+        self._adb_serial = os.environ.get("SKYDIVE_ADB_SERIAL", "") or os.environ.get("ANDROID_SERIAL", "")
+        if self._dry_run:
+            self._executor = DryRunExecutor()
+        elif self._target == "macos":
+            self._executor = MacOSExecutor(coord_space="pixel")
+        else:
+            self._executor = make_platform_executor(
+                target=self._target,
+                dry_run=False,
+                coord_space="pixel",
+                adb_serial=self._adb_serial,
+            )
         self._latest_frame: ScreenFrame | None = None
         self._seq = 0
 
     def _capture(self, max_edge: int = 1470, jpeg_quality: int = 65) -> ScreenFrame:
         self._seq += 1
-        frame = capture_macos_screen(max_edge=max(480, int(max_edge)), jpeg_quality=max(20, min(95, int(jpeg_quality))), seq=self._seq)
+        me = max(480, int(max_edge))
+        jq = max(20, min(95, int(jpeg_quality)))
+        if self._target == "macos":
+            frame = capture_macos_screen(max_edge=me, jpeg_quality=jq, seq=self._seq)
+        else:
+            frame = capture_platform_screen(
+                target=self._target,
+                max_edge=me,
+                jpeg_quality=jq,
+                seq=self._seq,
+                adb_serial=self._adb_serial,
+            )
         self._latest_frame = frame
         return frame
 

@@ -22,7 +22,11 @@ from ..actions.executor import (
     MacOSExecutor,
     _catmull_rom_smooth,
     capture_macos_screen,
+    capture_platform_screen,
     check_macos_permissions,
+    check_platform_permissions,
+    make_platform_executor,
+    normalize_device_target,
 )
 from ..actions.parser import LineActionParser, match_instant_clear, match_instant_partial_prep, parse_action_line
 from ..audio.asr import FastASR, make_asr
@@ -74,9 +78,7 @@ class SkyDiveRuntime:
         self.llm: DualModeLLM = llm or UnifiedDualModeLLM(self.cfg.llm, session_id=self.history.session_id)
         self.asr: FastASR = asr or make_asr(self.cfg.asr)
         self._custom_executor = executor is not None
-        self.executor: ActionExecutor = executor or (
-            DryRunExecutor() if self.cfg.agent.dry_run else MacOSExecutor(coord_space=self.cfg.agent.coord_space)
-        )
+        self.executor: ActionExecutor = executor or self._build_default_executor()
         self.vad: StreamingVAD = make_vad(self.cfg.vad)
         self.memory = SharedKVCacheMemory32K(SHARED_SYSTEM_PROMPT, self.cfg.context)
         self.reflector = PostActionReflector(self.llm)
@@ -289,11 +291,52 @@ class SkyDiveRuntime:
             "asr_model": self.cfg.asr.model,
             "dry_run": self.cfg.agent.dry_run,
             "auto_capture_screen": self.cfg.agent.auto_capture_screen,
+            "device_target": normalize_device_target(self.cfg.agent.device_target),
             "executor": type(self.executor).__name__,
-            "permissions": check_macos_permissions(),
+            "permissions": self._check_permissions(),
             "context": self.memory.stats(),
             "last_reflection": self._last_reflection.model_dump() if self._last_reflection else None,
         }
+
+    def _resolved_target(self) -> str:
+        return normalize_device_target(self.cfg.agent.device_target)
+
+    def _build_default_executor(self) -> ActionExecutor:
+        if self.cfg.agent.dry_run:
+            return DryRunExecutor()
+        target = self._resolved_target()
+        if target == "macos":
+            return MacOSExecutor(coord_space=self.cfg.agent.coord_space)
+        return make_platform_executor(
+            target=target,
+            dry_run=False,
+            coord_space=self.cfg.agent.coord_space,
+            adb_serial=self.cfg.agent.adb_serial,
+            adb_path=self.cfg.agent.adb_path,
+        )
+
+    def _check_permissions(self) -> dict[str, Any]:
+        target = self._resolved_target()
+        if target == "macos":
+            return check_macos_permissions()
+        return check_platform_permissions(
+            target=target,
+            adb_serial=self.cfg.agent.adb_serial,
+            adb_path=self.cfg.agent.adb_path,
+        )
+
+    def _capture_native_screen(self, *, max_edge: int, jpeg_quality: int, seq: int) -> ScreenFrame:
+        target = self._resolved_target()
+        if target == "macos":
+            return capture_macos_screen(max_edge=max_edge, jpeg_quality=jpeg_quality, seq=seq)
+        return capture_platform_screen(
+            target=target,
+            max_edge=max_edge,
+            jpeg_quality=jpeg_quality,
+            seq=seq,
+            adb_serial=self.cfg.agent.adb_serial,
+            adb_path=self.cfg.agent.adb_path,
+        )
 
     @property
     def latest_frame(self) -> ScreenFrame | None:
@@ -303,11 +346,7 @@ class SkyDiveRuntime:
         if dry_run is not None:
             self.cfg.agent.dry_run = bool(dry_run)
             if not self._custom_executor:
-                self.executor = (
-                    DryRunExecutor()
-                    if self.cfg.agent.dry_run
-                    else MacOSExecutor(coord_space=self.cfg.agent.coord_space)
-                )
+                self.executor = self._build_default_executor()
         if auto_capture_screen is not None:
             self.cfg.agent.auto_capture_screen = bool(auto_capture_screen)
         return {
@@ -322,7 +361,7 @@ class SkyDiveRuntime:
             f = self._frame_provider(self._frame_seq)
         else:
             self._frame_seq += 1
-            f = capture_macos_screen(
+            f = self._capture_native_screen(
                 max_edge=self.cfg.agent.watch_max_edge,
                 jpeg_quality=self.cfg.agent.jpeg_quality,
                 seq=self._frame_seq,
@@ -381,7 +420,7 @@ class SkyDiveRuntime:
         if self.cfg.agent.auto_capture_screen:
             try:
                 self._frame_seq += 1
-                f = capture_macos_screen(
+                f = self._capture_native_screen(
                     max_edge=self.cfg.agent.watch_max_edge,
                     jpeg_quality=self.cfg.agent.jpeg_quality,
                     seq=self._frame_seq,
@@ -458,7 +497,7 @@ class SkyDiveRuntime:
             try:
                 self._frame_seq += 1
                 f = await asyncio.to_thread(
-                    capture_macos_screen,
+                    self._capture_native_screen,
                     max_edge=self.cfg.agent.watch_max_edge,
                     jpeg_quality=self.cfg.agent.jpeg_quality,
                     seq=self._frame_seq,

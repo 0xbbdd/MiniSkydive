@@ -12,6 +12,10 @@ from typing import Any
 def _default_user_data_dir() -> Path:
     if sys.platform == "darwin":
         return Path.home() / "Library" / "Application Support" / "Skydive-Agent"
+    if sys.platform == "win32":
+        local_appdata = os.environ.get("LOCALAPPDATA")
+        base = Path(local_appdata) if local_appdata else (Path.home() / "AppData" / "Local")
+        return base / "MiniSkydive"
     return Path.home() / ".local" / "share" / "skydive-agent"
 
 
@@ -118,6 +122,9 @@ class AgentConfig:
     fast_burst_max_steps: int = 12  # Fast closed-loop steps before escalating to slow planner/verifier
     reflect_mode: str = "smart"  # "smart" (skip slow only for pure non-GUI Q&A; ALWAYS verify GUI tasks) | "always"
     coord_space: str = "pixel"  # "pixel" (native WxH screenshot pixels) | "normalized" (0..1000)
+    device_target: str = "auto"  # "auto" (macos/windows host) | "macos" | "windows" | "android" ("phone")
+    adb_serial: str = ""  # Optional Android ADB device serial (e.g. "emulator-5554" or "192.168.1.20:5555")
+    adb_path: str = "adb"
     dry_run: bool = True
     post_action_settle_ms: int = 250
     post_action_fresh_timeout_ms: int = 400
@@ -242,4 +249,10 @@ def load_config(path: str | Path | None = None) -> AppConfig:
         cfg.asr.api_key_value = v
     if v := os.environ.get("SKYDIVE_DS_DRY_RUN"):
         cfg.agent.dry_run = v.lower() in {"1", "true", "yes", "on"}
+    if v := (os.environ.get("SKYDIVE_TARGET") or os.environ.get("SKYDIVE_DEVICE_TARGET")):
+        cfg.agent.device_target = v.strip().lower()
+    if v := (os.environ.get("SKYDIVE_ADB_SERIAL") or os.environ.get("ANDROID_SERIAL")):
+        cfg.agent.adb_serial = v.strip()
+    if v := os.environ.get("SKYDIVE_ADB_PATH"):
+        cfg.agent.adb_path = v.strip()
     return cfg
