@@ -23,9 +23,10 @@
 </p>
 <p align="center">
   
-https://github.com/user-attachments/assets/dfa6ebbe-dd28-4d41-a948-4bc27c4c7342
+https://github.com/user-attachments/assets/1f8a1316-9ca6-4552-9b19-08eb231611d2
 
 </p>
+
 <p align="center">
   <b>🔊 Sound ON for the full experience!</b>
 </p>
