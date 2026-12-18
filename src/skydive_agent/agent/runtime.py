@@ -1061,8 +1061,8 @@ class SkyDiveRuntime:
                     )
                     if pending_fast_frame is not None:
                         live_frames = [fr for fr in live_frames if fr.seq != pending_fast_frame.seq]
-                        if not live_frames or pending_fast_frame.ts >= live_frames[-1].ts:
-                            live_frames.append(pending_fast_frame)
+                        live_frames.append(pending_fast_frame)
+                        live_frames.sort(key=lambda fr: (fr.ts, fr.seq))
                     pending_fast_frame = None
                     motion_note = ""
                     if len(live_frames) >= 2:

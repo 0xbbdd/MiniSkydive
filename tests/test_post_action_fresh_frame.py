@@ -223,3 +223,47 @@ def test_app_session_requests_on_demand_fresh_frame_after_action(tmp_path):
             shown_b64 = _last_image_b64(llm.fast_messages[1])
             assert shown_b64 == base64.b64encode(new_jpg).decode("ascii")
             assert "could NOT be confirmed as fresh" not in _prompt_text(llm.fast_messages[1])
+
+
+def test_post_action_frame_preserved_when_newer_motion_frames_arrive(tmp_path):
+    """When live motion frames stream in right after `pending_fast_frame`, both the immediate
+    post-action frame AND newer motion frames must be attached in chronological order."""
+    init_jpg = _jpeg((10, 20, 30))
+    post_click_jpg = _jpeg((220, 180, 20))
+    later_motion_jpg = _jpeg((40, 210, 90))
+
+    cfg = AppConfig(vad=VADConfig(backend="energy"))
+    cfg.agent.dry_run = False
+    cfg.agent.auto_capture_screen = False
+    cfg.agent.post_action_settle_ms = 0
+    llm = _ToggleLLM()
+    rt_holder: dict[str, SkyDiveRuntime] = {}
+
+    def fresh_prov(seq: int) -> ScreenFrame:
+        fr = ScreenFrame(jpeg_bytes=post_click_jpg, width=320, height=180, seq=seq, ts=time.time())
+        # Simulate a fast animation frame arriving immediately after the post-action confirmation capture
+        later = ScreenFrame(jpeg_bytes=later_motion_jpg, width=320, height=180, seq=seq + 100, ts=fr.ts + 0.05)
+        rt_holder["rt"].push_live_stream_update(frame=later, change_ratio=0.25)
+        return fr
+
+    async def execute(cmd: ActionCommand, frame: ScreenFrame | None) -> ActionResult:
+        return ActionResult(command=cmd, ok=True, elapsed_ms=1.0)
+
+    rt = SkyDiveRuntime(
+        cfg,
+        llm=llm,
+        asr=MockASR(),
+        executor=CallbackExecutor(execute),
+        history=HistoryStore(tmp_path, session_id="motion-preserve"),
+        fresh_frame_provider=fresh_prov,
+    )
+    rt_holder["rt"] = rt
+    rt.update_frame(init_jpg, 320, 180)
+
+    res = asyncio.run(rt.submit_text("点击开始", wait=True))
+    assert res["status"] == "completed"
+    assert len(llm.fast_messages) == 2
+    img_parts = [p for p in llm.fast_messages[1][-1]["content"] if isinstance(p, dict) and p.get("type") == "image_url"]
+    assert len(img_parts) == 2, f"Expected both post-click frame and newer motion frame, got {len(img_parts)}"
+    assert "Motion sequence attached (2 chronological frames" in _prompt_text(llm.fast_messages[1])
+
