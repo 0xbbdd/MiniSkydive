@@ -1,7 +1,7 @@
 <div align="center">
   <a href="https://miniskydive.github.io"><img src="assets/banner.png" width="100%" alt="MiniSkydive — An Open-Source Exploration of OpenAI's Skydive" /></a>
   <p><strong>You Speak, I Act</strong> — An open-source Skydive style desktop agent</p>
-  <p><strong>macOS · Windows · Android Phone · MCP/Skill</p>
+  <p><strong>macOS · Windows · Android Phone · MCP/Skill</strong></p>
   <p>
     <a href="https://github.com/MiG-NJU/MiniSkydive/releases/latest"><img src="https://img.shields.io/badge/macOS-14%2B%20(.dmg)-0ea5e9?style=flat-square&logo=apple&logoColor=white" alt="macOS App (.dmg)" /></a>
     <a href="docs/windows.md"><img src="https://img.shields.io/badge/Windows-10%2F11%20x64%20(.exe)-0078d4?style=flat-square&logo=windows11&logoColor=white" alt="Windows App (.exe)" /></a>
