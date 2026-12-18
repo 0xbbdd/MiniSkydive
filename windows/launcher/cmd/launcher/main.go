@@ -5,12 +5,15 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 
 	"miniskydive/launcher"
 )
 
 func showWindowsError(msg string) {
-	ps := `Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.MessageBox]::Show('` + msg + `', 'MiniSkydive', 'OK', 'Error')`
+	safe := strings.ReplaceAll(strings.ReplaceAll(msg, "\r", " "), "\n", " ")
+	safe = strings.ReplaceAll(safe, "'", "''")
+	ps := `Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.MessageBox]::Show('` + safe + `', 'MiniSkydive', 'OK', 'Error')`
 	_ = exec.Command("powershell.exe", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps).Run()
 }
 

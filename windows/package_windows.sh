@@ -22,6 +22,7 @@ cp "$ROOT/pyproject.toml" "$PKG/pyproject.toml"
 cp "$ROOT/config.toml" "$PKG/config.toml"
 rsync -a --exclude '__pycache__' --exclude '*.pyc' --exclude '*.pyo' --exclude '*.egg-info' --exclude '.DS_Store' \
   "$ROOT/src" "$PKG/"
+rsync -a --exclude '.DS_Store' "$ROOT/plugin" "$PKG/"
 cp "$ROOT/windows/miniskydive_win.py" "$PKG/windows/miniskydive_win.py"
 cp "$ROOT/windows/install_windows.bat" "$PKG/windows/install_windows.bat"
 cp "$ROOT/windows/start_windows.bat" "$PKG/windows/start_windows.bat"
@@ -76,19 +77,41 @@ if ((Test-Path $ReadyStamp) -and (Test-Path $VenvPy)) {
 }
 
 Write-Host "==> MiniSkydive first-launch setup (Windows 10/11)..." -ForegroundColor Cyan
-$UvExe = Join-Path $Root "runtime\uv.exe"
-if (!(Get-Command uv -ErrorAction SilentlyContinue) -and !(Test-Path $UvExe)) {
-    Write-Host "[..] Downloading standalone uv Python manager..."
-    $UvZip = Join-Path $env:TEMP "miniskydive-uv.zip"
-    Invoke-WebRequest -Uri "https://github.com/astral-sh/uv/releases/latest/download/uv-x86_64-pc-windows-msvc.zip" -OutFile $UvZip
-    Expand-Archive -Path $UvZip -DestinationPath (Join-Path $Root "runtime") -Force
-}
-$UvCmd = if (Get-Command uv -ErrorAction SilentlyContinue) { "uv" } else { $UvExe }
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-& $UvCmd venv --python 3.12 (Join-Path $Root ".venv")
-& $UvCmd pip install --python $VenvPy -e $Root mss
-if ($LASTEXITCODE -ne 0) {
-    & $UvCmd pip install --python $VenvPy --index-url "https://pypi.tuna.tsinghua.edu.cn/simple" -e $Root mss
+# Fast path: if Python 3.11+ is already installed on Windows, build .venv directly without needing GitHub access
+$SysPy = $null
+foreach ($cand in @("py -3.12", "py -3.11", "python")) {
+    try {
+        $ver = Invoke-Expression "$cand -c `"import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}' if sys.version_info >= (3,11) else '')`"" 2>$null
+        if ($ver) { $SysPy = $cand; break }
+    } catch {}
+}
+
+if ($SysPy -and !(Get-Command uv -ErrorAction SilentlyContinue)) {
+    Write-Host "[..] Using system Python ($SysPy) to create isolated environment..."
+    Invoke-Expression "$SysPy -m venv `"$Root\.venv`""
+    & $VenvPy -m pip install --upgrade pip
+    & $VenvPy -m pip install -e $Root mss
+    if ($LASTEXITCODE -ne 0) {
+        & $VenvPy -m pip install --index-url "https://pypi.tuna.tsinghua.edu.cn/simple" -e $Root mss
+    }
+} else {
+    $FoundUv = Get-ChildItem -Path (Join-Path $Root "runtime") -Recurse -Filter "uv.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (!(Get-Command uv -ErrorAction SilentlyContinue) -and !$FoundUv) {
+        Write-Host "[..] Downloading standalone uv Python manager..."
+        $UvZip = Join-Path $env:TEMP "miniskydive-uv.zip"
+        Invoke-WebRequest -Uri "https://github.com/astral-sh/uv/releases/latest/download/uv-x86_64-pc-windows-msvc.zip" -OutFile $UvZip
+        Expand-Archive -Path $UvZip -DestinationPath (Join-Path $Root "runtime") -Force
+        $FoundUv = Get-ChildItem -Path (Join-Path $Root "runtime") -Recurse -Filter "uv.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+    }
+    $UvCmd = if (Get-Command uv -ErrorAction SilentlyContinue) { "uv" } else { $FoundUv.FullName }
+
+    & $UvCmd venv --python 3.12 (Join-Path $Root ".venv")
+    & $UvCmd pip install --python $VenvPy -e $Root mss
+    if ($LASTEXITCODE -ne 0) {
+        & $UvCmd pip install --python $VenvPy --index-url "https://pypi.tuna.tsinghua.edu.cn/simple" -e $Root mss
+    }
 }
 
 Set-Content -Path $ReadyStamp -Value (Get-Date -Format o)

@@ -370,8 +370,9 @@ class _SkydiveWireExecutor:
             return res
 
         if verb in ("stroke", "circle", "ellipse", "mouse_down", "mouse_up"):
-            use_frame = self._session.latest_app_frame or frame
-            if verb in ("stroke", "circle", "ellipse"):
+            is_android = self._session._resolved_target() == "android"
+            use_frame = frame if is_android else (self._session.latest_app_frame or frame)
+            if verb in ("stroke", "circle", "ellipse") and not is_android:
                 pts, color, fw, fh = _build_ink_stroke(
                     cmd,
                     use_frame,
@@ -1061,6 +1062,8 @@ class SkydiveAppSession:
             return
 
         if etype == "media.frame.meta":
+            if self._resolved_target() == "android":
+                return
             if isinstance(d.get("display"), int):
                 self.display_id = d["display"]
             await self._maybe_trigger_screen_watch(d)

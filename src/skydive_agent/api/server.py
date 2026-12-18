@@ -475,8 +475,10 @@ def create_app(cfg: AppConfig | None = None, *, runtime: SkyDiveRuntime | None =
         for sess in list(sessions._app_sessions.values()):
             sess.runtime.cfg.agent.device_target = rt.cfg.agent.device_target
             sess.runtime.cfg.agent.adb_serial = rt.cfg.agent.adb_serial
+            sess._local_watch_prev_gray = None
             if rt._resolved_target() == "android":
                 sess.latest_app_frame = None
+                sess._last_app_frame_at = 0.0
         return await get_device(req)
 
     async def device_screenshot(_req: Request) -> Response:

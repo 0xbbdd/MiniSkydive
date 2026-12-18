@@ -161,10 +161,14 @@ func LaunchApp(rootDir string, phoneMode bool, port int) error {
 		}
 	}
 
-	pythonGui := pyw
-	if !fileExists(pythonGui) {
-		pythonGui = py
+	// Prefer python.exe launched with CREATE_NO_WINDOW (zero console flash AND valid log streams;
+	// pythonw.exe leaves sys.stdout/sys.stderr detached on Windows which can break uvicorn/logging).
+	pythonBin := py
+	if !fileExists(pythonBin) {
+		pythonBin = pyw
 	}
+	logDir := filepath.Join(rootDir, "runs")
+	_ = os.MkdirAll(logDir, 0o755)
 
 	target := "windows"
 	if phoneMode {
@@ -172,13 +176,17 @@ func LaunchApp(rootDir string, phoneMode bool, port int) error {
 	}
 	healthURL := fmt.Sprintf("http://127.0.0.1:%d/health", port)
 	if !WaitForHealth(healthURL, 500*time.Millisecond, 100*time.Millisecond) {
-		brainCmd := exec.Command(pythonGui, BuildBrainArgs(rootDir, target, port)...)
+		brainCmd := exec.Command(pythonBin, BuildBrainArgs(rootDir, target, port)...)
 		brainCmd.Dir = rootDir
+		if lf, err := os.OpenFile(filepath.Join(logDir, "brain.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644); err == nil {
+			brainCmd.Stdout = lf
+			brainCmd.Stderr = lf
+		}
 		ConfigureBackgroundProcess(brainCmd)
 		if err := brainCmd.Start(); err != nil {
 			return fmt.Errorf("failed to start MiniSkydive brain: %w", err)
 		}
-		WaitForHealth(healthURL, 15*time.Second, 250*time.Millisecond)
+		WaitForHealth(healthURL, 25*time.Second, 250*time.Millisecond)
 	}
 
 	if phoneMode {
@@ -187,8 +195,12 @@ func LaunchApp(rootDir string, phoneMode bool, port int) error {
 		_ = openCmd.Start()
 	}
 
-	clientCmd := exec.Command(pythonGui, BuildClientArgs(rootDir, port)...)
+	clientCmd := exec.Command(pythonBin, BuildClientArgs(rootDir, port)...)
 	clientCmd.Dir = rootDir
+	if cf, err := os.OpenFile(filepath.Join(logDir, "client.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644); err == nil {
+		clientCmd.Stdout = cf
+		clientCmd.Stderr = cf
+	}
 	ConfigureBackgroundProcess(clientCmd)
 	return clientCmd.Start()
 }

@@ -273,3 +273,138 @@ def test_web_console_and_session_android_phone_e2e(tmp_path, monkeypatch):
             assert saw_ripple
             assert llm.seen_images[0] == (576, 1280)
             assert "emu-phone:input tap 540 1200" in tapped
+
+
+def test_mcp_server_dynamic_phone_target(monkeypatch):
+    from skydive_agent.mcp_server import SkydiveMCPServer
+
+    _DEVICE_DIMENSIONS["mcp-phone"] = (1080, 2400)
+    phone_png = _png_bytes(1080, 2400, (35, 160, 220))
+    adb_calls: list[str] = []
+
+    monkeypatch.setattr("skydive_agent.actions.android_executor.resolve_adb_binary", lambda _p="adb": "/usr/bin/adb")
+    monkeypatch.setattr("skydive_agent.actions.android_executor.pick_android_serial", lambda s="", _a="adb": s or "mcp-phone")
+    monkeypatch.setattr(
+        "subprocess.run",
+        lambda cmd, **kw: SimpleNamespace(returncode=0, stdout=phone_png, stderr=b""),
+    )
+
+    async def fake_adb_shell(self, adb: str, target: str, shell_cmd: str, *, timeout: float = 8.0):
+        adb_calls.append(f"{target}:{shell_cmd}")
+        return (0, "ok", "")
+
+    monkeypatch.setattr(AndroidExecutor, "_adb_shell", fake_adb_shell)
+
+    async def run():
+        srv = SkydiveMCPServer()
+        tools = (await srv.handle_message({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}))["result"]["tools"]
+        assert "target" in tools[0]["inputSchema"]["properties"]
+
+        r_shot = await srv.handle_tool_call("computer_screenshot", {"target": "phone", "adb_serial": "mcp-phone", "max_edge": 1280})
+        assert not r_shot["isError"] and "576x1280" in r_shot["content"][0]["text"]
+
+        r_act = await srv.handle_tool_call("computer_action", {
+            "target": "phone",
+            "adb_serial": "mcp-phone",
+            "commands": "click 288 640",
+            "settle_ms": 0,
+        })
+        assert not r_act["isError"]
+        assert "mcp-phone:input tap 540 1200" in adb_calls
+
+    asyncio.run(run())
+
+
+def test_android_screencap_shell_fallback_and_live_hotswitch_no_desktop_ink(tmp_path, monkeypatch):
+    _DEVICE_DIMENSIONS["pixel-hot"] = (1080, 2400)
+    crlf_png = _png_bytes(1080, 2400, (50, 180, 100)).replace(b"\n", b"\r\n")
+    adb_log: list[str] = []
+
+    monkeypatch.setattr("skydive_agent.actions.android_executor.resolve_adb_binary", lambda _p="adb": "/usr/bin/adb")
+    monkeypatch.setattr("skydive_agent.actions.android_executor.pick_android_serial", lambda s="", _a="adb": s or "pixel-hot")
+
+    def fake_run(cmd, **kw):
+        if "devices" in cmd:
+            return SimpleNamespace(returncode=0, stdout="List of devices attached\npixel-hot\tdevice model:Pixel\n", stderr="")
+        if "size" in cmd:
+            return SimpleNamespace(returncode=0, stdout="Physical size: 1080x2400\n", stderr="")
+        if "exec-out" in cmd:
+            return SimpleNamespace(returncode=1, stdout=b"", stderr=b"exec-out unsupported")
+        return SimpleNamespace(returncode=0, stdout=crlf_png, stderr=b"")
+
+    monkeypatch.setattr("subprocess.run", fake_run)
+
+    # 1. Verify `exec-out` failure falls back cleanly to `adb shell screencap -p` with CRLF repair
+    fr = capture_android_screen(max_edge=1280, serial="pixel-hot")
+    assert (fr.width, fr.height) == (576, 1280)
+
+    async def fake_adb_shell(self, adb: str, target: str, shell_cmd: str, *, timeout: float = 8.0):
+        adb_log.append(shell_cmd)
+        if shell_cmd == "ime list -a -s":
+            return (0, "com.google.android.inputmethod.latin", "")
+        return (0, "ok", "")
+
+    monkeypatch.setattr(AndroidExecutor, "_adb_shell", fake_adb_shell)
+
+    class _PhoneMatrixLLM:
+        def __init__(self) -> None:
+            self.last_usage: dict[str, Any] = {}
+            self.last_ttft_ms = 2.0
+            self.turn = 0
+
+        async def stream_fast_action(self, messages: list[dict[str, Any]]) -> AsyncIterator[str]:
+            self.turn += 1
+            if self.turn == 1:
+                yield 'open_app "微信"\nclick 288 640\ntype "你好MiniSkydive"\ncircle 288 640 60\npress back\n'
+            else:
+                yield 'done "ok"\n'
+
+        async def reflect_low_thinking(self, messages: list[dict[str, Any]]) -> LLMCallResult:
+            return LLMCallResult(content=json.dumps({"task_completed": True, "should_continue": False, "next_action_plan": ""}))
+
+        async def aclose(self) -> None:
+            return None
+
+    cfg = AppConfig(vad=VADConfig(backend="energy"))
+    cfg.context.runs_dir = str(tmp_path)
+    cfg.context.persistent_desktop_memory = False
+    cfg.context.restore_recent_memory = False
+    cfg.agent.dry_run = False
+    cfg.agent.watch_max_edge = 1280
+    cfg.agent.post_action_settle_ms = 0
+    rt = SkyDiveRuntime(cfg, llm=_PhoneMatrixLLM(), asr=MockASR(), history=HistoryStore(tmp_path, session_id="hot"))
+    app = create_app(runtime=rt)
+
+    with TestClient(app) as client:
+        with client.websocket_connect("/v1/session") as ws:
+            ws.send_json({"type": "session.create", "data": {"mode": "drive", "drive_consent": True}})
+            assert ws.receive_json()["type"] == "session.created"
+            assert ws.receive_json()["type"] == "computer.label.updated"
+
+            ws.send_bytes(MEDIA_HEADER.pack(1, 0.1, 1) + _jpg_bytes(1470, 956))
+            r_sw = client.post("/v1/device", json={"device_target": "phone", "adb_serial": "pixel-hot"})
+            assert r_sw.status_code == 200 and r_sw.json()["resolved_target"] == "android"
+
+            # Host desktop frames & meta while in phone mode must be ignored
+            ws.send_bytes(MEDIA_HEADER.pack(1, 0.2, 2) + _jpg_bytes(1470, 956))
+            ws.send_json({"type": "media.frame.meta", "data": {"seq": 2, "width": 1470, "height": 956, "change_ratio": 0.6}})
+
+            ws.send_json({"type": "input.text.append", "data": {"text": "在手机微信操作"}})
+            desktop_ink_events = 0
+            for _ in range(80):
+                ev = ws.receive_json()
+                if ev["type"] == "ink.draw":
+                    desktop_ink_events += 1
+                if ev["type"] == "task.updated" and ev["data"]["state"] == "done":
+                    break
+
+            assert desktop_ink_events == 0
+            assert any("monkey -p com.tencent.mm" in c for c in adb_log)
+            assert "input tap 540 1200" in adb_log
+            assert any("cmd clipboard set text" in c and "你好MiniSkydive" in c for c in adb_log)
+            assert any("input motionevent DOWN" in c for c in adb_log)
+            assert "input keyevent 4" in adb_log
+
+            r_mac = client.post("/v1/device", json={"device_target": "macos"})
+            assert r_mac.status_code == 200 and r_mac.json()["resolved_target"] == "macos"
+

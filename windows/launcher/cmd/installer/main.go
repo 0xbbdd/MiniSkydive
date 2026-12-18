@@ -6,26 +6,31 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 
 	"miniskydive/launcher"
 )
 
+func psSingleQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
+}
+
 func createShortcuts(installDir string) {
 	exe := filepath.Join(installDir, "MiniSkydive.exe")
-	ico := filepath.Join(installDir, "assets", "MiniSkydive.ico")
+	ico := filepath.Join(installDir, "assets", "MiniSkydive.ico") + ",0"
 	ps := fmt.Sprintf(`
 $sh = New-Object -ComObject WScript.Shell
-foreach ($dir in @($sh.SpecialFolders("Desktop"), $sh.SpecialFolders("Programs"))) {
+foreach ($dir in @($sh.SpecialFolders('Desktop'), $sh.SpecialFolders('Programs'))) {
   if ($dir) {
-    $lnk = $sh.CreateShortcut((Join-Path $dir "MiniSkydive.lnk"))
-    $lnk.TargetPath = %q
-    $lnk.WorkingDirectory = %q
-    $lnk.IconLocation = "%s,0"
-    $lnk.Description = "MiniSkydive — Real-Time Voice & Vision Desktop + Phone Agent"
+    $lnk = $sh.CreateShortcut((Join-Path $dir 'MiniSkydive.lnk'))
+    $lnk.TargetPath = %s
+    $lnk.WorkingDirectory = %s
+    $lnk.IconLocation = %s
+    $lnk.Description = 'MiniSkydive — Real-Time Voice & Vision Desktop + Phone Agent'
     $lnk.Save()
   }
 }
-`, exe, installDir, ico)
+`, psSingleQuote(exe), psSingleQuote(installDir), psSingleQuote(ico))
 	_ = exec.Command("powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps).Run()
 }
 

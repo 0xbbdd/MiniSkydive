@@ -186,6 +186,9 @@ def resolve_adb_binary(adb_path: str = "adb") -> str | None:
         Path(os.environ.get("ANDROID_HOME", "")) / "platform-tools" / exe,
         Path(os.environ.get("ANDROID_SDK_ROOT", "")) / "platform-tools" / exe,
         Path(os.environ.get("LOCALAPPDATA", "")) / "Android" / "Sdk" / "platform-tools" / exe,
+        home / "scoop" / "shims" / exe,
+        Path(os.environ.get("ProgramData", "")) / "chocolatey" / "bin" / exe,
+        Path("C:/platform-tools") / exe,
         Path("/opt/homebrew/bin/adb"),
         Path("/usr/local/bin/adb"),
     ]
@@ -323,6 +326,10 @@ def capture_android_screen(
     cmd = [adb, "-s", target, "exec-out", "screencap", "-p"]
     res = subprocess.run(cmd, capture_output=True, timeout=8.0, check=False)
     raw = _normalize_screencap_png(res.stdout or b"")
+    if res.returncode != 0 or not raw.startswith(_PNG_MAGIC):
+        # Fallback for legacy ADB / custom ROMs where `exec-out` omits binary stream
+        res = subprocess.run([adb, "-s", target, "shell", "screencap", "-p"], capture_output=True, timeout=8.0, check=False)
+        raw = _normalize_screencap_png(res.stdout or b"")
     if res.returncode != 0 or not raw.startswith(_PNG_MAGIC):
         err_msg = (res.stderr or b"").decode("utf-8", errors="replace").strip()
         raise RuntimeError(f"adb screencap failed (rc={res.returncode}): {err_msg or 'invalid PNG stream'}")
