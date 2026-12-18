@@ -152,7 +152,7 @@ struct SettingsWindowView: View {
                             .font(.system(.body, design: .monospaced))
                             .onSubmit { vm.applyDeviceTarget() }
                         Button("Refresh ADB") {
-                            Task { await vm.syncDeviceFromBackend() }
+                            Task { await vm.syncDeviceFromBackend(scanADB: true) }
                         }
                         Button("Open Live Phone Mirror") {
                             vm.openPhoneConsole()

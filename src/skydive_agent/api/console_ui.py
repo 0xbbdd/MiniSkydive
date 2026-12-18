@@ -168,7 +168,7 @@ function addLog(role, text) {
 
 async function loadDeviceInfo() {
   try {
-    const r = await fetch("/v1/device");
+    const r = await fetch("/v1/device?scan_adb=1");
     const d = await r.json();
     targetSelect.value = d.configured_target || "auto";
     const curSerial = d.adb_serial || "";

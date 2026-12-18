@@ -437,10 +437,11 @@ def create_app(cfg: AppConfig | None = None, *, runtime: SkyDiveRuntime | None =
     async def console_page(_req: Request) -> HTMLResponse:
         return HTMLResponse(CONSOLE_HTML)
 
-    async def get_device(_req: Request) -> JSONResponse:
+    async def get_device(req: Request) -> JSONResponse:
         cfg_a = rt.cfg.agent
         resolved = normalize_device_target(cfg_a.device_target)
-        adb_devs = await asyncio.to_thread(list_android_devices, cfg_a.adb_path)
+        want_adb = (resolved == "android") or (req.query_params.get("scan_adb") in ("1", "true", "yes"))
+        adb_devs = await asyncio.to_thread(list_android_devices, cfg_a.adb_path) if want_adb else []
         perms = await asyncio.to_thread(
             check_platform_permissions,
             target=resolved,

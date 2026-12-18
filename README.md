@@ -3,9 +3,10 @@
   <p><strong>You Speak, I Act</strong> — An open-source Skydive style desktop agent</p>
 
   <p>
-    <a href="https://github.com/MiG-NJU/MiniSkydive/releases/latest"><img src="https://img.shields.io/badge/App-macOS%2014%2B%20(.dmg)-0ea5e9?style=flat-square&logo=apple&logoColor=white" alt="macOS App (.dmg)" /></a>
-    <a href="plugin/skydive-computer-use"><img src="https://img.shields.io/badge/Plugin-MCP%20Server-7c3aed?style=flat-square" alt="MCP Plugin" /></a>
-    <a href="plugin/skydive-computer-use/skills/skydive-computer-use/SKILL.md"><img src="https://img.shields.io/badge/Skill-SKILL.md-10b981?style=flat-square" alt="Universal Skill" /></a>
+    <a href="https://github.com/MiG-NJU/MiniSkydive/releases/latest"><img src="https://img.shields.io/badge/macOS-14%2B%20(.dmg)-0ea5e9?style=flat-square&logo=apple&logoColor=white" alt="macOS App (.dmg)" /></a>
+    <a href="docs/windows.md"><img src="https://img.shields.io/badge/Windows-10%2F11%20x64%20(.exe)-0078d4?style=flat-square&logo=windows11&logoColor=white" alt="Windows App (.exe)" /></a>
+    <a href="docs/phone.md"><img src="https://img.shields.io/badge/Phone-Android%20ADB-65a30d?style=flat-square&logo=android&logoColor=white" alt="Android Phone" /></a>
+    <a href="plugin/skydive-computer-use"><img src="https://img.shields.io/badge/Plugin%20%26%20Skill-MCP%20%2F%20SKILL.md-7c3aed?style=flat-square" alt="MCP Plugin & Skill" /></a>
     <a href="#open-api-configuration-url-model--token"><img src="https://img.shields.io/badge/API-OpenAI--Compatible-334155?style=flat-square" alt="OpenAI-Compatible API" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-475569?style=flat-square" alt="Apache-2.0 License" /></a>
   </p>
@@ -75,7 +76,38 @@ curl -X POST http://127.0.0.1:8790/v1/config \
 
 ## Quick Start
 
-**Option 1 · macOS `.dmg` Installer (Apple Silicon, macOS 14+)**
+<div align="center">
+<table>
+  <tr>
+    <td align="center" width="25%">
+      <img src="assets/platforms/macos.svg" width="38" height="38" alt="macOS" /><br />
+      <strong>macOS</strong><br />
+      <sub>✓ Available</sub><br />
+      <a href="https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-macOS-arm64.dmg">Apple Silicon (.dmg)</a>
+    </td>
+    <td align="center" width="25%">
+      <img src="assets/platforms/windows.svg" width="38" height="38" alt="Windows" /><br />
+      <strong>Windows</strong><br />
+      <sub>✓ Preview available</sub><br />
+      <a href="https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-Windows-x64-Setup.exe">Windows 10/11 x64 (.exe)</a> · <a href="docs/windows.md">Guide</a>
+    </td>
+    <td align="center" width="25%">
+      <img src="assets/platforms/android.svg" width="38" height="38" alt="Phone" /><br />
+      <strong>Phone</strong><br />
+      <sub>✓ Android ADB Live</sub><br />
+      <a href="docs/phone.md">Android Phone Guide</a>
+    </td>
+    <td align="center" width="25%">
+      <img src="assets/platforms/plugin.svg" width="38" height="38" alt="Skill & Plugin" /><br />
+      <strong>Skill / Plugin</strong><br />
+      <sub>✓ MCP &amp; Universal Skill</sub><br />
+      <a href="plugin/skydive-computer-use">MCP Server</a> · <a href="plugin/skydive-computer-use/skills/skydive-computer-use/SKILL.md">SKILL.md</a>
+    </td>
+  </tr>
+</table>
+</div>
+
+**Option 1 · Native App Installers (macOS `.dmg` &amp; Windows `.exe`)**
 
 Download [**`MiniSkydive-macOS-arm64.dmg`**](https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-macOS-arm64.dmg) from [GitHub Releases](https://github.com/MiG-NJU/MiniSkydive/releases/latest), drag `MiniSkydive.app` into **Applications**, launch it, and enter your OpenAI-compatible **Vision LLM** URL, Model, and API Key in the menu bar UI (speech recognition runs locally out of the box via built-in `SenseVoice-Small int8`).
 

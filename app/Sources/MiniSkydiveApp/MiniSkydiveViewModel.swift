@@ -187,7 +187,7 @@ final class MiniSkydiveViewModel: ObservableObject {
     }
 
     func syncConfigFromBackend() async {
-        await syncDeviceFromBackend()
+        Task { await syncDeviceFromBackend(scanADB: false) }
         guard let cfg = await SkydiveSessionClient.fetchRuntimeConfig(wsURL: parsedWSURL) else { return }
         llmBaseURL = cfg.llmBaseURL
         llmModel = cfg.llmModel
@@ -206,9 +206,13 @@ final class MiniSkydiveViewModel: ObservableObject {
         return comps.url ?? URL(string: "http://127.0.0.1:8790")!
     }
 
-    func syncDeviceFromBackend() async {
-        let url = backendHTTPBase.appendingPathComponent("v1/device")
-        guard let (data, resp) = try? await URLSession.shared.data(from: url),
+    func syncDeviceFromBackend(scanADB: Bool = false) async {
+        var comps = URLComponents(url: backendHTTPBase.appendingPathComponent("v1/device"), resolvingAgainstBaseURL: false)
+        if scanADB {
+            comps?.queryItems = [URLQueryItem(name: "scan_adb", value: "1")]
+        }
+        guard let url = comps?.url,
+              let (data, resp) = try? await URLSession.shared.data(from: url),
               (resp as? HTTPURLResponse)?.statusCode == 200,
               let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return }
         let rawTarget = (obj["configured_target"] as? String) ?? "auto"
@@ -232,7 +236,7 @@ final class MiniSkydiveViewModel: ObservableObject {
             let body: [String: Any] = ["device_target": chosenTarget, "adb_serial": chosenSerial]
             req.httpBody = try? JSONSerialization.data(withJSONObject: body)
             _ = try? await URLSession.shared.data(for: req)
-            await syncDeviceFromBackend()
+            await syncDeviceFromBackend(scanADB: chosenTarget == "android")
         }
     }
 
