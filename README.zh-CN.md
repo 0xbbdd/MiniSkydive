@@ -149,19 +149,6 @@ cp .env.example .env.local
 
 <br />
 
-## 插件与 Skill 一键安装
-
-```bash
-# 安装为 Antigravity 插件 / Codex、Claude Code 等通用 MCP Skill
-./plugin/install_plugin.sh --antigravity
-./plugin/install_plugin.sh --codex
-./plugin/install_plugin.sh --all
-```
-
-通用 MCP JSON / TOML 配置见 [`plugin/skydive-computer-use/README.md`](plugin/skydive-computer-use/README.md)。
-
-<br />
-
 ## 致谢
 
 衷心感谢 **SkyDive** 在 macOS 桌面操控、原生悬浮交互设计与桌面智能体架构方面提供的优秀工作与启发。

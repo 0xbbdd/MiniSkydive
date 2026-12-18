@@ -149,19 +149,6 @@ Try “Circle this button on screen” for a temporary overlay, or “Draw a cir
 
 <br />
 
-## Plugin &amp; Skill Install
-
-```bash
-# Antigravity plugin · Codex / Claude Code / MCP harness skill
-./plugin/install_plugin.sh --antigravity
-./plugin/install_plugin.sh --codex
-./plugin/install_plugin.sh --all
-```
-
-See [`plugin/skydive-computer-use/README.md`](plugin/skydive-computer-use/README.md) for MCP JSON / TOML configs.
-
-<br />
-
 ## Acknowledgments
 
 We gratefully acknowledge **SkyDive** for its pioneering work and inspiration in macOS computer-use interaction, native overlay design, and desktop agent architecture.
