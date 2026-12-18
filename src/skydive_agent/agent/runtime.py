@@ -59,7 +59,16 @@ class SkyDiveRuntime:
         fresh_frame_provider: Callable[[int], ScreenFrame | Awaitable[ScreenFrame] | None] | None = None,
     ):
         self.cfg = cfg or AppConfig()
-        self.history: HistoryStore = history or HistoryStore(self.cfg.context.runs_dir)
+        if history is not None:
+            self.history: HistoryStore = history
+        elif self.cfg.context.persistent_desktop_memory:
+            self.history = HistoryStore(
+                self.cfg.context.runs_dir,
+                session_id=self.cfg.context.desktop_memory_id,
+                include_legacy_sessions=True,
+            )
+        else:
+            self.history = HistoryStore(self.cfg.context.runs_dir)
         self._owns_llm = llm is None
         self._owns_asr = asr is None
         self.llm: DualModeLLM = llm or UnifiedDualModeLLM(self.cfg.llm, session_id=self.history.session_id)
@@ -76,7 +85,15 @@ class SkyDiveRuntime:
 
         self._latest_frame: ScreenFrame | None = None
         self._initial_frame_recorded: bool = False
-        self._frame_seq: int = 0
+        self._frame_seq: int = getattr(self.history, "last_frame_seq", 0)
+        if self.cfg.context.restore_recent_memory and hasattr(self.history, "build_startup_digest"):
+            digest = self.history.build_startup_digest()
+            if digest:
+                self.memory.append_user(digest, frame=None, tag="prior_memory_digest")
+                self.memory.append_assistant(
+                    "Understood — prior persistent computer memory loaded.",
+                    tag="prior_memory_ack",
+                )
         self._subscribers: set[asyncio.Queue[EngineEvent]] = set()
         self._callbacks: list[EventCallback] = []
 
@@ -202,7 +219,7 @@ class SkyDiveRuntime:
             return frame, pt
 
     @staticmethod
-    def _downscale_frame(frame: ScreenFrame, max_edge: int) -> ScreenFrame:
+    def _downscale_frame(frame: ScreenFrame, max_edge: int, jpeg_quality: int = 65) -> ScreenFrame:
         if max_edge <= 0 or max(frame.width, frame.height) <= max_edge:
             return frame
         try:
@@ -214,7 +231,7 @@ class SkyDiveRuntime:
                 scale = max_edge / float(max(w, h))
                 im = im.resize((max(1, int(w * scale)), max(1, int(h * scale))), Image.Resampling.LANCZOS)
                 buf = io.BytesIO()
-                im.save(buf, format="JPEG", quality=65)
+                im.save(buf, format="JPEG", quality=jpeg_quality)
                 return ScreenFrame(
                     jpeg_bytes=buf.getvalue(),
                     width=im.width,
@@ -510,6 +527,14 @@ class SkyDiveRuntime:
         self._current_goal = None
         self._state = "idle"
         self._cancel_event.clear()
+        self.last_action_finished_at = time.monotonic()
+        if reason in ("user_esc", "user_stop") or reason.startswith("nack:"):
+            self.memory.append_user(
+                f"[USER STOPPED TASK ({reason})] The user explicitly cancelled the previous task. Do NOT resume, retry, or repeat it.",
+                frame=None,
+                tag="user_cancelled_notice",
+            )
+            self.memory.append_assistant("Understood — stopped and will not resume the cancelled task.", tag="user_cancelled_ack")
         await self._emit("task.stopped", reason=reason)
 
     async def submit_text(
@@ -679,7 +704,24 @@ class SkyDiveRuntime:
                 if idx not in seen:
                     seen.add(idx)
                     picked.append(frames[idx])
-        return picked[0], picked[1:]
+        # Compact intermediate trajectory frames to 640px max-edge (~4x fewer tokens & bytes)
+        # while keeping the final live frame at full resolution for exact pixel coordinate grounding.
+        compacted: list[ScreenFrame] = []
+        for fr in picked[:-1]:
+            c = cls._downscale_frame(fr, 640, jpeg_quality=50)
+            compacted.append(
+                ScreenFrame(
+                    jpeg_bytes=c.jpeg_bytes,
+                    width=c.width,
+                    height=c.height,
+                    seq=fr.seq,
+                    ts=fr.ts,
+                    mime_type=c.mime_type,
+                    saved_path=fr.saved_path,
+                )
+            )
+        compacted.append(picked[-1])
+        return compacted[0], compacted[1:]
 
     def push_live_stream_update(
         self,
@@ -1643,6 +1685,16 @@ class SkyDiveRuntime:
 
             # Once model output stops, proactively rollover if >= idle watermark & warm-prefill KV cache!
             if final_status != "stopped":
+                llm_url = getattr(getattr(self.llm, "cfg", None), "base_url", "") or ""
+                is_public_wan = bool(llm_url) and not llm_url.startswith(("http://127.0.0.1", "http://localhost", "http://[::1]"))
+                if (
+                    is_public_wan
+                    and not getattr(self.llm, "_dedup_enabled", False)
+                    and not early_partial
+                    and not proactive_watch
+                    and self.memory.stats()["attached_images"] > 6
+                ):
+                    self.memory.prune_old_images(keep_recent_frames=3)
                 if self.memory.should_idle_rollover():
                     if self.memory.rollover_for_prefill():
                         st = self.memory.stats()

@@ -504,12 +504,21 @@ class SkydiveAppSession:
             if hasattr(base_runtime.llm, "for_session")
             else base_runtime.llm
         )
+        memory_id = (
+            cfg.context.desktop_memory_id
+            if cfg.context.persistent_desktop_memory
+            else self.session_id
+        )
         self.runtime = SkyDiveRuntime(
             cfg,
             llm=session_llm,
             asr=base_runtime.asr,
             executor=self._wire_executor,
-            history=HistoryStore(cfg.context.runs_dir, session_id=self.session_id),
+            history=HistoryStore(
+                cfg.context.runs_dir,
+                session_id=memory_id,
+                include_legacy_sessions=cfg.context.persistent_desktop_memory,
+            ),
             frame_provider=self._provide_latest_frame,
             fresh_frame_provider=self._capture_fresh_frame,
         )
@@ -1062,10 +1071,10 @@ class SkydiveAppSession:
             return
 
         if etype == "computer.input.nack":
+            self._watch_paused_by_escape = True
             await self.runtime.stop_current(reason=f"nack:{d.get('scope', 'user')}")
             await self._close_active_tasks("stopped")
             if d.get("scope") == "escape":
-                self._watch_paused_by_escape = True
                 if self.live_on:
                     self.live_on = False
                     self.runtime.vad.reset()
@@ -1261,13 +1270,14 @@ class SkydiveAppSession:
         asyncio.create_task(self._handle_global_esc(is_double))
 
     async def _handle_global_esc(self, is_double: bool) -> None:
+        self._watch_paused_by_escape = True
         self._utterance_gen += 1
         self._cancel_partial_asr()
         for t in list(self._asr_tasks):
             t.cancel()
         await self.runtime.stop_current(reason="user_esc")
+        await self._close_active_tasks("stopped")
         if is_double:
-            self._watch_paused_by_escape = True
             if self.live_on:
                 self.live_on = False
                 self.runtime.vad.reset()

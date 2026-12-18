@@ -29,6 +29,9 @@ class LLMConfig:
     api_key_env: str = "SKYDIVE_API_TOKEN"
     api_key_value: str = ""
     api_key_cleared: bool = False
+    fallback_base_url: str = ""
+    fallback_model: str = ""
+    fallback_api_key_value: str = ""
     timeout_s: float = 60.0
     action_max_tokens: int = 768
     reflect_max_tokens: int = 6144
@@ -66,6 +69,9 @@ class ContextConfig:
     max_summary_chars: int = 3200
     image_token_estimate: int = 900
     runs_dir: str = "runs"
+    persistent_desktop_memory: bool = True
+    desktop_memory_id: str = "desktop"
+    restore_recent_memory: bool = True
 
 
 @dataclass
@@ -152,10 +158,35 @@ def _apply_section(target: Any, data: dict[str, Any]) -> None:
             setattr(target, k, v)
 
 
+def _load_local_env(env_path: Path) -> None:
+    """Populate missing env vars from a local gitignored `.env.local` file."""
+    if not env_path.is_file():
+        return
+    try:
+        for raw in env_path.read_text(encoding="utf-8").splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#"):
+                continue
+            if line.startswith("export "):
+                line = line[7:].strip()
+            if "=" not in line:
+                continue
+            key, val = line.split("=", 1)
+            key = key.strip()
+            val = val.strip()
+            if len(val) >= 2 and val[0] == val[-1] and val[0] in ('"', "'"):
+                val = val[1:-1]
+            if key and key not in os.environ:
+                os.environ[key] = val
+    except OSError:
+        pass
+
+
 def load_config(path: str | Path | None = None) -> AppConfig:
     cfg = AppConfig()
     if path is not None:
         p = Path(path).expanduser().resolve()
+        _load_local_env(p.parent / ".env.local")
         with p.open("rb") as fh:
             raw = tomllib.load(fh)
         for sec in ("server", "llm", "context", "vad", "asr", "agent"):
@@ -189,6 +220,12 @@ def load_config(path: str | Path | None = None) -> AppConfig:
         or os.environ.get("OPENAI_API_KEY")
     ):
         cfg.llm.api_key_value = v
+    if v := (os.environ.get("SKYDIVE_FALLBACK_API_BASE_URL") or os.environ.get("SKYDIVE_FALLBACK_LLM_BASE_URL")):
+        cfg.llm.fallback_base_url = v.rstrip("/")
+    if v := (os.environ.get("SKYDIVE_FALLBACK_MODEL") or os.environ.get("SKYDIVE_FALLBACK_LLM_MODEL")):
+        cfg.llm.fallback_model = v
+    if v := (os.environ.get("SKYDIVE_FALLBACK_API_TOKEN") or os.environ.get("SKYDIVE_FALLBACK_API_KEY")):
+        cfg.llm.fallback_api_key_value = v
     if v := (os.environ.get("SKYDIVE_ASR_MODE") or os.environ.get("SKYDIVE_DS_ASR_MODE")):
         cfg.asr.mode = v
     if v := os.environ.get("SKYDIVE_LOCAL_ASR_DIR"):

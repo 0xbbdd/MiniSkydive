@@ -499,3 +499,54 @@ def test_early_partial_noop_never_triggers_working_action_or_stop_button(tmp_pat
     res = asyncio.run(rt.submit_partial_speech("让我们能玩来玩", wait=True))
     assert res["status"] == "early_noop"
     assert "task.started" not in seen_events, f"early_partial should not emit task.started: {seen_events}"
+
+
+def test_single_esc_or_stop_prevents_watch_from_resurrecting_stopped_task(tmp_path):
+    """After user stops a task via single-Esc / Stop button, screen changes must NOT trigger watch until next user input."""
+    watch_calls: list[str] = []
+
+    class TrackingLLM:
+        last_usage = {}
+        last_ttft_ms = 2.0
+
+        async def stream_fast_action(self, messages):
+            last_txt = str(messages[-1]["content"])
+            if "proactive_screen_change" in last_txt:
+                watch_calls.append(last_txt)
+            yield 'wait 2000\n'
+
+        async def reflect_low_thinking(self, messages) -> LLMCallResult:
+            return LLMCallResult(content='{"task_completed": true, "should_continue": false, "next_action_plan": ""}', elapsed_ms=2.0)
+
+        async def aclose(self):
+            return None
+
+    cfg = AppConfig(
+        vad=VADConfig(backend="energy"),
+        agent=AgentConfig(
+            dry_run=True,
+            proactive_screen_watch=True,
+            watch_min_interval_s=0.01,
+            watch_min_change_ratio=0.02,
+            watch_post_action_cooldown_s=0.0,
+        ),
+    )
+    cfg.context.runs_dir = str(tmp_path)
+    rt = SkyDiveRuntime(cfg, llm=TrackingLLM(), asr=MockASR(), history=HistoryStore(tmp_path, session_id="esc-no-resurrect"))
+    app = create_app(runtime=rt)
+
+    with TestClient(app) as client:
+        with client.websocket_connect("/v1/session") as ws:
+            ws.send_json({"type": "session.create", "id": "c1", "ts": 0.0, "data": {"client": "MiniSkydive/1.0", "displays": [], "modes": ["drive"], "mode": "drive", "drive_consent": True}})
+            ws.receive_json(); ws.receive_json()
+            ws.send_bytes(MEDIA_HEADER.pack(1, 0.1, 1) + _jpeg(color=(40, 40, 40)))
+            ws.send_json({"type": "input.text.append", "id": "t1", "ts": 0.2, "data": {"text": "播放周杰伦的歌"}})
+            time.sleep(0.08)
+            # Single-Esc / Stop button (scope="user")
+            ws.send_json({"type": "computer.input.nack", "id": "n1", "ts": 0.3, "data": {"scope": "user"}})
+            time.sleep(0.1)
+            # Now user switches windows / closes browser (big 70% screen change) -> watch MUST NOT fire!
+            ws.send_bytes(MEDIA_HEADER.pack(1, 0.5, 2) + _jpeg(color=(220, 220, 220)))
+            ws.send_json({"type": "media.frame.meta", "id": "m2", "ts": 0.5, "data": {"seq": 2, "width": 800, "height": 500, "display": 1, "scale": 2.0, "change_ratio": 0.72}})
+            time.sleep(0.25)
+            assert len(watch_calls) == 0, f"Watch resurrected task after user Stop/Esc: {watch_calls}"
