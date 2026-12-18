@@ -136,6 +136,41 @@ struct SettingsWindowView: View {
                 }
             }
 
+            Section("Control Target (Desktop & Phone)") {
+                Picker("Target Device", selection: Binding(
+                    get: { vm.deviceTarget },
+                    set: { vm.applyDeviceTarget(target: $0) }
+                )) {
+                    Text("macOS Desktop").tag("auto")
+                    Text("Android Phone (ADB)").tag("android")
+                }
+                .pickerStyle(.segmented)
+
+                if vm.deviceTarget == "android" {
+                    HStack {
+                        TextField("ADB Serial (blank = auto first USB/Wi-Fi phone)", text: $vm.adbSerial)
+                            .font(.system(.body, design: .monospaced))
+                            .onSubmit { vm.applyDeviceTarget() }
+                        Button("Refresh ADB") {
+                            Task { await vm.syncDeviceFromBackend() }
+                        }
+                        Button("Open Live Phone Mirror") {
+                            vm.openPhoneConsole()
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
+                    if !vm.adbDevices.isEmpty {
+                        Text("Detected ADB devices: \(vm.adbDevices.joined(separator: ", "))")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text("Connect an Android phone with USB Debugging enabled (or `adb connect <ip>:5555`). Speak into your Mac mic to control the phone.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+
             Section("Behavior") {
                 Toggle("Allow desktop control (Drive mode)", isOn: $vm.driveMode)
                 Toggle("Route short replies & transcripts to bottom captions", isOn: $vm.routeRepliesToCaptions)

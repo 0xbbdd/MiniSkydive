@@ -73,6 +73,11 @@ final class MiniSkydiveViewModel: ObservableObject {
     @Published var configBanner: String? = nil
     @Published var isSavingConfig: Bool = false
 
+    // Multi-device target (macOS Desktop vs Android Phone via ADB)
+    @Published var deviceTarget: String = "auto"
+    @Published var adbSerial: String = ""
+    @Published var adbDevices: [String] = []
+
     // macOS Permissions snapshot
     @Published var hasScreenPermission: Bool = false
     @Published var hasAccessibilityPermission: Bool = false
@@ -182,6 +187,7 @@ final class MiniSkydiveViewModel: ObservableObject {
     }
 
     func syncConfigFromBackend() async {
+        await syncDeviceFromBackend()
         guard let cfg = await SkydiveSessionClient.fetchRuntimeConfig(wsURL: parsedWSURL) else { return }
         llmBaseURL = cfg.llmBaseURL
         llmModel = cfg.llmModel
@@ -190,6 +196,49 @@ final class MiniSkydiveViewModel: ObservableObject {
         asrEndpoint = cfg.asrEndpoint
         asrModel = cfg.asrModel
         hasSavedASRToken = cfg.asrHasToken || (KeychainStore.load(account: asrKeyAccount) != nil)
+    }
+
+    private var backendHTTPBase: URL {
+        var comps = URLComponents(url: parsedWSURL, resolvingAgainstBaseURL: false) ?? URLComponents()
+        comps.scheme = (comps.scheme == "wss") ? "https" : "http"
+        comps.path = ""
+        comps.query = nil
+        return comps.url ?? URL(string: "http://127.0.0.1:8790")!
+    }
+
+    func syncDeviceFromBackend() async {
+        let url = backendHTTPBase.appendingPathComponent("v1/device")
+        guard let (data, resp) = try? await URLSession.shared.data(from: url),
+              (resp as? HTTPURLResponse)?.statusCode == 200,
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return }
+        let rawTarget = (obj["configured_target"] as? String) ?? "auto"
+        self.deviceTarget = (rawTarget == "android") ? "android" : "auto"
+        self.adbSerial = (obj["adb_serial"] as? String) ?? ""
+        if let devs = obj["adb_devices"] as? [[String: Any]] {
+            self.adbDevices = devs.compactMap { $0["serial"] as? String }
+        }
+    }
+
+    func applyDeviceTarget(target: String? = nil, serial: String? = nil) {
+        let chosenTarget = target ?? deviceTarget
+        let chosenSerial = serial ?? adbSerial
+        deviceTarget = chosenTarget
+        adbSerial = chosenSerial
+        let url = backendHTTPBase.appendingPathComponent("v1/device")
+        Task {
+            var req = URLRequest(url: url)
+            req.httpMethod = "POST"
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            let body: [String: Any] = ["device_target": chosenTarget, "adb_serial": chosenSerial]
+            req.httpBody = try? JSONSerialization.data(withJSONObject: body)
+            _ = try? await URLSession.shared.data(for: req)
+            await syncDeviceFromBackend()
+        }
+    }
+
+    func openPhoneConsole() {
+        let url = backendHTTPBase.appendingPathComponent("console")
+        NSWorkspace.shared.open(url)
     }
 
     func applyConfig(clearLLMToken: Bool = false, clearASRToken: Bool = false) {

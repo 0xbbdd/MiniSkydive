@@ -18,6 +18,8 @@ import struct
 import sys
 import threading
 import time
+import urllib.request
+import webbrowser
 from typing import Any
 
 import numpy as np
@@ -90,11 +92,14 @@ def _make_win32_click_through(hwnd: int) -> None:
 
 
 class MiniSkydiveWindowsClient:
-    def __init__(self, ws_url: str, *, max_edge: int = 1280) -> None:
+    def __init__(self, ws_url: str, *, max_edge: int = 1280, tk_module: Any = None) -> None:
         enable_windows_dpi_awareness()
-        import tkinter as tk
+        if tk_module is None:
+            import tkinter as tk_mod
 
-        self.tk = tk
+            self.tk = tk_mod
+        else:
+            self.tk = tk_module
         self.ws_url = ws_url
         self.max_edge = max_edge
         self.ui_queue: queue.Queue[tuple[str, Any]] = queue.Queue()
@@ -108,7 +113,7 @@ class MiniSkydiveWindowsClient:
         self.executor = WindowsExecutor(coord_space="pixel")
 
         _, _, self.screen_w, self.screen_h = get_windows_primary_bounds()
-        self.root = tk.Tk()
+        self.root = self.tk.Tk()
         self.root.title("MiniSkydive")
         self.root.overrideredirect(True)
         self.root.attributes("-topmost", True)
@@ -182,6 +187,19 @@ class MiniSkydiveWindowsClient:
         )
         self.mic_btn.pack(side="right", padx=(4, 4), pady=11)
 
+        self.settings_btn = tk.Button(
+            bar,
+            text="⚙",
+            command=self._open_settings_dialog,
+            bg="#1E293B",
+            fg="#E2E8F0",
+            activebackground="#334155",
+            relief="flat",
+            font=("Segoe UI", 10),
+            padx=7,
+        )
+        self.settings_btn.pack(side="right", padx=(2, 2), pady=11)
+
         self.clear_btn = tk.Button(
             bar,
             text="✕",
@@ -246,6 +264,82 @@ class MiniSkydiveWindowsClient:
     def _quit_app(self) -> None:
         self.stop_flag.set()
         self.root.destroy()
+
+    def _http_base(self) -> str:
+        base = self.ws_url.replace("wss://", "https://").replace("ws://", "http://")
+        return base.split("/v1/")[0].rstrip("/")
+
+    def _open_settings_dialog(self) -> None:
+        tk = self.tk
+        http_base = self._http_base()
+        cfg_data: dict[str, Any] = {}
+        dev_data: dict[str, Any] = {}
+        try:
+            with urllib.request.urlopen(f"{http_base}/v1/config", timeout=2.0) as r:
+                cfg_data = json.loads(r.read())
+            with urllib.request.urlopen(f"{http_base}/v1/device", timeout=2.0) as r:
+                dev_data = json.loads(r.read())
+        except Exception:
+            pass
+
+        win = tk.Toplevel(self.root)
+        win.title("MiniSkydive Settings")
+        win.geometry("500x430")
+        win.configure(bg="#111622")
+        win.attributes("-topmost", True)
+
+        def add_field(label_txt: str, initial: str, *, secret: bool = False) -> Any:
+            tk.Label(win, text=label_txt, fg="#94A3B8", bg="#111622", font=("Segoe UI", 9, "bold"), anchor="w").pack(fill="x", padx=18, pady=(10, 2))
+            ent = tk.Entry(win, bg="#1B2335", fg="#F8FAFC", insertbackground="#38BDF8", relief="flat", font=("Segoe UI", 10), show="•" if secret else "")
+            ent.pack(fill="x", padx=18, ipady=4)
+            if initial:
+                ent.insert(0, initial)
+            return ent
+
+        llm_sec = cfg_data.get("llm") or {}
+        asr_sec = cfg_data.get("asr") or {}
+        url_e = add_field("Vision LLM API Base URL (OpenAI-Compatible)", str(llm_sec.get("base_url") or cfg_data.get("url") or "http://127.0.0.1:8000/v1"))
+        mod_e = add_field("Vision Model ID", str(llm_sec.get("model") or cfg_data.get("model") or ""))
+        key_e = add_field("Vision LLM API Key (leave blank to keep existing)", "", secret=True)
+        asr_mode_var = tk.StringVar(value=str(asr_sec.get("mode") or "local"))
+        tk.Label(win, text="Speech Recognition (ASR)", fg="#94A3B8", bg="#111622", font=("Segoe UI", 9, "bold"), anchor="w").pack(fill="x", padx=18, pady=(10, 2))
+        asr_row = tk.Frame(win, bg="#111622")
+        asr_row.pack(fill="x", padx=18)
+        tk.Radiobutton(asr_row, text="Built-in Local (SenseVoice int8)", variable=asr_mode_var, value="local", bg="#111622", fg="#F8FAFC", selectcolor="#1E293B").pack(side="left")
+        tk.Radiobutton(asr_row, text="Remote ASR API", variable=asr_mode_var, value="http", bg="#111622", fg="#F8FAFC", selectcolor="#1E293B").pack(side="left", padx=12)
+        asr_key_e = add_field("Remote ASR API Key (optional)", "", secret=True)
+
+        tgt_var = tk.StringVar(value="android" if dev_data.get("configured_target") == "android" else "windows")
+        tk.Label(win, text="Control Target", fg="#94A3B8", bg="#111622", font=("Segoe UI", 9, "bold"), anchor="w").pack(fill="x", padx=18, pady=(10, 2))
+        tgt_row = tk.Frame(win, bg="#111622")
+        tgt_row.pack(fill="x", padx=18)
+        tk.Radiobutton(tgt_row, text="🪟 Windows Desktop", variable=tgt_var, value="windows", bg="#111622", fg="#F8FAFC", selectcolor="#1E293B").pack(side="left")
+        tk.Radiobutton(tgt_row, text="📱 Android Phone (ADB)", variable=tgt_var, value="android", bg="#111622", fg="#F8FAFC", selectcolor="#1E293B").pack(side="left", padx=12)
+
+        btn_row = tk.Frame(win, bg="#111622")
+        btn_row.pack(fill="x", padx=18, pady=18)
+
+        def save_all() -> None:
+            payload: dict[str, Any] = {
+                "url": url_e.get().strip(),
+                "model": mod_e.get().strip(),
+                "asr": {"mode": asr_mode_var.get()},
+            }
+            if key_e.get().strip():
+                payload["token"] = key_e.get().strip()
+            if asr_key_e.get().strip():
+                payload["asr"]["api_key"] = asr_key_e.get().strip()
+            try:
+                req1 = urllib.request.Request(f"{http_base}/v1/config", data=json.dumps(payload).encode(), headers={"Content-Type": "application/json"}, method="POST")
+                urllib.request.urlopen(req1, timeout=3.0).read()
+                req2 = urllib.request.Request(f"{http_base}/v1/device", data=json.dumps({"device_target": tgt_var.get()}).encode(), headers={"Content-Type": "application/json"}, method="POST")
+                urllib.request.urlopen(req2, timeout=3.0).read()
+            except Exception as exc:
+                print(f"[WIN-SETTINGS] Save failed: {exc}", flush=True)
+            win.destroy()
+
+        tk.Button(btn_row, text="Open Web Mirror", command=lambda: webbrowser.open(f"{http_base}/console"), bg="#1E293B", fg="#E2E8F0", relief="flat", padx=10, pady=5).pack(side="left")
+        tk.Button(btn_row, text="Save & Apply", command=save_all, bg="#0284C7", fg="#FFFFFF", relief="flat", font=("Segoe UI", 9, "bold"), padx=14, pady=5).pack(side="right")
 
     def clear_ink(self) -> None:
         self.canvas.delete("all")
@@ -466,9 +560,10 @@ class MiniSkydiveWindowsClient:
                             pkt = MEDIA_HEADER.pack(1, now - t0, seq) + frame.jpeg_bytes
                             await ws.send(pkt)
                             await ws.send(json.dumps({
-                                "type": "media.screen.changed",
+                                "type": "media.frame.meta",
                                 "data": {
                                     "seq": seq,
+                                    "display": 1,
                                     "width": frame.width,
                                     "height": frame.height,
                                     "change_ratio": round(ratio, 4),
@@ -550,8 +645,10 @@ class MiniSkydiveWindowsClient:
                                     cid = item.get("cmd_id", "")
                                     line = str(item.get("line", ""))
                                     # Wire lines from SkydiveAppSession are translated into frame pixels
-                                    wire_norm = line.replace("double ", "double_click ", 1)
-                                    if wire_norm.startswith("click ") and wire_norm.endswith(" right"):
+                                    wire_norm = line.strip()
+                                    if wire_norm.startswith("double "):
+                                        wire_norm = "double_click " + wire_norm[7:]
+                                    elif wire_norm.startswith("click ") and wire_norm.endswith(" right"):
                                         wire_norm = "right_click " + wire_norm[6:-6].strip()
                                     parsed = parse_action_line(wire_norm)
                                     ok, err = True, None
@@ -582,12 +679,82 @@ class MiniSkydiveWindowsClient:
         self.stop_flag.set()
 
 
+class _HeadlessTkStub:
+    """Minimal UI stub used when a minimal Python distribution lacks `_tkinter` (falls back to Edge/Browser `--app` UI)."""
+
+    class _Widget:
+        def __init__(self, *_a: Any, **_kw: Any) -> None:
+            self._text = ""
+
+        def pack(self, *_a: Any, **_kw: Any) -> None: pass
+        def pack_forget(self) -> None: pass
+        def bind(self, *_a: Any, **_kw: Any) -> None: pass
+        def configure(self, **_kw: Any) -> None: pass
+        def title(self, *_a: Any) -> None: pass
+        def overrideredirect(self, *_a: Any) -> None: pass
+        def attributes(self, *_a: Any) -> None: pass
+        def wm_attributes(self, *_a: Any) -> None: pass
+        def geometry(self, *_a: Any) -> None: pass
+        def update_idletasks(self) -> None: pass
+        def winfo_id(self) -> int: return 0
+        def winfo_x(self) -> int: return 0
+        def winfo_y(self) -> int: return 0
+        def insert(self, *_a: Any) -> None: pass
+        def get(self) -> str: return self._text
+        def delete(self, *_a: Any) -> None: self._text = ""
+        def create_text(self, *_a: Any, **_kw: Any) -> int: return 1
+        def create_rectangle(self, *_a: Any, **_kw: Any) -> int: return 2
+        def create_line(self, *_a: Any, **_kw: Any) -> int: return 3
+        def create_oval(self, *_a: Any, **_kw: Any) -> int: return 4
+        def bbox(self, *_a: Any) -> tuple[int, int, int, int]: return (0, 0, 100, 24)
+        def tag_lower(self, *_a: Any) -> None: pass
+
+    class StringVar:
+        def __init__(self, value: str = "") -> None: self._v = value
+        def get(self) -> str: return self._v
+        def set(self, v: str) -> None: self._v = v
+
+    class Tk(_Widget):
+        def __init__(self) -> None:
+            super().__init__()
+            self._stopped = False
+
+        def after(self, ms: int, fn: Any) -> None:
+            if not self._stopped:
+                threading.Timer(ms / 1000.0, fn).start()
+
+        def mainloop(self) -> None:
+            while not self._stopped:
+                time.sleep(0.2)
+
+        def destroy(self) -> None:
+            self._stopped = True
+
+    Toplevel = Frame = Label = Entry = Button = Radiobutton = Canvas = _Widget
+
+
+def _load_tk_or_fallback(http_console_url: str) -> Any:
+    try:
+        import tkinter as tk
+
+        return tk, False
+    except Exception as exc:
+        print(f"[WIN-UI] tkinter unavailable ({exc}); opening Web Console at {http_console_url}", flush=True)
+        try:
+            webbrowser.open(http_console_url)
+        except Exception:
+            pass
+        return _HeadlessTkStub, True
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="MiniSkydive Native Windows Companion")
     ap.add_argument("--url", default="ws://127.0.0.1:8790/v1/session")
     ap.add_argument("--max-edge", type=int, default=1280)
     args = ap.parse_args()
-    MiniSkydiveWindowsClient(args.url, max_edge=args.max_edge).run()
+    http_console = args.url.replace("wss://", "https://").replace("ws://", "http://").split("/v1/")[0] + "/console"
+    tk_mod, _ = _load_tk_or_fallback(http_console)
+    MiniSkydiveWindowsClient(args.url, max_edge=args.max_edge, tk_module=tk_mod).run()
 
 
 if __name__ == "__main__":
