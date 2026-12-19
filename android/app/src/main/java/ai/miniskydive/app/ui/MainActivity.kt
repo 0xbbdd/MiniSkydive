@@ -40,6 +40,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var overlayStatusLabel: TextView
     private lateinit var micStatusLabel: TextView
     private var restrictedTipView: View? = null
+    private var headerStopBtn: TextView? = null
 
     private lateinit var llmUrlField: EditText
     private lateinit var llmModelField: EditText
@@ -72,7 +73,7 @@ class MainActivity : AppCompatActivity() {
         }
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(22), dp(18), dp(116))
+            setPadding(dp(18), dp(22), dp(18), dp(140))
         }
 
         val headerRow = LinearLayout(this).apply {
@@ -98,7 +99,19 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.parseColor("#94A3B8"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
         })
-        headerRow.addView(titleCol)
+        headerRow.addView(titleCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        val topStop = TextView(this).apply {
+            text = "停止运行"
+            visibility = if (FloatingCompanionService.isRunningService) View.VISIBLE else View.GONE
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            paint.isFakeBoldText = true
+            setPadding(dp(12), dp(7), dp(12), dp(7))
+            background = cardDrawable("#E11D48", "#FB7185", 12f)
+            setOnClickListener { stopCompanionService() }
+        }
+        headerStopBtn = topStop
+        headerRow.addView(topStop)
         root.addView(headerRow)
 
         // 1. Permissions Card
@@ -201,8 +214,7 @@ class MainActivity : AppCompatActivity() {
             saveAndLaunchCompanion()
         }
         val stopBtn = primaryButton("停止运行", "#1E293B", "#475569") {
-            stopService(Intent(this, FloatingCompanionService::class.java))
-            Toast.makeText(this, "已停止运行", Toast.LENGTH_SHORT).show()
+            stopCompanionService()
         }
         root.addView(launchBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
             topMargin = dp(6)
@@ -258,7 +270,22 @@ class MainActivity : AppCompatActivity() {
 
         val svcIntent = Intent(this, FloatingCompanionService::class.java)
         ContextCompat.startForegroundService(this, svcIntent)
-        Toast.makeText(this, "MiniSkydive 悬浮胶囊已启动！现在可直接回桌面说话控屏", Toast.LENGTH_LONG).show()
+        headerStopBtn?.visibility = View.VISIBLE
+        Toast.makeText(this, "MiniSkydive 悬浮胶囊已启动！点击胶囊右侧 ✕ 可随时退出", Toast.LENGTH_LONG).show()
+    }
+
+    private fun stopCompanionService() {
+        val stopIntent = Intent(this, FloatingCompanionService::class.java)
+            .setAction(FloatingCompanionService.ACTION_STOP_SERVICE)
+        try {
+            if (FloatingCompanionService.isRunningService) {
+                startService(stopIntent)
+            }
+        } catch (_: Exception) {
+        }
+        stopService(Intent(this, FloatingCompanionService::class.java))
+        headerStopBtn?.visibility = View.GONE
+        Toast.makeText(this, "已停止运行并退出悬浮窗", Toast.LENGTH_SHORT).show()
     }
 
     private fun refreshPermissionBadges() {
@@ -268,6 +295,7 @@ class MainActivity : AppCompatActivity() {
         setBadgeState(overlayStatusLabel, Settings.canDrawOverlays(this))
         val micOk = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         setBadgeState(micStatusLabel, micOk)
+        headerStopBtn?.visibility = if (FloatingCompanionService.isRunningService) View.VISIBLE else View.GONE
     }
 
     private fun isAccessibilityEnabled(): Boolean {

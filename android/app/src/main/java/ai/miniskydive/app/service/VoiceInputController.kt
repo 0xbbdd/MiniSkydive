@@ -8,15 +8,20 @@ import android.content.Context
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.os.PowerManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.log10
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 class VoiceInputController(
     context: Context,
@@ -26,11 +31,15 @@ class VoiceInputController(
     private val onTranscript: (text: String, isPartial: Boolean) -> Unit,
     private val onStatusError: (String) -> Unit,
 ) {
-    private val localSpeech = LocalSpeechEngine(context.applicationContext.assets)
+    private val appContext = context.applicationContext
+    private val powerManager = appContext.getSystemService(Context.POWER_SERVICE) as PowerManager
+    private val localSpeech = LocalSpeechEngine(appContext.assets)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val listeningEnabled = AtomicBoolean(false)
+    private var sessionJob: Job? = null
     private var captureJob: Job? = null
 
-    fun isListening(): Boolean = captureJob?.isActive == true
+    fun isListening(): Boolean = listeningEnabled.get() && captureJob?.isActive == true
 
     fun prewarmAsync() {
         scope.launch {
@@ -45,7 +54,12 @@ class VoiceInputController(
     @SuppressLint("MissingPermission")
     fun start() {
         if (isListening()) return
-        captureJob = scope.launch {
+        listeningEnabled.set(true)
+        sessionJob?.cancel()
+        val activeSession = SupervisorJob(scope.coroutineContext[Job])
+        sessionJob = activeSession
+        val sessionScope = CoroutineScope(activeSession + Dispatchers.IO)
+        captureJob = sessionScope.launch {
             try {
                 localSpeech.ensureInitialized()
                 localSpeech.resetVad()
@@ -85,7 +99,8 @@ class VoiceInputController(
 
             val shortWin = ShortArray(512)
             val floatWin = FloatArray(512)
-            var prevSpeaking = false
+            var voicedWindows = 0
+            var bargeInFired = false
 
             try {
                 recorder.startRecording()
@@ -98,18 +113,41 @@ class VoiceInputController(
                     }
                     if (offset < 512) continue
 
-                    for (i in 0 until 512) {
-                        floatWin[i] = shortWin[i] / 32768.0f
+                    // Never process ambient audio or trigger screen actions while the phone screen is off/locked
+                    if (!powerManager.isInteractive) {
+                        if (voicedWindows > 0) {
+                            voicedWindows = 0
+                            bargeInFired = false
+                            localSpeech.resetVad()
+                        }
+                        continue
                     }
+
+                    var sumSq = 0.0
+                    for (i in 0 until 512) {
+                        val f = shortWin[i] / 32768.0f
+                        floatWin[i] = f
+                        sumSq += (f * f).toDouble()
+                    }
+                    val winDbfs = rmsDbfsFromMeanSq(sumSq / 512.0)
 
                     val (speaking, completedSegments) = localSpeech.feedWindow(floatWin)
-                    if (speaking && !prevSpeaking) {
-                        onSpeechStart()
+                    if (speaking && winDbfs >= -44.0) {
+                        voicedWindows++
+                        // Require >= ~224ms (7 windows) of near-field speech before interrupting a running task
+                        if (voicedWindows >= 7 && !bargeInFired && listeningEnabled.get()) {
+                            bargeInFired = true
+                            onSpeechStart()
+                        }
+                    } else if (!speaking) {
+                        voicedWindows = 0
+                        bargeInFired = false
                     }
-                    prevSpeaking = speaking
 
                     for (seg in completedSegments) {
-                        dispatchSegment(seg, sampleRate)
+                        if (listeningEnabled.get() && segmentRmsDbfs(seg) >= -44.0) {
+                            dispatchSegment(sessionScope, seg, sampleRate)
+                        }
                     }
                 }
             } finally {
@@ -122,8 +160,9 @@ class VoiceInputController(
         }
     }
 
-    private fun dispatchSegment(samples: FloatArray, sampleRate: Int) {
-        scope.launch {
+    private fun dispatchSegment(targetScope: CoroutineScope, samples: FloatArray, sampleRate: Int) {
+        targetScope.launch {
+            if (!listeningEnabled.get()) return@launch
             val cfg = settingsProvider()
             try {
                 val text = if (cfg.asrMode == "remote" && cfg.asrEndpoint.isNotBlank()) {
@@ -132,27 +171,64 @@ class VoiceInputController(
                 } else {
                     localSpeech.decodeFloatSamples(samples, sampleRate)
                 }
+                if (!listeningEnabled.get() || !isActive) return@launch
                 val cleaned = text.trim()
-                if (cleaned.isNotEmpty()) {
+                if (cleaned.isNotEmpty() && !isVoiceFiller(cleaned)) {
                     onTranscript(cleaned, false)
                 }
             } catch (e: Exception) {
-                onStatusError("语音识别出错: ${(e.message ?: "unknown").take(90)}")
+                if (listeningEnabled.get() && isActive) {
+                    onStatusError("语音识别出错: ${(e.message ?: "unknown").take(90)}")
+                }
             }
         }
     }
 
     fun stop() {
+        listeningEnabled.set(false)
         captureJob?.cancel()
         captureJob = null
+        sessionJob?.cancel()
+        sessionJob = null
     }
 
     fun release() {
         stop()
+        scope.cancel()
         localSpeech.close()
     }
 
     companion object {
+        private val FILLER_WORDS = setOf(
+            "嗯", "啊", "呃", "哦", "唉", "喂", "哈", "嗯哼", "好", "好的", "行", "是", "对", "嗯嗯",
+            "uh", "um", "hm", "hmm", "ah", "oh", "ok", "okay", "yeah", "yep", "yes", "no", "hi"
+        )
+        private val PUNCT_STRIP = Regex("[\\s。，！？,.!?…~～、\"'“”‘’()（）\\[\\]【】]+")
+        private val CJK_OR_LATIN = Regex("[A-Za-z0-9\\u4e00-\\u9fff]")
+
+        fun isVoiceFiller(text: String): Boolean {
+            val cleaned = PUNCT_STRIP.replace(text.trim(), "")
+            if (cleaned.isEmpty()) return true
+            if (cleaned.lowercase() in FILLER_WORDS) return true
+            // Ignore short non-CJK/non-Latin background-music ASR hallucinations
+            if (cleaned.length <= 16 && !CJK_OR_LATIN.containsMatchIn(cleaned)) return true
+            return false
+        }
+
+        fun rmsDbfsFromMeanSq(meanSq: Double): Double {
+            if (meanSq <= 1e-12) return -120.0
+            return 20.0 * log10(sqrt(meanSq))
+        }
+
+        fun segmentRmsDbfs(samples: FloatArray): Double {
+            if (samples.isEmpty()) return -120.0
+            var sumSq = 0.0
+            for (f in samples) {
+                sumSq += (f * f).toDouble()
+            }
+            return rmsDbfsFromMeanSq(sumSq / samples.size.toDouble())
+        }
+
         fun floatsToPcm16Le(samples: FloatArray): ByteArray {
             val buf = ByteBuffer.allocate(samples.size * 2).order(ByteOrder.LITTLE_ENDIAN)
             for (f in samples) {

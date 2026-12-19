@@ -6,11 +6,15 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.abs
 
 enum class BrainState {
     IDLE,
@@ -27,6 +31,7 @@ interface ExecutorBridge {
     fun onAssistantSay(text: String)
     fun onStateChanged(state: BrainState, detail: String)
     fun annotateCrosshair(snapshot: ScreenSnapshot, frameX: Float, frameY: Float): ScreenSnapshot = snapshot
+    fun onExitRequested() {}
 }
 
 class SkydiveMobileBrain(
@@ -39,10 +44,19 @@ class SkydiveMobileBrain(
 ) {
     private var activeJob: Job? = null
     private val liveListening = AtomicBoolean(false)
+    private val runGeneration = AtomicLong(0L)
+    private val isShutdown = AtomicBoolean(false)
     @Volatile
     private var earlyLaunchedIntent: String? = null
 
     fun isRunning(): Boolean = activeJob?.isActive == true
+
+    fun shutdown() {
+        isShutdown.set(true)
+        liveListening.set(false)
+        interrupt(reason = "shutdown", silent = true)
+        scope.cancel(CancellationException("SkydiveMobileBrain shutdown"))
+    }
 
     fun setLiveListening(enabled: Boolean) {
         liveListening.set(enabled)
@@ -61,6 +75,7 @@ class SkydiveMobileBrain(
      * and records an explicit cancellation guard in ConversationMemory so old tasks never auto-resume.
      */
     fun interrupt(reason: String = "user_stop", silent: Boolean = false) {
+        runGeneration.incrementAndGet()
         earlyLaunchedIntent = null
         val wasActive = activeJob?.isActive == true
         transport.cancelActiveCall()
@@ -69,10 +84,12 @@ class SkydiveMobileBrain(
         if (wasActive) {
             memory.recordUserCancellation(reason)
         }
-        bridge.onStateChanged(
-            if (liveListening.get()) BrainState.LISTENING else BrainState.IDLE,
-            if (silent) "" else "已打断"
-        )
+        if (!isShutdown.get()) {
+            bridge.onStateChanged(
+                if (liveListening.get()) BrainState.LISTENING else BrainState.IDLE,
+                if (silent) "" else "已打断"
+            )
+        }
     }
 
     fun onVoiceSpeechDetected() {
@@ -83,8 +100,16 @@ class SkydiveMobileBrain(
     }
 
     fun onUserUtterance(rawText: String, isPartial: Boolean = false): Job? {
+        if (isShutdown.get()) return null
         val text = rawText.trim()
         if (text.isEmpty()) return null
+
+        // 0. Instant local zero-LLM exit phrase (e.g. "退出", "关闭悬浮窗")
+        if (ActionParser.matchInstantExit(text)) {
+            interrupt(reason = "voice_exit", silent = true)
+            bridge.onExitRequested()
+            return null
+        }
 
         // 1. Instant local zero-LLM stop phrase
         if (ActionParser.matchInstantStop(text)) {
@@ -127,12 +152,16 @@ class SkydiveMobileBrain(
     }
 
     private fun launchGoal(goal: String): Job {
+        val myGen = runGeneration.incrementAndGet()
         val job = scope.launch {
             try {
-                runClosedLoop(goal)
+                runClosedLoop(goal, myGen)
             } catch (_: CancellationException) {
                 // Clean immediate barge-in exit
             } catch (e: Exception) {
+                if (!coroutineContext.isActive || runGeneration.get() != myGen || isShutdown.get()) {
+                    return@launch
+                }
                 val msg = (e.message ?: "请求失败").take(140)
                 bridge.onAssistantSay("调用模型出错：$msg")
                 bridge.onStateChanged(
@@ -149,7 +178,7 @@ class SkydiveMobileBrain(
         return job
     }
 
-    private suspend fun runClosedLoop(goal: String) {
+    private suspend fun runClosedLoop(goal: String, myGen: Long) {
         val settings = settingsProvider()
         if (settings.llmBaseUrl.isBlank()) {
             bridge.onAssistantSay("请先在 MiniSkydive 设置中填写模型 Base URL 与 API Key")
@@ -161,13 +190,16 @@ class SkydiveMobileBrain(
         var totalSteps = 0
         var burstSteps = 0
         var lastExecutedCmd: ActionCommand? = null
+        var duplicateActionStreak = 0
         var reflectionHint = ""
 
         while (totalSteps < maxSteps) {
             kotlin.coroutines.coroutineContext.ensureActive()
+            if (runGeneration.get() != myGen || isShutdown.get()) return
             bridge.onStateChanged(BrainState.WORKING, goal.take(32))
 
             val rawSnap = bridge.captureScreen()
+            if (runGeneration.get() != myGen || isShutdown.get()) return
             if (rawSnap == null) {
                 bridge.onAssistantSay("无法截取当前屏幕，请先开启 MiniSkydive 无障碍控屏服务")
                 bridge.onStateChanged(if (liveListening.get()) BrainState.LISTENING else BrainState.IDLE, "需要无障碍权限")
@@ -221,6 +253,7 @@ class SkydiveMobileBrain(
             }
 
             kotlin.coroutines.coroutineContext.ensureActive()
+            if (runGeneration.get() != myGen || isShutdown.get()) return
 
             if (parsedCommands.isEmpty()) {
                 // Model responded with plain prose instead of DSL command -> treat as direct spoken answer
@@ -241,6 +274,7 @@ class SkydiveMobileBrain(
             var idx = 0
             while (idx < parsedCommands.size) {
                 kotlin.coroutines.coroutineContext.ensureActive()
+                if (runGeneration.get() != myGen || isShutdown.get()) return
                 val cmd = parsedCommands[idx]
                 when (cmd.verb) {
                     "noop" -> {
@@ -264,6 +298,19 @@ class SkydiveMobileBrain(
                             idx++
                             continue
                         }
+                        val sameTapSpot = lastExecutedCmd?.verb == cmd.verb &&
+                            abs(lastExecutedCmd.x - cmd.x) <= 24f &&
+                            abs(lastExecutedCmd.y - cmd.y) <= 24f
+                        if (sameTapSpot) {
+                            duplicateActionStreak++
+                            if (duplicateActionStreak >= 2) {
+                                sawEscalate = true
+                                break
+                            }
+                        } else {
+                            duplicateActionStreak = 0
+                        }
+                        if (runGeneration.get() != myGen || isShutdown.get()) return
                         bridge.executeAction(cmd, rawSnap)
                         lastExecutedCmd = cmd
                         didUiMutationInTurn = true
@@ -297,22 +344,42 @@ class SkydiveMobileBrain(
                         }
                     }
                     "open_app", "open_url" -> {
+                        if (lastExecutedCmd?.verb == cmd.verb && lastExecutedCmd.text.equals(cmd.text, ignoreCase = true)) {
+                            duplicateActionStreak++
+                            if (duplicateActionStreak >= 1) {
+                                // Already just launched this exact app/URL — wait for transition & reflect instead of relaunching!
+                                delay(900L)
+                                sawEscalate = true
+                                break
+                            }
+                        } else {
+                            duplicateActionStreak = 0
+                        }
                         bridge.executeAction(cmd, rawSnap)
                         lastExecutedCmd = cmd
                         didUiMutationInTurn = true
                         totalSteps++
                         burstSteps++
-                        delay(650L)
+                        delay(1300L)
                         break
                     }
                     "drag", "scroll", "press", "stroke", "circle", "ellipse", "move" -> {
                         if (!cmd.isOverlay) {
+                            if (lastExecutedCmd?.raw == cmd.raw) {
+                                duplicateActionStreak++
+                                if (duplicateActionStreak >= 2) {
+                                    sawEscalate = true
+                                    break
+                                }
+                            } else {
+                                duplicateActionStreak = 0
+                            }
                             bridge.executeAction(cmd, rawSnap)
                             lastExecutedCmd = cmd
                             didUiMutationInTurn = true
                             totalSteps++
                             burstSteps++
-                            delay(320L)
+                            delay(420L)
                             break
                         }
                     }
@@ -339,8 +406,10 @@ class SkydiveMobileBrain(
             val needSlowReflection = sawEscalate || sawDoneCmd != null || burstSteps >= MAX_FAST_BURST
             if (needSlowReflection && totalSteps < maxSteps) {
                 kotlin.coroutines.coroutineContext.ensureActive()
+                if (runGeneration.get() != myGen || isShutdown.get()) return
                 bridge.onStateChanged(BrainState.PLANNING, "正在验证执行结果…")
                 val verifySnap = bridge.captureScreen() ?: rawSnap
+                if (runGeneration.get() != myGen || isShutdown.get()) return
                 val verifyAnnotated = applyCrosshairIfNeeded(verifySnap, lastExecutedCmd)
                 val reflectPrompt = "[MODE: SLOW_REFLECT]\n" +
                     "User goal: $goal\n" +
@@ -376,10 +445,12 @@ class SkydiveMobileBrain(
             }
         }
 
-        bridge.onStateChanged(
-            if (liveListening.get()) BrainState.LISTENING else BrainState.IDLE,
-            if (liveListening.get()) "正在聆听指令…" else "就绪"
-        )
+        if (runGeneration.get() == myGen && !isShutdown.get()) {
+            bridge.onStateChanged(
+                if (liveListening.get()) BrainState.LISTENING else BrainState.IDLE,
+                if (liveListening.get()) "正在聆听指令…" else "就绪"
+            )
+        }
     }
 
     private fun applyCrosshairIfNeeded(snap: ScreenSnapshot, lastCmd: ActionCommand?): ScreenSnapshot {

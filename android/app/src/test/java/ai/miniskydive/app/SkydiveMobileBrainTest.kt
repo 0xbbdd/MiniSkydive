@@ -388,4 +388,111 @@ class SkydiveMobileBrainTest {
 
         assertEquals(listOf("我看到你正在查看微信主页，顶部有搜索栏。"), spoken)
     }
+
+    @Test
+    fun testVoiceFillerEnergyAndStopExitPhrases() {
+        assertTrue(VoiceInputController.isVoiceFiller("嗯"))
+        assertTrue(VoiceInputController.isVoiceFiller("啊。"))
+        assertTrue(VoiceInputController.isVoiceFiller("ok"))
+        assertTrue(VoiceInputController.isVoiceFiller("..."))
+        assertTrue(VoiceInputController.isVoiceFiller("♪♪♪"))
+        assertFalse(VoiceInputController.isVoiceFiller("打开微信"))
+        assertFalse(VoiceInputController.isVoiceFiller("你看到什么了"))
+        assertFalse(VoiceInputController.isVoiceFiller("停下"))
+
+        val quietSamples = FloatArray(512) { 0.0005f } // ~ -66 dBFS
+        val loudSamples = FloatArray(512) { 0.12f }    // ~ -18.4 dBFS
+        assertTrue(VoiceInputController.segmentRmsDbfs(quietSamples) < -44.0)
+        assertTrue(VoiceInputController.segmentRmsDbfs(loudSamples) > -44.0)
+
+        assertTrue(ActionParser.matchInstantStop("停止"))
+        assertTrue(ActionParser.matchInstantStop("停止操作！"))
+        assertTrue(ActionParser.matchInstantStop("别乱动"))
+        assertTrue(ActionParser.matchInstantStop("结束"))
+        assertFalse(ActionParser.matchInstantStop("停止音乐播放"))
+
+        assertTrue(ActionParser.matchInstantExit("退出"))
+        assertTrue(ActionParser.matchInstantExit("关闭悬浮窗！"))
+        assertTrue(ActionParser.matchInstantExit("exit"))
+        assertFalse(ActionParser.matchInstantExit("退出微信"))
+        assertFalse(ActionParser.matchInstantExit("关闭广告弹窗"))
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun testDuplicateOpenAppCircuitBreakerAndVoiceExit() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = TestScope(dispatcher)
+        val executed = mutableListOf<String>()
+        var reflectCount = 0
+        var exitRequestedCount = 0
+
+        val fakeBridge = object : ExecutorBridge {
+            var seq = 0
+            override suspend fun captureScreen(): ScreenSnapshot = ScreenSnapshot(
+                jpegBytes = byteArrayOf(1, 2, 3, 4),
+                width = 576,
+                height = 1280,
+                physWidth = 1080,
+                physHeight = 2400,
+                seq = ++seq,
+            )
+
+            override suspend fun executeAction(cmd: ActionCommand, snapshot: ScreenSnapshot?): Boolean {
+                executed.add(cmd.raw)
+                return true
+            }
+
+            override fun onOverlayCommand(cmd: ActionCommand, snapshot: ScreenSnapshot?) {}
+            override fun onAssistantSay(text: String) {}
+            override fun onStateChanged(state: BrainState, detail: String) {}
+            override fun onExitRequested() {
+                exitRequestedCount++
+            }
+        }
+
+        val fakeTransport = object : LlmTransport {
+            override fun streamFastAction(
+                settings: AgentSettings,
+                messages: JSONArray,
+                onTokenChunk: (String) -> Unit,
+            ): String {
+                val out = "open_app \"微信\"\n"
+                onTokenChunk(out)
+                return out
+            }
+
+            override fun reflectLowThinking(settings: AgentSettings, messages: JSONArray): ReflectionDecision {
+                reflectCount++
+                return ReflectionDecision(taskCompleted = true, shouldContinue = false, nextActionPlan = "")
+            }
+
+            override fun transcribeWav(settings: AgentSettings, pcm16le: ByteArray, sampleRate: Int): String = ""
+            override fun cancelActiveCall() {}
+        }
+
+        val brain = SkydiveMobileBrain(
+            bridge = fakeBridge,
+            settingsProvider = { AgentSettings(llmBaseUrl = "http://127.0.0.1:8000/v1", llmModel = "vlm") },
+            transport = fakeTransport,
+            scope = scope,
+            ioDispatcher = dispatcher,
+        )
+
+        brain.onUserUtterance("打开微信")
+        advanceUntilIdle()
+
+        // Must execute `open_app "微信"` ONLY ONCE, then catch the duplicate loop via circuit breaker -> reflect & finish!
+        assertEquals(listOf("open_app \"微信\""), executed)
+        assertEquals(1, reflectCount)
+
+        // Saying "退出" triggers instant local exit without calling LLM
+        val exitJob = brain.onUserUtterance("退出")
+        assertEquals(null, exitJob)
+        assertEquals(1, exitRequestedCount)
+
+        // After shutdown, no new utterance can launch tasks
+        brain.shutdown()
+        assertEquals(null, brain.onUserUtterance("打开淘宝"))
+    }
 }

@@ -31,6 +31,7 @@ import android.provider.Settings
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
@@ -76,15 +77,24 @@ class FloatingCompanionService : Service(), ExecutorBridge {
             context = this,
             settingsProvider = { prefs.load() },
             transport = transport,
-            onSpeechStart = { mainHandler.post { brain.onVoiceSpeechDetected() } },
+            onSpeechStart = {
+                mainHandler.post {
+                    if (!isRunningService || !brain.isLiveListening()) return@post
+                    brain.onVoiceSpeechDetected()
+                }
+            },
             onTranscript = { text, isPartial ->
                 mainHandler.post {
+                    if (!isRunningService || !brain.isLiveListening()) return@post
                     showFloatingBubble("语音: $text", autoHideMs = 4500L)
                     brain.onUserUtterance(text, isPartial = isPartial)
                 }
             },
             onStatusError = { err ->
-                mainHandler.post { showFloatingBubble(err, autoHideMs = 6000L) }
+                mainHandler.post {
+                    if (!isRunningService) return@post
+                    showFloatingBubble(err, autoHideMs = 6000L)
+                }
             }
         )
 
@@ -109,22 +119,42 @@ class FloatingCompanionService : Service(), ExecutorBridge {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP_SERVICE -> {
-                stopSelf()
+                shutdownAndExit()
                 return START_NOT_STICKY
             }
             ACTION_INTERRUPT_TASK -> {
+                closeInputDrawer()
                 brain.interrupt("notification_stop")
             }
         }
-        return START_STICKY
+        return START_NOT_STICKY
+    }
+
+    private fun shutdownAndExit() {
+        isRunningService = false
+        MiniSkydiveAccessibilityService.overlayVisibilityHook = null
+        mainHandler.removeCallbacksAndMessages(null)
+        voiceController.release()
+        brain.shutdown()
+        removeOverlayWindows()
+        try {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+        } catch (_: Exception) {
+        }
+        stopSelf()
     }
 
     override fun onDestroy() {
         isRunningService = false
         MiniSkydiveAccessibilityService.overlayVisibilityHook = null
+        mainHandler.removeCallbacksAndMessages(null)
         voiceController.release()
-        brain.interrupt("service_destroy", silent = true)
+        brain.shutdown()
         removeOverlayWindows()
+        try {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+        } catch (_: Exception) {
+        }
         super.onDestroy()
     }
 
@@ -146,6 +176,12 @@ class FloatingCompanionService : Service(), ExecutorBridge {
             Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
+        val interruptIntent = PendingIntent.getService(
+            this,
+            3,
+            Intent(this, FloatingCompanionService::class.java).setAction(ACTION_INTERRUPT_TASK),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
         val stopIntent = PendingIntent.getService(
             this,
             2,
@@ -156,8 +192,9 @@ class FloatingCompanionService : Service(), ExecutorBridge {
         val notif = Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentTitle(getString(R.string.app_name))
-            .setContentText("悬浮胶囊运行中 · 说出指令即可操作手机")
+            .setContentText("悬浮胶囊运行中 · 点击可随时停止或退出")
             .setContentIntent(openIntent)
+            .addAction(Notification.Action.Builder(null, "停止操作", interruptIntent).build())
             .addAction(Notification.Action.Builder(null, "退出悬浮窗", stopIntent).build())
             .setOngoing(true)
             .build()
@@ -202,9 +239,25 @@ class FloatingCompanionService : Service(), ExecutorBridge {
         windowManager.addView(ink, inkLp)
         inkView = ink
 
-        val container = LinearLayout(this).apply {
+        val container = object : LinearLayout(this) {
+            override fun dispatchKeyEvent(event: KeyEvent?): Boolean {
+                if (event?.keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP &&
+                    inputDrawer?.visibility == View.VISIBLE
+                ) {
+                    closeInputDrawer()
+                    return true
+                }
+                return super.dispatchKeyEvent(event)
+            }
+        }.apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
+            setOnTouchListener { _, ev ->
+                if (ev.actionMasked == MotionEvent.ACTION_OUTSIDE && inputDrawer?.visibility == View.VISIBLE) {
+                    closeInputDrawer()
+                }
+                false
+            }
         }
 
         val bubble = TextView(this).apply {
@@ -246,7 +299,11 @@ class FloatingCompanionService : Service(), ExecutorBridge {
             setPadding(dp(10), dp(5), dp(10), dp(5))
             background = roundedBg("#2610B981", "#10B981", radiusDp = 18f, strokeDp = 1f)
             setOnClickListener {
-                if (brain.isLiveListening()) {
+                if (brain.isRunning()) {
+                    closeInputDrawer()
+                    brain.interrupt("capsule_badge_stop")
+                    setVoiceLive(false)
+                } else if (brain.isLiveListening()) {
                     brain.interrupt("pause_toggle", silent = true)
                     setVoiceLive(false)
                 } else {
@@ -265,26 +322,40 @@ class FloatingCompanionService : Service(), ExecutorBridge {
             paint.isFakeBoldText = true
             setPadding(dp(10), dp(5), dp(10), dp(5))
             background = roundedBg("#E11D48", "#FB7185", radiusDp = 16f, strokeDp = 1f)
-            setOnClickListener { brain.interrupt("floating_stop_btn") }
+            setOnClickListener {
+                closeInputDrawer()
+                brain.interrupt("floating_stop_btn")
+            }
         }
         val stopLp = LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { leftMargin = dp(8) }
+        ).apply { leftMargin = dp(6) }
         capsule.addView(stopBtn, stopLp)
         stopButton = stopBtn
 
-        val kbdBtn = pillIconButton("⌨ 指令") {
+        val kbdBtn = pillIconButton("⌨") {
             toggleInputDrawer()
         }
         val setBtn = pillIconButton("⚙") {
+            closeInputDrawer()
             val i = Intent(this, MainActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             startActivity(i)
         }
-        capsule.addView(kbdBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(8) })
-        capsule.addView(setBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(6) })
+        val closeBtn = TextView(this).apply {
+            text = "✕"
+            setTextColor(Color.parseColor("#FDA4AF"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            paint.isFakeBoldText = true
+            setPadding(dp(9), dp(5), dp(9), dp(5))
+            background = roundedBg("#2AE11D48", "#FB7185", radiusDp = 15f, strokeDp = 1f)
+            setOnClickListener { shutdownAndExit() }
+        }
+        capsule.addView(kbdBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(6) })
+        capsule.addView(setBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(5) })
+        capsule.addView(closeBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(5) })
 
         val lp = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -327,22 +398,32 @@ class FloatingCompanionService : Service(), ExecutorBridge {
             val txt = input.text?.toString()?.trim().orEmpty()
             if (txt.isNotEmpty()) {
                 input.setText("")
-                setOverlayFocusable(false)
-                inputDrawer?.visibility = View.GONE
+                closeInputDrawer()
                 brain.onUserUtterance(txt, isPartial = false)
             }
         }
+        val closeDrawerBtn = pillIconButton("✕") {
+            closeInputDrawer()
+        }
         box.addView(sendBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(6) })
+        box.addView(closeDrawerBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(5) })
         return box
+    }
+
+    private fun closeInputDrawer() {
+        inputDrawer?.visibility = View.GONE
+        setOverlayFocusable(false)
     }
 
     private fun toggleInputDrawer() {
         val drawer = inputDrawer ?: return
         val opening = drawer.visibility != View.VISIBLE
-        drawer.visibility = if (opening) View.VISIBLE else View.GONE
-        setOverlayFocusable(opening)
         if (opening) {
+            drawer.visibility = View.VISIBLE
+            setOverlayFocusable(true)
             promptInput?.requestFocus()
+        } else {
+            closeInputDrawer()
         }
     }
 
@@ -350,7 +431,9 @@ class FloatingCompanionService : Service(), ExecutorBridge {
         val container = rootContainer ?: return
         val lp = rootParams ?: return
         lp.flags = if (focusable) {
-            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
         } else {
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
         }
@@ -484,6 +567,10 @@ class FloatingCompanionService : Service(), ExecutorBridge {
 
     override fun annotateCrosshair(snapshot: ScreenSnapshot, frameX: Float, frameY: Float): ScreenSnapshot =
         MiniSkydiveAccessibilityService.annotateCrosshairOnJpeg(snapshot, frameX, frameY)
+
+    override fun onExitRequested() {
+        mainHandler.post { shutdownAndExit() }
+    }
 
     private fun dp(v: Int): Int =
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), resources.displayMetrics).toInt()

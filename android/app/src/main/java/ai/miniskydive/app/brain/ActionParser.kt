@@ -30,8 +30,14 @@ data class ActionCommand(
 
 object ActionParser {
     private val STOP_PHRASES = setOf(
-        "停", "停下", "停一下", "暂停", "别动", "别点了", "算了", "取消", "不用了",
-        "stop", "cancel", "halt", "abort", "pause"
+        "停", "停下", "停一下", "停下来", "暂停", "停止", "停止操作", "停止运行",
+        "别动", "不要动", "别乱动", "别点了", "别操作了", "别执行了",
+        "算了", "取消", "不用了", "不做了", "结束", "结束任务", "退出操作", "退出任务",
+        "stop", "cancel", "halt", "abort", "pause", "end"
+    )
+    private val EXIT_PHRASES = setOf(
+        "退出", "退出悬浮窗", "关闭悬浮窗", "关掉悬浮窗", "退出助手", "关闭助手", "关闭",
+        "exit", "quit", "closeoverlay", "quitapp"
     )
     private val CLEAR_KEYWORDS = listOf(
         "清除画笔", "擦掉", "清除墨迹", "清屏", "把画擦掉", "clear ink", "clear screen", "erase ink"
@@ -43,6 +49,12 @@ object ActionParser {
         val norm = utterance.trim().lowercase()
             .replace(Regex("[\\s。，！？,.!?…~～、]+"), "")
         return norm in STOP_PHRASES
+    }
+
+    fun matchInstantExit(utterance: String): Boolean {
+        val norm = utterance.trim().lowercase()
+            .replace(Regex("[\\s。，！？,.!?…~～、]+"), "")
+        return norm in EXIT_PHRASES
     }
 
     fun matchInstantClear(utterance: String): ActionCommand? {

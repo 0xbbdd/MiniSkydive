@@ -30,9 +30,9 @@ class LocalSpeechEngine(private val assets: AssetManager) {
             if (vadInstance == null) {
                 val silero = SileroVadModelConfig().apply {
                     model = "models/silero_vad.onnx"
-                    threshold = 0.48f
-                    minSilenceDuration = 0.34f
-                    minSpeechDuration = 0.10f
+                    threshold = 0.58f
+                    minSilenceDuration = 0.40f
+                    minSpeechDuration = 0.18f
                     windowSize = 512
                 }
                 val vadCfg = VadModelConfig().apply {

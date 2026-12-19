@@ -300,12 +300,18 @@ class MiniSkydiveAccessibilityService : AccessibilityService() {
             }
         }
 
-        // Dynamic fuzzy search across installed launcher apps
+        // Dynamic search across installed launcher apps (exact label match first, then >=2-char substring)
         val low = query.lowercase()
         val apps = pm.getInstalledApplications(0)
         val matched = apps.firstOrNull { info ->
-            val label = pm.getApplicationLabel(info).toString().lowercase()
-            label == low || label.contains(low) || low.contains(label)
+            pm.getApplicationLabel(info).toString().lowercase() == low
+        } ?: if (low.length >= 2) {
+            apps.firstOrNull { info ->
+                val label = pm.getApplicationLabel(info).toString().lowercase()
+                label.contains(low) || (label.length >= 2 && low.contains(label))
+            }
+        } else {
+            null
         }
         if (matched != null) {
             val intent = pm.getLaunchIntentForPackage(matched.packageName)
