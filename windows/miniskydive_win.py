@@ -12,14 +12,18 @@ from __future__ import annotations
 import argparse
 import asyncio
 import ctypes
+import io
 import json
+import os
 import queue
+import re
 import struct
 import sys
 import threading
 import time
 import urllib.request
 import webbrowser
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -32,9 +36,79 @@ from skydive_agent.actions.windows_executor import (
     enable_windows_dpi_awareness,
     get_windows_primary_bounds,
 )
+from skydive_agent.api.skydive_session import resample_pcm16
 from skydive_agent.types import ScreenFrame
 
 MEDIA_HEADER = struct.Struct(">BdI")
+_NO_PROXY_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+_UNICODE_DASH_RE = re.compile(r"[\u2010-\u2015\u2212\ufe58\ufe63\uff0d]")
+_ZERO_WIDTH_RE = re.compile(r"[\u200b-\u200d\ufeff]")
+
+
+def _clean_ascii_field(raw: str) -> str:
+    return _UNICODE_DASH_RE.sub("-", _ZERO_WIDTH_RE.sub("", raw)).replace("：", ":").replace("／", "/").strip()
+
+
+def _ensure_loopback_no_proxy() -> None:
+    for key in ("NO_PROXY", "no_proxy"):
+        cur = os.environ.get(key, "")
+        items = [x.strip() for x in cur.split(",") if x.strip()]
+        changed = False
+        for host in ("127.0.0.1", "localhost", "::1"):
+            if host not in items:
+                items.append(host)
+                changed = True
+        if changed:
+            os.environ[key] = ",".join(items)
+
+
+def _win_settings_path() -> Path:
+    if sys.platform == "win32":
+        base = Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local")) / "MiniSkydive"
+    else:
+        base = Path.home() / ".config" / "miniskydive"
+    return base / "settings.json"
+
+
+def _load_saved_win_settings() -> dict[str, Any]:
+    p = _win_settings_path()
+    try:
+        if p.is_file():
+            data = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+    except Exception:
+        pass
+    return {}
+
+
+def _save_win_settings(data: dict[str, Any]) -> None:
+    p = _win_settings_path()
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        existing = _load_saved_win_settings()
+        existing.update({k: v for k, v in data.items() if v is not None})
+        p.write_text(json.dumps(existing, ensure_ascii=False, indent=2), encoding="utf-8")
+    except Exception as exc:
+        print(f"[WIN-SETTINGS] Persist warning: {exc}", flush=True)
+
+
+def _compute_masked_screen_diff(prev_gray: np.ndarray | None, gray: np.ndarray) -> float:
+    """Compute screen-change ratio while masking out the bottom taskbar & floating bar zone."""
+    if prev_gray is None or prev_gray.shape != gray.shape:
+        return 1.0
+    h, w = gray.shape
+    mask = np.ones((h, w), dtype=bool)
+    # Mask bottom taskbar strip (bottom ~8%) and bottom-center MiniSkydive floating bar zone
+    taskbar_y = max(1, int(h * 0.92))
+    bar_y = max(1, int(h * 0.76))
+    bar_x0 = int(w * 0.20)
+    bar_x1 = int(w * 0.80)
+    mask[taskbar_y:, :] = False
+    mask[bar_y:, bar_x0:bar_x1] = False
+    changed = (np.abs(gray - prev_gray) >= 14) & mask
+    valid = int(np.sum(mask))
+    return float(np.sum(changed)) / float(max(1, valid))
 
 INK_PALETTE: dict[str, str] = {
     "coral": "#FF685C",
@@ -275,9 +349,9 @@ class MiniSkydiveWindowsClient:
         cfg_data: dict[str, Any] = {}
         dev_data: dict[str, Any] = {}
         try:
-            with urllib.request.urlopen(f"{http_base}/v1/config", timeout=2.0) as r:
+            with _NO_PROXY_OPENER.open(f"{http_base}/v1/config", timeout=2.0) as r:
                 cfg_data = json.loads(r.read())
-            with urllib.request.urlopen(f"{http_base}/v1/device", timeout=2.0) as r:
+            with _NO_PROXY_OPENER.open(f"{http_base}/v1/device", timeout=2.0) as r:
                 dev_data = json.loads(r.read())
         except Exception:
             pass
@@ -320,20 +394,35 @@ class MiniSkydiveWindowsClient:
         btn_row.pack(fill="x", padx=18, pady=18)
 
         def save_all() -> None:
+            clean_url = _clean_ascii_field(url_e.get())
+            clean_model = _clean_ascii_field(mod_e.get())
+            clean_key = _clean_ascii_field(key_e.get())
+            clean_asr_key = _clean_ascii_field(asr_key_e.get())
             payload: dict[str, Any] = {
-                "url": url_e.get().strip(),
-                "model": mod_e.get().strip(),
+                "url": clean_url,
+                "model": clean_model,
                 "asr": {"mode": asr_mode_var.get()},
             }
-            if key_e.get().strip():
-                payload["token"] = key_e.get().strip()
-            if asr_key_e.get().strip():
-                payload["asr"]["api_key"] = asr_key_e.get().strip()
+            if clean_key:
+                payload["token"] = clean_key
+            if clean_asr_key:
+                payload["asr"]["api_key"] = clean_asr_key
+            persist_rec: dict[str, Any] = {
+                "url": clean_url,
+                "model": clean_model,
+                "asr_mode": asr_mode_var.get(),
+                "device_target": tgt_var.get(),
+            }
+            if clean_key:
+                persist_rec["token"] = clean_key
+            if clean_asr_key:
+                persist_rec["asr_api_key"] = clean_asr_key
+            _save_win_settings(persist_rec)
             try:
                 req1 = urllib.request.Request(f"{http_base}/v1/config", data=json.dumps(payload).encode(), headers={"Content-Type": "application/json"}, method="POST")
-                urllib.request.urlopen(req1, timeout=3.0).read()
+                _NO_PROXY_OPENER.open(req1, timeout=3.0).read()
                 req2 = urllib.request.Request(f"{http_base}/v1/device", data=json.dumps({"device_target": tgt_var.get()}).encode(), headers={"Content-Type": "application/json"}, method="POST")
-                urllib.request.urlopen(req2, timeout=3.0).read()
+                _NO_PROXY_OPENER.open(req2, timeout=3.0).read()
             except Exception as exc:
                 print(f"[WIN-SETTINGS] Save failed: {exc}", flush=True)
             win.destroy()
@@ -489,9 +578,49 @@ class MiniSkydiveWindowsClient:
         if not self.stop_flag.is_set():
             self.root.after(40, self._ui_tick)
 
+    def _hydrate_saved_settings_to_backend(self) -> None:
+        saved = _load_saved_win_settings()
+        if not saved:
+            return
+        http_base = self._http_base()
+        cfg_payload: dict[str, Any] = {}
+        if saved.get("url"):
+            cfg_payload["url"] = _clean_ascii_field(str(saved["url"]))
+        if saved.get("model"):
+            cfg_payload["model"] = _clean_ascii_field(str(saved["model"]))
+        if saved.get("token"):
+            cfg_payload["token"] = _clean_ascii_field(str(saved["token"]))
+        asr_sec: dict[str, Any] = {}
+        if saved.get("asr_mode"):
+            asr_sec["mode"] = str(saved["asr_mode"])
+        if saved.get("asr_api_key"):
+            asr_sec["api_key"] = _clean_ascii_field(str(saved["asr_api_key"]))
+        if asr_sec:
+            cfg_payload["asr"] = asr_sec
+        try:
+            if cfg_payload:
+                req1 = urllib.request.Request(
+                    f"{http_base}/v1/config",
+                    data=json.dumps(cfg_payload).encode(),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                _NO_PROXY_OPENER.open(req1, timeout=3.0).read()
+            if saved.get("device_target"):
+                req2 = urllib.request.Request(
+                    f"{http_base}/v1/device",
+                    data=json.dumps({"device_target": str(saved["device_target"])}).encode(),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                _NO_PROXY_OPENER.open(req2, timeout=3.0).read()
+        except Exception as exc:
+            print(f"[WIN-SETTINGS] Startup hydrate warning: {exc}", flush=True)
+
     async def _network_main(self) -> None:
         import websockets
 
+        _ensure_loopback_no_proxy()
         self.net_loop = asyncio.get_running_loop()
         self.out_queue = asyncio.Queue()
         seq = 0
@@ -499,8 +628,9 @@ class MiniSkydiveWindowsClient:
 
         while not self.stop_flag.is_set():
             try:
+                await asyncio.to_thread(self._hydrate_saved_settings_to_backend)
                 async with websockets.connect(self.ws_url, max_size=24 * 1024 * 1024) as ws:
-                    self.ui_queue.put(("status", "Listening"))
+                    self.ui_queue.put(("status", "Listening" if self.live_on else "Idle"))
                     await ws.send(json.dumps({
                         "type": "session.create",
                         "id": "win_init",
@@ -520,6 +650,8 @@ class MiniSkydiveWindowsClient:
                             }],
                         },
                     }))
+                    if self.live_on:
+                        await ws.send(json.dumps({"type": "live.start", "id": "win_live", "ts": 0.0, "data": {}}))
 
                     latest_sent_frame: dict[str, ScreenFrame | None] = {"frame": None}
 
@@ -547,10 +679,10 @@ class MiniSkydiveWindowsClient:
                                 )
                             except Exception:
                                 continue
-                            with Image.open(__import__("io").BytesIO(frame.jpeg_bytes)) as im:
+                            with Image.open(io.BytesIO(frame.jpeg_bytes)) as im:
                                 gray = np.asarray(im.convert("L").resize((64, 36)), dtype=np.int16)
                             now = time.monotonic()
-                            ratio = 1.0 if prev_gray is None else float(np.mean(np.abs(gray - prev_gray) >= 14))
+                            ratio = _compute_masked_screen_diff(prev_gray, gray)
                             if prev_gray is not None and ratio < 0.005 and (now - last_emit) < 2.0:
                                 continue
                             prev_gray = gray
@@ -587,17 +719,44 @@ class MiniSkydiveWindowsClient:
                                     pass
 
                         aud_seq = 0
+                        # Probe compatible Windows WASAPI / DirectSound sample rates cleanly (24kHz -> device default -> 48k -> 44.1k -> 16k)
+                        candidate_rates: list[int] = [24000]
                         try:
-                            with sd.RawInputStream(samplerate=24000, blocksize=960, channels=1, dtype="int16", callback=cb):
-                                while not self.stop_flag.is_set():
-                                    pcm = await audio_q.get()
-                                    if not self.live_on:
-                                        continue
-                                    aud_seq += 1
-                                    pkt = MEDIA_HEADER.pack(2, time.monotonic() - t0, aud_seq) + pcm
-                                    await ws.send(pkt)
-                        except Exception as exc:
-                            print(f"[WIN-AUDIO] Microphone stream unavailable: {exc}", flush=True)
+                            dev_info = sd.query_devices(kind="input")
+                            if isinstance(dev_info, dict) and dev_info.get("default_samplerate"):
+                                dr = int(round(float(dev_info["default_samplerate"])))
+                                if dr > 0 and dr not in candidate_rates:
+                                    candidate_rates.append(dr)
+                        except Exception:
+                            pass
+                        for r_fallback in (48000, 44100, 16000):
+                            if r_fallback not in candidate_rates:
+                                candidate_rates.append(r_fallback)
+
+                        opened_rate: int | None = None
+                        last_exc: Exception | None = None
+                        for rate_try in candidate_rates:
+                            try:
+                                blk = max(256, int(round(rate_try * 0.04)))
+                                with sd.RawInputStream(samplerate=rate_try, blocksize=blk, channels=1, dtype="int16", callback=cb):
+                                    opened_rate = rate_try
+                                    while not self.stop_flag.is_set():
+                                        pcm = await audio_q.get()
+                                        if not self.live_on:
+                                            continue
+                                        if opened_rate != 24000:
+                                            pcm = resample_pcm16(pcm, opened_rate, 24000)
+                                        aud_seq += 1
+                                        pkt = MEDIA_HEADER.pack(2, time.monotonic() - t0, aud_seq) + pcm
+                                        await ws.send(pkt)
+                                return
+                            except asyncio.CancelledError:
+                                raise
+                            except Exception as exc:
+                                last_exc = exc
+                        if opened_rate is None:
+                            print(f"[WIN-AUDIO] Microphone stream unavailable: {last_exc}", flush=True)
+                            self.ui_queue.put(("say", "Microphone unavailable — check Windows Privacy → Microphone settings."))
 
                     tasks = [
                         asyncio.create_task(sender_loop()),
@@ -614,10 +773,21 @@ class MiniSkydiveWindowsClient:
                             if etype == "computer.label.updated":
                                 lbl = d.get("detail") or d.get("label") or "Listening"
                                 self.ui_queue.put(("status", lbl))
+                            elif etype == "live.activity":
+                                if d.get("active"):
+                                    self.ui_queue.put(("status", "Hearing"))
+                            elif etype == "live.transcript":
+                                t_txt = str(d.get("text") or "").strip()
+                                if t_txt:
+                                    self.ui_queue.put(("say", f"🎙 {t_txt}"))
                             elif etype == "ink.draw":
                                 self.ui_queue.put(("ink", d))
                             elif etype == "say":
                                 self.ui_queue.put(("say", d.get("text", "")))
+                            elif etype == "error":
+                                err_msg = str(d.get("message") or "").strip()
+                                if err_msg:
+                                    self.ui_queue.put(("say", err_msg[:180]))
                             elif etype == "media.frame.request":
                                 req_id = d.get("request_id", "")
                                 try:

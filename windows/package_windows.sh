@@ -131,7 +131,8 @@ if ($SysPy -and !(Get-Command uv -ErrorAction SilentlyContinue)) {
         & $VenvPy -m pip install --timeout 25 -e $Root mss
     }
 } else {
-    $env:UV_HTTP_TIMEOUT = "20"
+    $env:UV_HTTP_TIMEOUT = "25"
+    $env:UV_DEFAULT_INDEX = "https://pypi.tuna.tsinghua.edu.cn/simple"
     $FoundUv = Get-ChildItem -Path (Join-Path $Root "runtime") -Recurse -Filter "uv.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
     if (!(Get-Command uv -ErrorAction SilentlyContinue) -and !$FoundUv) {
         Write-Host "[..] Downloading standalone uv Python manager..."
@@ -143,6 +144,10 @@ if ($SysPy -and !(Get-Command uv -ErrorAction SilentlyContinue)) {
     $UvCmd = if ($FoundUv) { $FoundUv.FullName } else { "uv" }
 
     & $UvCmd venv --python 3.12 (Join-Path $Root ".venv")
+    if ($LASTEXITCODE -ne 0) {
+        $env:UV_PYTHON_INSTALL_MIRROR = "https://gh-proxy.com/https://github.com/astral-sh/python-build-standalone/releases/download"
+        & $UvCmd venv --python 3.12 (Join-Path $Root ".venv")
+    }
     & $UvCmd pip install --python $VenvPy --index-url "https://pypi.tuna.tsinghua.edu.cn/simple" -e $Root mss
     if ($LASTEXITCODE -ne 0) {
         & $UvCmd pip install --python $VenvPy -e $Root mss

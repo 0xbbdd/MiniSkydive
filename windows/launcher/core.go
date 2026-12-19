@@ -90,7 +90,10 @@ func ExtractZipSafely(zipBytes []byte, destDir string, stripPrefix string) (int,
 
 // WaitForHealth polls healthURL until HTTP 200 is returned or timeout expires.
 func WaitForHealth(healthURL string, timeout time.Duration, interval time.Duration) bool {
-	client := &http.Client{Timeout: 900 * time.Millisecond}
+	client := &http.Client{
+		Timeout:   900 * time.Millisecond,
+		Transport: &http.Transport{Proxy: nil},
+	}
 	deadline := time.Now().Add(timeout)
 	for {
 		resp, err := client.Get(healthURL)
