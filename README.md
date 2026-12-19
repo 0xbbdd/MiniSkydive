@@ -5,7 +5,7 @@
   <p>
     <a href="https://github.com/MiG-NJU/MiniSkydive/releases/latest"><img src="https://img.shields.io/badge/macOS-14%2B%20(.dmg)-0ea5e9?style=flat-square&logo=apple&logoColor=white" alt="macOS App (.dmg)" /></a>
     <a href="docs/windows.md"><img src="https://img.shields.io/badge/Windows-10%2F11%20x64%20(.exe)-0078d4?style=flat-square&logo=windows11&logoColor=white" alt="Windows App (.exe)" /></a>
-    <a href="docs/phone.md"><img src="https://img.shields.io/badge/Phone-Android%20ADB-65a30d?style=flat-square&logo=android&logoColor=white" alt="Android Phone" /></a>  
+    <a href="https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-Android.apk"><img src="https://img.shields.io/badge/Phone-Android%20(.apk%20%2F%20ADB)-65a30d?style=flat-square&logo=android&logoColor=white" alt="Android Phone" /></a>  
     <br />
     <a href="plugin/skydive-computer-use"><img src="https://img.shields.io/badge/Plugin%20%26%20Skill-MCP%20%2F%20SKILL.md-7c3aed?style=flat-square" alt="MCP Plugin & Skill" /></a>
     <a href="#open-api-configuration-url-model--token"><img src="https://img.shields.io/badge/API-OpenAI--Compatible-334155?style=flat-square" alt="OpenAI-Compatible API" /></a>
@@ -102,8 +102,8 @@ curl -X POST http://127.0.0.1:8790/v1/config \
     <td align="center" width="25%">
       <img src="assets/platforms/android.svg" width="38" height="38" alt="Phone" /><br />
       <strong>Phone</strong><br />
-      <sub>✓ Android ADB Live</sub><br />
-      <a href="docs/phone.md">Android Phone Guide</a>
+      <sub>✓ Android App &amp; ADB</sub><br />
+      <a href="https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-Android.apk">Android (.apk)</a> · <a href="docs/phone.md">Guide</a>
     </td>
     <td align="center" width="25%">
       <img src="assets/platforms/plugin.svg" width="38" height="38" alt="Skill & Plugin" /><br />
