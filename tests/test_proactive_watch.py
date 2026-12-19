@@ -555,3 +555,29 @@ def test_single_esc_or_stop_prevents_watch_from_resurrecting_stopped_task(tmp_pa
             ws.send_json({"type": "media.frame.meta", "id": "m2", "ts": 0.5, "data": {"seq": 2, "width": 800, "height": 500, "display": 1, "scale": 2.0, "change_ratio": 0.72}})
             time.sleep(0.25)
             assert len(watch_calls) == 0, f"Watch resurrected task after user Stop/Esc: {watch_calls}"
+
+
+def test_backed_off_watch_archives_without_running_llm(tmp_path):
+    from skydive_agent.api.skydive_session import SkydiveAppSession
+
+    class NoLLM:
+        async def stream_fast_action(self, *_args):
+            raise AssertionError("archive-only watch must not call the model")
+            yield
+
+    cfg = AppConfig(vad=VADConfig(backend="energy"), agent=AgentConfig(dry_run=True, proactive_screen_watch=True))
+    cfg.context.runs_dir = str(tmp_path)
+    history = HistoryStore(tmp_path, session_id="backed-off")
+    rt = SkyDiveRuntime(cfg, llm=NoLLM(), asr=MockASR(), history=history)
+    session = SkydiveAppSession(None, rt)
+    session.live_on = True
+    session._consecutive_watch_noops = 6
+    session._last_bg_archive_at = float("-inf")
+    frame = ScreenFrame(jpeg_bytes=_jpeg(), width=800, height=500, seq=10, ts=0.1)
+
+    asyncio.run(session._maybe_trigger_screen_watch({"change_ratio": 0.4}, frame_override=frame))
+
+    assert session.runtime._latest_frame is not None
+    assert session.runtime._latest_frame.seq == session.runtime._frame_seq
+    events = (session.runtime.history.session_dir / "events.jsonl").read_text(encoding="utf-8")
+    assert any(json.loads(line).get("label") == "background_observe" for line in events.splitlines())

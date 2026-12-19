@@ -1240,7 +1240,7 @@ class SkydiveAppSession:
                     ts=compact.ts,
                     mime_type=compact.mime_type,
                 )
-                await asyncio.to_thread(self.runtime.history.save_frame, archived, "background_observe")
+                await asyncio.to_thread(self.runtime.history.save_frame, archived, label="background_observe")
                 self.runtime._latest_frame = archived
             return
 
