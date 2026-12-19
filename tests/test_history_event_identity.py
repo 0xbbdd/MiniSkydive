@@ -20,3 +20,13 @@ def test_appended_events_have_stable_unique_ids_across_reopened_store(tmp_path):
     assert a["idx"] == b["idx"] == 1
     assert len({a["event_id"], b["event_id"]}) == 2
     assert [event["event_id"] for event in _events(first)[1:]] == [a["event_id"], b["event_id"]]
+
+def test_writer_identity_groups_local_event_numbers_without_ambiguity(tmp_path):
+    a = HistoryStore(tmp_path, session_id="desktop")
+    b = HistoryStore(tmp_path, session_id="desktop")
+    a.log_user_input("A1", source="text")
+    b.log_user_input("B1", source="text")
+    a.log_user_input("A2", source="text")
+    a1, b1, a2 = _events(a)
+    assert a1["writer_id"] == a2["writer_id"] != b1["writer_id"]
+    assert [e["idx"] for e in (a1, b1, a2)] == [1, 1, 2]
