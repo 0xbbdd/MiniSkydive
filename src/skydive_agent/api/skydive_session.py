@@ -1064,9 +1064,13 @@ class SkydiveAppSession:
         if etype == "media.frame.meta":
             if self._resolved_target() == "android":
                 return
+            seq = d.get("seq")
+            frame = self._app_frames_by_seq.get(seq) if type(seq) is int else self.latest_app_frame
+            if frame is None:
+                return
             if isinstance(d.get("display"), int):
                 self.display_id = d["display"]
-            await self._maybe_trigger_screen_watch(d)
+            await self._maybe_trigger_screen_watch(d, frame_override=frame)
             return
 
         if etype == "media.frame.result":
