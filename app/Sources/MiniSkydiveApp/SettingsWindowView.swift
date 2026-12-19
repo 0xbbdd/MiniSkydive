@@ -204,9 +204,17 @@ struct SettingsWindowView: View {
             }
 
             Section {
-                Button("Refresh Permission Status") {
-                    vm.refreshPermissions()
+                HStack(spacing: 12) {
+                    Button("Refresh Status") {
+                        vm.refreshPermissions()
+                    }
+                    Button("Relaunch App") {
+                        vm.relaunchApp()
+                    }
                 }
+                Text("Tip: After replacing MiniSkydive with a newer build, if a switch in System Settings already shows ON but isn't recognized, select MiniSkydive, click '−' to remove it, then '+' to re-add it.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
         }
     }

@@ -82,8 +82,11 @@ final class MiniSkydiveViewModel: ObservableObject {
     @Published var hasScreenPermission: Bool = false
     @Published var hasAccessibilityPermission: Bool = false
     @Published var hasMicPermission: Bool = false
+    @Published var micAuthStatus: AVAuthorizationStatus = .notDetermined
     @Published var screenCaptureBlocked: Bool = false
     @Published var micCaptureBlocked: Bool = false
+    @Published var micSilentWarning: Bool = false
+    @Published var permissionBannerDismissed: Bool = false
 
     private var bubbleDismissWork: DispatchWorkItem?
     private var permissionTimer: Timer?
@@ -128,8 +131,32 @@ final class MiniSkydiveViewModel: ObservableObject {
         overlay.setVisibleToCapture(letModelSeeOwnWindow)
         hotkeys.start()
         refreshPermissions()
+        proactivelyRequestMicIfNeeded()
         startPermissionWatchdog()
         bootAndConnect()
+    }
+
+    /// On fresh macOS installs (`LSUIElement = true`), proactively activate and trigger the native
+    /// Microphone TCC prompt immediately instead of waiting for backend WebSocket handshake.
+    private func proactivelyRequestMicIfNeeded() {
+        guard liveEnabled, AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+            guard let self else { return }
+            guard AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined else {
+                self.refreshPermissions()
+                return
+            }
+            NSApp.activate(ignoringOtherApps: true)
+            AVCaptureDevice.requestAccess(for: .audio) { [weak self] granted in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    self.refreshPermissions()
+                    if granted && self.liveEnabled && self.connection == .connected && !self.session.micCapture.isRunning {
+                        self.session.micCapture.start()
+                    }
+                }
+            }
+        }
     }
 
     func shutdown() {
@@ -381,9 +408,26 @@ final class MiniSkydiveViewModel: ObservableObject {
     func refreshPermissions() {
         hasScreenPermission = CGPreflightScreenCaptureAccess()
         hasAccessibilityPermission = AXIsProcessTrusted()
-        hasMicPermission = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
+        micAuthStatus = AVCaptureDevice.authorizationStatus(for: .audio)
+        hasMicPermission = (micAuthStatus == .authorized)
         screenCaptureBlocked = !hasScreenPermission || session.screenCapture.permissionDenied
-        micCaptureBlocked = liveEnabled && (!hasMicPermission || session.micCapture.isDeliveringZeroSilence)
+        micCaptureBlocked = liveEnabled && !hasMicPermission
+        micSilentWarning = liveEnabled && hasMicPermission && session.micCapture.isDeliveringZeroSilence
+        if !screenCaptureBlocked && !micCaptureBlocked && !micSilentWarning {
+            permissionBannerDismissed = false
+        }
+    }
+
+    func dismissPermissionBanner() {
+        permissionBannerDismissed = true
+    }
+
+    func retryMicCapture() {
+        session.micCapture.stop()
+        if liveEnabled && hasMicPermission {
+            session.micCapture.start()
+        }
+        refreshPermissions()
     }
 
     private func startPermissionWatchdog() {
@@ -419,7 +463,7 @@ final class MiniSkydiveViewModel: ObservableObject {
         shutdown()
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/bin/sh")
-        proc.arguments = ["-c", "sleep 0.35 && /usr/bin/open -n \"$1\"", "--", bundlePath]
+        proc.arguments = ["-c", "sleep 0.65 && /usr/bin/open -n \"$1\"", "--", bundlePath]
         try? proc.run()
         NSApp.terminate(nil)
     }
@@ -436,8 +480,34 @@ final class MiniSkydiveViewModel: ObservableObject {
     }
 
     func requestMicPermission() {
-        AVCaptureDevice.requestAccess(for: .audio) { [weak self] _ in
-            DispatchQueue.main.async { self?.refreshPermissions() }
+        let status = AVCaptureDevice.authorizationStatus(for: .audio)
+        switch status {
+        case .notDetermined:
+            // Activate first so macOS presents the native TCC prompt cleanly without System Settings covering it.
+            NSApp.activate(ignoringOtherApps: true)
+            AVCaptureDevice.requestAccess(for: .audio) { [weak self] granted in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    self.refreshPermissions()
+                    if granted && self.liveEnabled && self.connection == .connected {
+                        self.session.micCapture.start()
+                    } else if !granted {
+                        self.openPrivacyPane("Privacy_Microphone")
+                    }
+                }
+            }
+        case .denied, .restricted:
+            openPrivacyPane("Privacy_Microphone")
+        case .authorized:
+            retryMicCapture()
+        @unknown default:
+            openPrivacyPane("Privacy_Microphone")
+        }
+    }
+
+    func openSoundInputSettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.Sound-Settings.extension") {
+            NSWorkspace.shared.open(url)
         }
     }
 

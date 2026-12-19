@@ -301,7 +301,7 @@ public final class MicCaptureEngine {
             }
             if consecutiveZeroBuffers == 75 {
                 isDeliveringZeroSilence = true
-                onError?("Microphone is muted by macOS Privacy — enable MiniSkydive in System Settings → Microphone, then Relaunch")
+                NSLog("MiniSkydive: Microphone input delivered 75 consecutive silent buffers (check System Settings -> Sound -> Input)")
             }
         } else {
             consecutiveZeroBuffers = 0
