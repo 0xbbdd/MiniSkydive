@@ -151,8 +151,8 @@ class SkydiveMobileBrainTest {
     @Test
     fun testWavEncodingUrlResolutionAndLiveSseCancel() {
         assertEquals(
-            "https://api.deepseek.com/v1/chat/completions",
-            OpenAICompatibleClient.resolveChatCompletionsUrl("https://api.deepseek.com")
+            "https://api.example.com/v1/chat/completions",
+            OpenAICompatibleClient.resolveChatCompletionsUrl("https://api.example.com")
         )
         assertEquals(
             "https://api.openai.com/v1/chat/completions",
