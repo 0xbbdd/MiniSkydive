@@ -324,6 +324,7 @@ class HistoryStore:
         t = ts if ts is not None else time.time()
         rec = {
             "idx": self._event_seq,
+            "event_id": uuid.uuid4().hex,
             "ts": round(t, 3),
             "ts_str": format_ts(t),
             "kind": kind,
