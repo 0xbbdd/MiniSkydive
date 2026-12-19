@@ -193,6 +193,9 @@ def load_config(path: str | Path | None = None) -> AppConfig:
     cfg = AppConfig()
     if path is not None:
         p = Path(path).expanduser().resolve()
+        in_app_bundle = ".app/Contents/" in p.as_posix()
+        if in_app_bundle:
+            _load_local_env(_default_user_data_dir() / ".env.local")
         _load_local_env(p.parent / ".env.local")
         with p.open("rb") as fh:
             raw = tomllib.load(fh)
@@ -202,7 +205,6 @@ def load_config(path: str | Path | None = None) -> AppConfig:
         # Resolve relative runs_dir safely: never write inside a signed/read-only `.app` bundle or read-only DMG!
         runs_p = Path(cfg.context.runs_dir).expanduser()
         if not runs_p.is_absolute():
-            in_app_bundle = ".app/Contents/" in p.as_posix()
             base_dir = _default_user_data_dir() if (in_app_bundle or not os.access(p.parent, os.W_OK)) else p.parent
             cfg.context.runs_dir = str((base_dir / runs_p).resolve())
     else:
