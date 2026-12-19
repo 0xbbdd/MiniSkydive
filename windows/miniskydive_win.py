@@ -850,6 +850,8 @@ class MiniSkydiveWindowsClient:
                             t.cancel()
                         await asyncio.gather(*tasks, return_exceptions=True)
             except Exception:
+                pass
+            if not self.stop_flag.is_set():
                 self.ui_queue.put(("status", "Reconnecting"))
                 await asyncio.sleep(1.5)
 
