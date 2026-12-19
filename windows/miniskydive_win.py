@@ -312,16 +312,25 @@ class MiniSkydiveWindowsClient:
         ny = event.y_root - self._drag_origin[1]
         self.root.geometry(f"+{nx}+{ny}")
 
-    def _post_net(self, kind: str, payload: Any) -> None:
-        if self.net_loop and self.out_queue and not self.net_loop.is_closed():
-            self.net_loop.call_soon_threadsafe(self.out_queue.put_nowait, (kind, payload))
+    def _post_net(self, kind: str, payload: Any) -> bool:
+        loop, out_queue = self.net_loop, self.out_queue
+        if loop is None or out_queue is None or loop.is_closed():
+            return False
+        try:
+            # Bind to this connection's queue, never to a future connection.
+            loop.call_soon_threadsafe(out_queue.put_nowait, (kind, payload))
+        except RuntimeError:
+            return False
+        return True
 
     def _on_submit_text(self, _event: Any = None) -> None:
         txt = self.entry.get().strip()
         if not txt:
             return
-        self.entry.delete(0, "end")
-        self._post_net("json", {"type": "input.text.append", "data": {"text": txt}})
+        if self._post_net("json", {"type": "input.text.append", "data": {"text": txt}}):
+            self.entry.delete(0, "end")
+        else:
+            self._show_caption("Not sent: backend disconnected. Retry after reconnecting.")
 
     def _on_stop_clicked(self) -> None:
         self.clear_ink()
@@ -622,7 +631,6 @@ class MiniSkydiveWindowsClient:
 
         _ensure_loopback_no_proxy()
         self.net_loop = asyncio.get_running_loop()
-        self.out_queue = asyncio.Queue()
         seq = 0
         t0 = time.monotonic()
 
@@ -630,7 +638,6 @@ class MiniSkydiveWindowsClient:
             try:
                 await asyncio.to_thread(self._hydrate_saved_settings_to_backend)
                 async with websockets.connect(self.ws_url, max_size=24 * 1024 * 1024) as ws:
-                    self.ui_queue.put(("status", "Listening" if self.live_on else "Idle"))
                     await ws.send(json.dumps({
                         "type": "session.create",
                         "id": "win_init",
@@ -653,12 +660,16 @@ class MiniSkydiveWindowsClient:
                     if self.live_on:
                         await ws.send(json.dumps({"type": "live.start", "id": "win_live", "ts": 0.0, "data": {}}))
 
+                    # Drop unsent messages when this socket goes away. A typed
+                    # command must never be replayed against a different screen.
+                    out_queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
+                    self.out_queue = out_queue
+                    self.ui_queue.put(("status", "Listening" if self.live_on else "Idle"))
                     latest_sent_frame: dict[str, ScreenFrame | None] = {"frame": None}
 
                     async def sender_loop() -> None:
-                        assert self.out_queue is not None
                         while not self.stop_flag.is_set():
-                            kind, payload = await self.out_queue.get()
+                            kind, payload = await out_queue.get()
                             if kind == "json":
                                 await ws.send(json.dumps(payload))
                             elif kind == "bytes":
@@ -834,6 +845,7 @@ class MiniSkydiveWindowsClient:
                                     results.append({"cmd_id": cid, "ok": ok, "error": err, "at": time.time()})
                                 await ws.send(json.dumps({"type": "computer.command.results", "data": {"results": results}}))
                     finally:
+                        self.out_queue = None
                         for t in tasks:
                             t.cancel()
                         await asyncio.gather(*tasks, return_exceptions=True)
