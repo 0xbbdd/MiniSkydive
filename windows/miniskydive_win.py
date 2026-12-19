@@ -23,6 +23,7 @@ import threading
 import time
 import urllib.request
 import webbrowser
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -163,6 +164,29 @@ def _make_win32_click_through(hwnd: int) -> None:
         GWL_EXSTYLE,
         style | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
     )
+
+
+class _FramePublisher:
+    """Assign frame IDs at publication, not across asynchronous capture."""
+
+    def __init__(self, ws: Any, t0: float) -> None:
+        self._ws = ws
+        self._t0 = t0
+        self._seq = 0
+        self._lock = asyncio.Lock()
+        self.latest: ScreenFrame | None = None
+
+    async def publish(self, frame: ScreenFrame, event_type: str, **data: Any) -> None:
+        # Both the video loop and the on-demand response use this path.
+        # Keep the JPEG and its reference paired while websocket.send yields.
+        async with self._lock:
+            self._seq += 1
+            frame = replace(frame, seq=self._seq)
+            await self._ws.send(
+                MEDIA_HEADER.pack(1, time.monotonic() - self._t0, frame.seq) + frame.jpeg_bytes
+            )
+            self.latest = frame
+            await self._ws.send(json.dumps({"type": event_type, "data": {**data, "seq": frame.seq}}))
 
 
 class MiniSkydiveWindowsClient:
@@ -623,7 +647,6 @@ class MiniSkydiveWindowsClient:
         _ensure_loopback_no_proxy()
         self.net_loop = asyncio.get_running_loop()
         self.out_queue = asyncio.Queue()
-        seq = 0
         t0 = time.monotonic()
 
         while not self.stop_flag.is_set():
@@ -653,7 +676,7 @@ class MiniSkydiveWindowsClient:
                     if self.live_on:
                         await ws.send(json.dumps({"type": "live.start", "id": "win_live", "ts": 0.0, "data": {}}))
 
-                    latest_sent_frame: dict[str, ScreenFrame | None] = {"frame": None}
+                    frames = _FramePublisher(ws, t0)
 
                     async def sender_loop() -> None:
                         assert self.out_queue is not None
@@ -665,7 +688,6 @@ class MiniSkydiveWindowsClient:
                                 await ws.send(payload)
 
                     async def screen_loop() -> None:
-                        nonlocal seq
                         prev_gray: np.ndarray | None = None
                         last_emit = 0.0
                         while not self.stop_flag.is_set():
@@ -675,7 +697,7 @@ class MiniSkydiveWindowsClient:
                                     capture_windows_screen,
                                     max_edge=self.max_edge,
                                     jpeg_quality=58,
-                                    seq=seq + 1,
+                                    seq=0,  # Assigned by the publisher if the frame is sent.
                                 )
                             except Exception:
                                 continue
@@ -687,20 +709,10 @@ class MiniSkydiveWindowsClient:
                                 continue
                             prev_gray = gray
                             last_emit = now
-                            seq += 1
-                            latest_sent_frame["frame"] = frame
-                            pkt = MEDIA_HEADER.pack(1, now - t0, seq) + frame.jpeg_bytes
-                            await ws.send(pkt)
-                            await ws.send(json.dumps({
-                                "type": "media.frame.meta",
-                                "data": {
-                                    "seq": seq,
-                                    "display": 1,
-                                    "width": frame.width,
-                                    "height": frame.height,
-                                    "change_ratio": round(ratio, 4),
-                                },
-                            }))
+                            await frames.publish(
+                                frame, "media.frame.meta", display=1, width=frame.width,
+                                height=frame.height, change_ratio=round(ratio, 4),
+                            )
 
                     async def mic_loop() -> None:
                         try:
@@ -791,19 +803,13 @@ class MiniSkydiveWindowsClient:
                             elif etype == "media.frame.request":
                                 req_id = d.get("request_id", "")
                                 try:
-                                    seq += 1
                                     fresh = await asyncio.to_thread(
                                         capture_windows_screen,
                                         max_edge=self.max_edge,
                                         jpeg_quality=58,
-                                        seq=seq,
+                                        seq=0,
                                     )
-                                    latest_sent_frame["frame"] = fresh
-                                    await ws.send(MEDIA_HEADER.pack(1, time.monotonic() - t0, seq) + fresh.jpeg_bytes)
-                                    await ws.send(json.dumps({
-                                        "type": "media.frame.result",
-                                        "data": {"request_id": req_id, "ok": True, "seq": seq},
-                                    }))
+                                    await frames.publish(fresh, "media.frame.result", request_id=req_id, ok=True)
                                 except Exception:
                                     await ws.send(json.dumps({
                                         "type": "media.frame.result",
@@ -824,12 +830,12 @@ class MiniSkydiveWindowsClient:
                                     ok, err = True, None
                                     if parsed is not None:
                                         tgt = item.get("target")
-                                        f_ref = latest_sent_frame["frame"]
+                                        f_ref = frames.latest
                                         if tgt and f_ref and f_ref.width > 0:
                                             rx = int(float(tgt.get("x", 0)) / f_ref.width * self.screen_w)
                                             ry = int(float(tgt.get("y", 0)) / f_ref.height * self.screen_h)
                                             self.ui_queue.put(("ripple", (rx, ry)))
-                                        res = await self.executor.execute(parsed, latest_sent_frame["frame"])
+                                        res = await self.executor.execute(parsed, frames.latest)
                                         ok, err = res.ok, res.error
                                     results.append({"cmd_id": cid, "ok": ok, "error": err, "at": time.time()})
                                 await ws.send(json.dumps({"type": "computer.command.results", "data": {"results": results}}))
