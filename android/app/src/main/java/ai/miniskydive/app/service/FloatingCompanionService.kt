@@ -211,7 +211,7 @@ class FloatingCompanionService : Service(), ExecutorBridge {
             visibility = View.GONE
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
-            maxLines = 6
+            maxLines = 12
             ellipsize = TextUtils.TruncateAt.END
             setPadding(dp(14), dp(10), dp(14), dp(10))
             background = roundedBg("#EE111827", "#6366F1", radiusDp = 16f, strokeDp = 1.3f)

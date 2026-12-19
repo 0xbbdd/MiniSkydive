@@ -322,9 +322,10 @@ class SkydiveMobileBrain(
 
             // Decide whether we are finished, continuing fast burst, or running slow reflection
             if (sawDoneCmd != null && !didUiMutationInTurn) {
-                // Model observed the current screen and confirmed completion without blind unverified clicks
+                // Model observed the current screen and confirmed completion without blind unverified clicks.
+                // Never let an internal `done "..."` log summary overwrite a real `say "..."` reply!
                 val doneMsg = sawDoneCmd.text.trim()
-                if (doneMsg.isNotEmpty() && doneMsg !in spokenTextsInTurn) {
+                if (spokenTextsInTurn.isEmpty() && doneMsg.isNotEmpty()) {
                     bridge.onAssistantSay(doneMsg)
                 }
                 break
@@ -359,11 +360,9 @@ class SkydiveMobileBrain(
 
                 burstSteps = 0
                 if (decision.taskCompleted) {
-                    val doneText = sawDoneCmd?.text?.trim().orEmpty()
-                    if (doneText.isNotEmpty() && doneText !in spokenTextsInTurn) {
-                        bridge.onAssistantSay(doneText)
-                    } else if (spokenTextsInTurn.isEmpty()) {
-                        bridge.onAssistantSay("已完成：$goal")
+                    if (spokenTextsInTurn.isEmpty()) {
+                        val doneText = sawDoneCmd?.text?.trim().orEmpty()
+                        bridge.onAssistantSay(doneText.ifEmpty { "已完成：$goal" })
                     }
                     break
                 }

@@ -331,4 +331,61 @@ class SkydiveMobileBrainTest {
         brain.onUserUtterance("停下")
         assertTrue(spoken.last().contains("已停止"))
     }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun testSayReplyNotOverwrittenByDoneSummary() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = TestScope(dispatcher)
+        val spoken = mutableListOf<String>()
+
+        val fakeBridge = object : ExecutorBridge {
+            override suspend fun captureScreen(): ScreenSnapshot = ScreenSnapshot(
+                jpegBytes = byteArrayOf(1, 2, 3, 4),
+                width = 576,
+                height = 1280,
+                physWidth = 1080,
+                physHeight = 2400,
+                seq = 1,
+            )
+
+            override suspend fun executeAction(cmd: ActionCommand, snapshot: ScreenSnapshot?): Boolean = true
+            override fun onOverlayCommand(cmd: ActionCommand, snapshot: ScreenSnapshot?) {}
+            override fun onAssistantSay(text: String) {
+                spoken.add(text)
+            }
+
+            override fun onStateChanged(state: BrainState, detail: String) {}
+        }
+
+        val fakeTransport = object : LlmTransport {
+            override fun streamFastAction(
+                settings: AgentSettings,
+                messages: JSONArray,
+                onTokenChunk: (String) -> Unit,
+            ): String {
+                val out = "say \"我看到你正在查看微信主页，顶部有搜索栏。\"\ndone \"已描述内容\"\n"
+                onTokenChunk(out)
+                return out
+            }
+
+            override fun reflectLowThinking(settings: AgentSettings, messages: JSONArray): ReflectionDecision =
+                ReflectionDecision(true, false, "")
+
+            override fun transcribeWav(settings: AgentSettings, pcm16le: ByteArray, sampleRate: Int): String = ""
+            override fun cancelActiveCall() {}
+        }
+
+        val brain = SkydiveMobileBrain(
+            bridge = fakeBridge,
+            settingsProvider = { AgentSettings(llmBaseUrl = "http://127.0.0.1:8000/v1", llmModel = "vlm") },
+            transport = fakeTransport,
+            scope = scope,
+            ioDispatcher = dispatcher,
+        )
+        brain.onUserUtterance("你看到什么了")
+        advanceUntilIdle()
+
+        assertEquals(listOf("我看到你正在查看微信主页，顶部有搜索栏。"), spoken)
+    }
 }
