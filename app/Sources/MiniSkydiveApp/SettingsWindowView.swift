@@ -68,7 +68,7 @@ struct SettingsWindowView: View {
                     .font(.system(.body, design: .monospaced))
                 HStack {
                     SecureField(
-                        vm.hasSavedLLMToken ? "Saved in Keychain (enter to replace)" : "API Key (sk-...)",
+                        vm.hasSavedLLMToken ? "Saved (enter to replace)" : "API Key (sk-...)",
                         text: $vm.llmTokenInput
                     )
                     .font(.system(.body, design: .monospaced))
@@ -96,7 +96,7 @@ struct SettingsWindowView: View {
                         .font(.system(.body, design: .monospaced))
                     HStack {
                         SecureField(
-                            vm.hasSavedASRToken ? "Saved in Keychain (enter to replace)" : "API Key",
+                            vm.hasSavedASRToken ? "Saved (enter to replace)" : "API Key",
                             text: $vm.asrTokenInput
                         )
                         .font(.system(.body, design: .monospaced))
