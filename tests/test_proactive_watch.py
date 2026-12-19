@@ -4,6 +4,7 @@ import io
 import json
 import time
 
+import pytest
 from PIL import Image
 from starlette.testclient import TestClient
 
@@ -557,7 +558,8 @@ def test_single_esc_or_stop_prevents_watch_from_resurrecting_stopped_task(tmp_pa
             assert len(watch_calls) == 0, f"Watch resurrected task after user Stop/Esc: {watch_calls}"
 
 
-def test_backed_off_watch_archives_without_running_llm(tmp_path):
+@pytest.mark.parametrize("history_available", [True, False])
+def test_backed_off_watch_archives_without_running_llm(tmp_path, monkeypatch, capsys, history_available):
     from skydive_agent.api.skydive_session import SkydiveAppSession
 
     class NoLLM:
@@ -575,7 +577,19 @@ def test_backed_off_watch_archives_without_running_llm(tmp_path):
     session._last_bg_archive_at = float("-inf")
     frame = ScreenFrame(jpeg_bytes=_jpeg(), width=800, height=500, seq=10, ts=0.1)
 
+    if not history_available:
+        def save_failed(_frame, *, label):
+            assert label == "background_observe"
+            raise OSError("synthetic disk failure")
+
+        monkeypatch.setattr(session.runtime.history, "save_frame", save_failed)
+
     asyncio.run(session._maybe_trigger_screen_watch({"change_ratio": 0.4}, frame_override=frame))
+
+    if not history_available:
+        assert session.runtime._latest_frame is None
+        assert "Could not archive background frame" in capsys.readouterr().out
+        return
 
     assert session.runtime._latest_frame is not None
     assert session.runtime._latest_frame.seq == session.runtime._frame_seq
