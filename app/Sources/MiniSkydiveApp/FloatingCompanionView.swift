@@ -96,7 +96,7 @@ struct FloatingCompanionView: View {
                 connectionStrip(note)
             } else if vm.connection == .connected,
                       !vm.permissionBannerDismissed,
-                      (vm.screenCaptureBlocked || vm.micCaptureBlocked || vm.micSilentWarning) {
+                      (vm.screenCaptureBlocked || vm.micCaptureBlocked || vm.micSilentWarning || vm.accessibilityBlocked) {
                 permissionWarningStrip
             }
 
@@ -345,6 +345,7 @@ struct FloatingCompanionView: View {
         let micNotDetermined = vm.micCaptureBlocked && vm.micAuthStatus == .notDetermined
         let needScreen = vm.screenCaptureBlocked
         let onlySilent = !needScreen && !vm.micCaptureBlocked && vm.micSilentWarning
+        let onlyAccessibility = !needScreen && !vm.micCaptureBlocked && !vm.micSilentWarning && vm.accessibilityBlocked
 
         let msg: String = {
             if micNotDetermined && !needScreen {
@@ -353,6 +354,8 @@ struct FloatingCompanionView: View {
                 return "Screen Recording required — enable MiniSkydive in System Settings (after an update, remove with '-' & re-add), then Relaunch."
             } else if onlySilent {
                 return "No audio detected from the active microphone — check Sound Input or click Retry."
+            } else if onlyAccessibility {
+                return "Accessibility required for desktop control — enable MiniSkydive in System Settings → Accessibility."
             } else {
                 return "Microphone access denied — enable MiniSkydive in System Settings → Microphone, then Relaunch."
             }
@@ -370,6 +373,11 @@ struct FloatingCompanionView: View {
             if micNotDetermined && !needScreen {
                 Button("Allow Mic") {
                     vm.requestMicPermission()
+                }
+                .buttonStyle(MSPrimaryButtonStyle())
+            } else if onlyAccessibility {
+                Button("Grant") {
+                    vm.requestAccessibilityPermission()
                 }
                 .buttonStyle(MSPrimaryButtonStyle())
             } else if onlySilent {

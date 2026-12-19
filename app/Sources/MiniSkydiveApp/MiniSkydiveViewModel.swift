@@ -42,6 +42,7 @@ final class MiniSkydiveViewModel: ObservableObject {
         didSet {
             defaults.set(driveMode, forKey: "ms.driveMode")
             session.setDriveMode(driveMode)
+            refreshPermissions()
         }
     }
     @Published var letModelSeeOwnWindow: Bool {
@@ -86,6 +87,7 @@ final class MiniSkydiveViewModel: ObservableObject {
     @Published var screenCaptureBlocked: Bool = false
     @Published var micCaptureBlocked: Bool = false
     @Published var micSilentWarning: Bool = false
+    @Published var accessibilityBlocked: Bool = false
     @Published var permissionBannerDismissed: Bool = false
 
     private var bubbleDismissWork: DispatchWorkItem?
@@ -117,6 +119,15 @@ final class MiniSkydiveViewModel: ObservableObject {
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
 
+        NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
+            .merge(with: NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification))
+            .sink { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.pollPermissionsAndRecover()
+                }
+            }
+            .store(in: &cancellables)
+
         wireHotkeys()
         refreshPermissions()
     }
@@ -132,8 +143,20 @@ final class MiniSkydiveViewModel: ObservableObject {
         hotkeys.start()
         refreshPermissions()
         proactivelyRequestMicIfNeeded()
+        proactivelyRequestAccessibilityIfNeeded()
         startPermissionWatchdog()
         bootAndConnect()
+    }
+
+    private func proactivelyRequestAccessibilityIfNeeded() {
+        guard driveMode, !AXIsProcessTrusted(), !defaults.bool(forKey: "ms.promptedAccessibilityOnce") else { return }
+        defaults.set(true, forKey: "ms.promptedAccessibilityOnce")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { [weak self] in
+            guard let self, self.driveMode, !AXIsProcessTrusted() else { return }
+            let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+            _ = AXIsProcessTrustedWithOptions(opts)
+            self.refreshPermissions()
+        }
     }
 
     /// On fresh macOS installs (`LSUIElement = true`), proactively activate and trigger the native
@@ -419,7 +442,8 @@ final class MiniSkydiveViewModel: ObservableObject {
         screenCaptureBlocked = !hasScreenPermission || session.screenCapture.permissionDenied
         micCaptureBlocked = liveEnabled && !hasMicPermission
         micSilentWarning = liveEnabled && hasMicPermission && session.micCapture.isDeliveringZeroSilence
-        if !screenCaptureBlocked && !micCaptureBlocked && !micSilentWarning {
+        accessibilityBlocked = driveMode && !hasAccessibilityPermission
+        if !screenCaptureBlocked && !micCaptureBlocked && !micSilentWarning && !accessibilityBlocked {
             permissionBannerDismissed = false
         }
     }

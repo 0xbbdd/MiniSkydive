@@ -26,6 +26,14 @@ def sanitize_api_token(raw: str | None) -> str:
     return sanitize_ascii_field(raw)
 
 
+def _safe_cwd() -> Path | None:
+    """Return `Path.cwd()` or `None` if the process working directory was deleted/unmounted."""
+    try:
+        return Path.cwd()
+    except OSError:
+        return None
+
+
 def _default_user_data_dir() -> Path:
     if sys.platform == "darwin":
         return Path.home() / "Library" / "Application Support" / "Skydive-Agent"
@@ -232,8 +240,10 @@ def load_config(path: str | Path | None = None) -> AppConfig:
             cfg.context.runs_dir = str((base_dir / runs_p).resolve())
     else:
         runs_p = Path(cfg.context.runs_dir).expanduser()
-        if not runs_p.is_absolute() and not os.access(Path.cwd(), os.W_OK):
-            cfg.context.runs_dir = str((_default_user_data_dir() / runs_p).resolve())
+        if not runs_p.is_absolute():
+            cwd = _safe_cwd()
+            if cwd is None or not os.access(cwd, os.W_OK):
+                cfg.context.runs_dir = str((_default_user_data_dir() / runs_p).resolve())
 
     if v := os.environ.get("SKYDIVE_DS_HOST"):
         cfg.server.host = v

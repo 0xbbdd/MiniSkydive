@@ -189,7 +189,14 @@ def _make_win32_click_through(hwnd: int) -> None:
 
 
 class MiniSkydiveWindowsClient:
-    def __init__(self, ws_url: str, *, max_edge: int = 1280, tk_module: Any = None) -> None:
+    def __init__(
+        self,
+        ws_url: str,
+        *,
+        max_edge: int = 1280,
+        tk_module: Any = None,
+        owns_backend: bool = False,
+    ) -> None:
         enable_windows_dpi_awareness()
         if tk_module is None:
             import tkinter as tk_mod
@@ -199,9 +206,12 @@ class MiniSkydiveWindowsClient:
             self.tk = tk_module
         self.ws_url = ws_url
         self.max_edge = max_edge
+        self.owns_backend = bool(owns_backend)
+        self.session_id: str = ""
         self.ui_queue: queue.Queue[tuple[str, Any]] = queue.Queue()
         self.out_queue: asyncio.Queue[tuple[str, Any]] | None = None
         self.net_loop: asyncio.AbstractEventLoop | None = None
+        self._live_state_event: asyncio.Event | None = None
         self.stop_flag = threading.Event()
 
         self.live_on = True
@@ -365,34 +375,124 @@ class MiniSkydiveWindowsClient:
         self.clear_ink()
         self._post_net("json", {"type": "computer.input.nack", "data": {"scope": "user"}})
 
-    def _toggle_mic(self) -> None:
-        self.live_on = not self.live_on
+    def _wake_live_event(self) -> None:
+        ev = self._live_state_event
+        loop = self.net_loop
+        if ev is not None and loop is not None and not loop.is_closed():
+            try:
+                loop.call_soon_threadsafe(ev.set)
+            except Exception:
+                pass
+
+    def _apply_status_badge(self, lbl: str) -> None:
+        self.status_label = lbl
+        self.state_lbl.configure(text=lbl.upper()[:12])
+        low = lbl.lower()
+        is_work = low in ("working", "action", "thinking", "planning", "search", "tool")
+        if is_work:
+            dot_col = "#38BDF8"
+        elif low in ("offline", "reconnecting"):
+            dot_col = "#EF4444"
+        elif low in ("paused", "idle"):
+            dot_col = "#94A3B8"
+        else:
+            dot_col = "#34D399"
+        self.dot_lbl.configure(fg=dot_col)
+        if is_work and not self.task_active:
+            self.task_active = True
+            self.stop_btn.pack(side="right", before=self.entry, padx=(self._sp(4), self._sp(2)), pady=self._sp(9))
+        elif not is_work and self.task_active:
+            self.task_active = False
+            self.stop_btn.pack_forget()
+
+    def _apply_live_state(self, on: bool, *, status_hint: str | None = None) -> None:
+        self.live_on = bool(on)
         self.mic_btn.configure(
             text="🎙 Mic ON" if self.live_on else "🔇 Mic OFF",
             bg="#1D4ED8" if self.live_on else "#334155",
         )
-        self._post_net("json", {"type": "live.start" if self.live_on else "live.stop", "data": {}})
+        if status_hint and not self.task_active:
+            self._apply_status_badge(status_hint)
+        self._wake_live_event()
+
+    def _toggle_mic(self) -> None:
+        new_on = not self.live_on
+        self._apply_live_state(new_on, status_hint="Listening" if new_on else "Paused")
+        self._post_net("json", {"type": "live.start" if new_on else "live.stop", "data": {}})
+
+    def _request_owned_backend_shutdown(self) -> bool:
+        if not self.owns_backend:
+            return False
+        http_base = self._http_base()
+        body = json.dumps({"exclude_session": self.session_id}).encode("utf-8")
+        req = urllib.request.Request(
+            f"{http_base}/v1/shutdown",
+            data=body,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with _NO_PROXY_OPENER.open(req, timeout=1.2) as resp:
+                return int(getattr(resp, "status", 200)) == 200
+        except Exception as exc:
+            print(f"[WIN-QUIT] Backend shutdown notice: {exc}", flush=True)
+            return False
 
     def _quit_app(self) -> None:
         self.stop_flag.set()
+        self._wake_live_event()
+        self._request_owned_backend_shutdown()
         self.root.destroy()
 
     def _http_base(self) -> str:
         base = self.ws_url.replace("wss://", "https://").replace("ws://", "http://")
         return base.split("/v1/")[0].rstrip("/")
 
+    def _push_settings_to_backend(self, payload: dict[str, Any], device_target: str) -> tuple[bool, str]:
+        http_base = self._http_base()
+        try:
+            req1 = urllib.request.Request(
+                f"{http_base}/v1/config",
+                data=json.dumps(payload).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            _NO_PROXY_OPENER.open(req1, timeout=3.0).read()
+            req2 = urllib.request.Request(
+                f"{http_base}/v1/device",
+                data=json.dumps({"device_target": device_target}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            _NO_PROXY_OPENER.open(req2, timeout=3.0).read()
+            return True, ""
+        except Exception as exc:
+            err_msg = f"Saved locally, but local runtime is offline ({http_base}): {exc}"
+            print(f"[WIN-SETTINGS] {err_msg}", flush=True)
+            self.ui_queue.put(("status", "Offline"))
+            self.ui_queue.put(("say", f"Saved locally — local runtime is offline ({http_base}). Please relaunch MiniSkydive."))
+            return False, err_msg
+
     def _open_settings_dialog(self) -> None:
         tk = self.tk
         http_base = self._http_base()
         cfg_data: dict[str, Any] = {}
         dev_data: dict[str, Any] = {}
+        backend_reachable = False
         try:
             with _NO_PROXY_OPENER.open(f"{http_base}/v1/config", timeout=2.0) as r:
                 cfg_data = json.loads(r.read())
             with _NO_PROXY_OPENER.open(f"{http_base}/v1/device", timeout=2.0) as r:
                 dev_data = json.loads(r.read())
+            backend_reachable = True
         except Exception:
-            pass
+            saved_fallback = _load_saved_win_settings()
+            cfg_data = {
+                "url": saved_fallback.get("url", ""),
+                "model": saved_fallback.get("model", ""),
+                "asr": {"mode": saved_fallback.get("asr_mode", "local")},
+            }
+            dev_data = {"configured_target": saved_fallback.get("device_target", "windows")}
 
         sp = self._sp
         win = tk.Toplevel(self.root)
@@ -430,8 +530,20 @@ class MiniSkydiveWindowsClient:
         tk.Radiobutton(tgt_row, text="🪟 Windows Desktop", variable=tgt_var, value="windows", bg="#111622", fg="#F8FAFC", selectcolor="#1E293B").pack(side="left")
         tk.Radiobutton(tgt_row, text="📱 Android Phone (ADB)", variable=tgt_var, value="android", bg="#111622", fg="#F8FAFC", selectcolor="#1E293B").pack(side="left", padx=12)
 
+        status_notice_lbl = tk.Label(
+            win,
+            text="" if backend_reachable else f"⚠ Local runtime is offline ({http_base}). Settings will be saved locally until backend starts.",
+            fg="#FCA5A5",
+            bg="#111622",
+            font=("Segoe UI", 8, "bold"),
+            anchor="w",
+            justify="left",
+            wraplength=sp(460),
+        )
+        status_notice_lbl.pack(fill="x", padx=sp(18), pady=(sp(8), 0))
+
         btn_row = tk.Frame(win, bg="#111622")
-        btn_row.pack(fill="x", padx=18, pady=18)
+        btn_row.pack(fill="x", padx=sp(18), pady=sp(14))
 
         def save_all() -> None:
             clean_url = _clean_ascii_field(url_e.get())
@@ -458,17 +570,15 @@ class MiniSkydiveWindowsClient:
             if clean_asr_key:
                 persist_rec["asr_api_key"] = clean_asr_key
             _save_win_settings(persist_rec)
-            try:
-                req1 = urllib.request.Request(f"{http_base}/v1/config", data=json.dumps(payload).encode(), headers={"Content-Type": "application/json"}, method="POST")
-                _NO_PROXY_OPENER.open(req1, timeout=3.0).read()
-                req2 = urllib.request.Request(f"{http_base}/v1/device", data=json.dumps({"device_target": tgt_var.get()}).encode(), headers={"Content-Type": "application/json"}, method="POST")
-                _NO_PROXY_OPENER.open(req2, timeout=3.0).read()
-            except Exception as exc:
-                print(f"[WIN-SETTINGS] Save failed: {exc}", flush=True)
-            win.destroy()
+            ok, err_msg = self._push_settings_to_backend(payload, tgt_var.get())
+            if ok:
+                win.destroy()
+            else:
+                status_notice_lbl.configure(text=f"⚠ {err_msg}")
 
         tk.Button(btn_row, text="Open Web Mirror", command=lambda: webbrowser.open(f"{http_base}/console"), bg="#1E293B", fg="#E2E8F0", relief="flat", padx=sp(10), pady=sp(5)).pack(side="left")
         tk.Button(btn_row, text="Save & Apply", command=save_all, bg="#0284C7", fg="#FFFFFF", relief="flat", font=("Segoe UI", 9, "bold"), padx=sp(14), pady=sp(5)).pack(side="right")
+        tk.Button(btn_row, text="Close", command=win.destroy, bg="#1E293B", fg="#CBD5E1", relief="flat", padx=sp(10), pady=sp(5)).pack(side="right", padx=(0, sp(8)))
 
         # Auto-fit dialog height/width after packing so High-DPI (125%–200%) never clips bottom buttons
         win.update_idletasks()
@@ -594,16 +704,12 @@ class MiniSkydiveWindowsClient:
             except queue.Empty:
                 break
             if kind == "status":
-                lbl = str(payload)
-                self.state_lbl.configure(text=lbl.upper()[:12])
-                is_work = lbl.lower() in ("working", "action", "thinking")
-                self.dot_lbl.configure(fg="#38BDF8" if is_work else ("#94A3B8" if lbl.lower() == "paused" else "#34D399"))
-                if is_work and not self.task_active:
-                    self.task_active = True
-                    self.stop_btn.pack(side="right", before=self.entry, padx=(self._sp(4), self._sp(2)), pady=self._sp(9))
-                elif not is_work and self.task_active:
-                    self.task_active = False
-                    self.stop_btn.pack_forget()
+                self._apply_status_badge(str(payload))
+            elif kind == "live_state":
+                if isinstance(payload, dict):
+                    self._apply_live_state(bool(payload.get("on", False)), status_hint=payload.get("status_hint"))
+                else:
+                    self._apply_live_state(bool(payload), status_hint="Listening" if payload else "Paused")
             elif kind == "ink":
                 self._apply_ink(payload)
             elif kind == "say":
@@ -675,6 +781,7 @@ class MiniSkydiveWindowsClient:
         _ensure_loopback_no_proxy()
         self.net_loop = asyncio.get_running_loop()
         self.out_queue = asyncio.Queue()
+        self._live_state_event = asyncio.Event()
         seq = 0
         t0 = time.monotonic()
 
@@ -682,7 +789,7 @@ class MiniSkydiveWindowsClient:
             try:
                 await asyncio.to_thread(self._hydrate_saved_settings_to_backend)
                 async with websockets.connect(self.ws_url, max_size=24 * 1024 * 1024) as ws:
-                    self.ui_queue.put(("status", "Listening" if self.live_on else "Idle"))
+                    self.ui_queue.put(("status", "Listening" if self.live_on else "Paused"))
                     await ws.send(json.dumps({
                         "type": "session.create",
                         "id": "win_init",
@@ -692,6 +799,7 @@ class MiniSkydiveWindowsClient:
                             "mode": "drive",
                             "modes": ["drive", "dry-run"],
                             "drive_consent": True,
+                            "live": bool(self.live_on),
                             "capabilities": ["fresh_frame"],
                             "displays": [{
                                 "id": 1,
@@ -704,6 +812,8 @@ class MiniSkydiveWindowsClient:
                     }))
                     if self.live_on:
                         await ws.send(json.dumps({"type": "live.start", "id": "win_live", "ts": 0.0, "data": {}}))
+                    else:
+                        await ws.send(json.dumps({"type": "live.stop", "id": "win_live_stop", "ts": 0.0, "data": {}}))
 
                     latest_sent_frame: dict[str, ScreenFrame | None] = {"frame": None}
 
@@ -721,6 +831,19 @@ class MiniSkydiveWindowsClient:
                         prev_gray: np.ndarray | None = None
                         last_emit = 0.0
                         while not self.stop_flag.is_set():
+                            # When Live is paused, upload at most one silent baseline frame (`change_ratio=0.0`)
+                            # so manual text tasks have an initial screen reference, then suspend passive capture
+                            # until Live is resumed (on-demand `media.frame.request` remains active!).
+                            if not self.live_on and latest_sent_frame["frame"] is not None:
+                                prev_gray = None
+                                assert self._live_state_event is not None
+                                self._live_state_event.clear()
+                                if not self.live_on and not self.stop_flag.is_set():
+                                    try:
+                                        await asyncio.wait_for(self._live_state_event.wait(), timeout=0.5)
+                                    except TimeoutError:
+                                        pass
+                                continue
                             await asyncio.sleep(0.24)
                             try:
                                 frame = await asyncio.to_thread(
@@ -734,9 +857,12 @@ class MiniSkydiveWindowsClient:
                             with Image.open(io.BytesIO(frame.jpeg_bytes)) as im:
                                 gray = np.asarray(im.convert("L").resize((64, 36)), dtype=np.int16)
                             now = time.monotonic()
-                            ratio = _compute_masked_screen_diff(prev_gray, gray)
-                            if prev_gray is not None and ratio < 0.005 and (now - last_emit) < 2.0:
-                                continue
+                            if not self.live_on:
+                                ratio = 0.0
+                            else:
+                                ratio = _compute_masked_screen_diff(prev_gray, gray)
+                                if prev_gray is not None and ratio < 0.005 and (now - last_emit) < 2.0:
+                                    continue
                             prev_gray = gray
                             last_emit = now
                             seq += 1
@@ -759,17 +885,7 @@ class MiniSkydiveWindowsClient:
                             import sounddevice as sd
                         except ImportError:
                             return
-                        audio_q: asyncio.Queue[bytes] = asyncio.Queue(maxsize=48)
                         loop = asyncio.get_running_loop()
-
-                        def cb(indata: Any, _frames: int, _time_info: Any, _status: Any) -> None:
-                            if self.live_on and not self.stop_flag.is_set():
-                                data = bytes(indata)
-                                try:
-                                    loop.call_soon_threadsafe(audio_q.put_nowait, data)
-                                except Exception:
-                                    pass
-
                         aud_seq = 0
                         # Probe compatible Windows WASAPI / DirectSound sample rates cleanly (24kHz -> device default -> 48k -> 44.1k -> 16k)
                         candidate_rates: list[int] = [24000]
@@ -785,30 +901,62 @@ class MiniSkydiveWindowsClient:
                             if r_fallback not in candidate_rates:
                                 candidate_rates.append(r_fallback)
 
-                        opened_rate: int | None = None
-                        last_exc: Exception | None = None
-                        for rate_try in candidate_rates:
-                            try:
-                                blk = max(256, int(round(rate_try * 0.04)))
-                                with sd.RawInputStream(samplerate=rate_try, blocksize=blk, channels=1, dtype="int16", callback=cb):
-                                    opened_rate = rate_try
-                                    while not self.stop_flag.is_set():
-                                        pcm = await audio_q.get()
-                                        if not self.live_on:
-                                            continue
-                                        if opened_rate != 24000:
-                                            pcm = resample_pcm16(pcm, opened_rate, 24000)
-                                        aud_seq += 1
-                                        pkt = MEDIA_HEADER.pack(2, time.monotonic() - t0, aud_seq) + pcm
-                                        await ws.send(pkt)
-                                return
-                            except asyncio.CancelledError:
-                                raise
-                            except Exception as exc:
-                                last_exc = exc
-                        if opened_rate is None:
-                            print(f"[WIN-AUDIO] Microphone stream unavailable: {last_exc}", flush=True)
-                            self.ui_queue.put(("say", "Microphone unavailable — check Windows Privacy → Microphone settings."))
+                        warned_unavailable = False
+                        while not self.stop_flag.is_set():
+                            # Release OS microphone stream completely whenever Live is OFF / paused
+                            if not self.live_on:
+                                assert self._live_state_event is not None
+                                self._live_state_event.clear()
+                                if not self.live_on and not self.stop_flag.is_set():
+                                    try:
+                                        await asyncio.wait_for(self._live_state_event.wait(), timeout=0.5)
+                                    except TimeoutError:
+                                        pass
+                                continue
+
+                            audio_q: asyncio.Queue[bytes] = asyncio.Queue(maxsize=48)
+
+                            def cb(indata: Any, _frames: int, _time_info: Any, _status: Any) -> None:
+                                if self.live_on and not self.stop_flag.is_set():
+                                    data = bytes(indata)
+                                    try:
+                                        loop.call_soon_threadsafe(audio_q.put_nowait, data)
+                                    except Exception:
+                                        pass
+
+                            opened_rate: int | None = None
+                            last_exc: Exception | None = None
+                            for rate_try in candidate_rates:
+                                if not self.live_on or self.stop_flag.is_set():
+                                    break
+                                try:
+                                    blk = max(256, int(round(rate_try * 0.04)))
+                                    with sd.RawInputStream(samplerate=rate_try, blocksize=blk, channels=1, dtype="int16", callback=cb):
+                                        opened_rate = rate_try
+                                        warned_unavailable = False
+                                        while self.live_on and not self.stop_flag.is_set():
+                                            try:
+                                                pcm = await asyncio.wait_for(audio_q.get(), timeout=0.12)
+                                            except TimeoutError:
+                                                continue
+                                            if not self.live_on:
+                                                break
+                                            if opened_rate != 24000:
+                                                pcm = resample_pcm16(pcm, opened_rate, 24000)
+                                            aud_seq += 1
+                                            pkt = MEDIA_HEADER.pack(2, time.monotonic() - t0, aud_seq) + pcm
+                                            await ws.send(pkt)
+                                    break
+                                except asyncio.CancelledError:
+                                    raise
+                                except Exception as exc:
+                                    last_exc = exc
+                            if opened_rate is None and self.live_on and not self.stop_flag.is_set():
+                                if not warned_unavailable:
+                                    warned_unavailable = True
+                                    print(f"[WIN-AUDIO] Microphone stream unavailable: {last_exc}", flush=True)
+                                    self.ui_queue.put(("say", "Microphone unavailable — check Windows Privacy → Microphone settings."))
+                                await asyncio.sleep(2.0)
 
                     tasks = [
                         asyncio.create_task(sender_loop()),
@@ -822,8 +970,18 @@ class MiniSkydiveWindowsClient:
                             msg = json.loads(raw)
                             etype = msg.get("type", "")
                             d = msg.get("data") or {}
-                            if etype == "computer.label.updated":
-                                lbl = d.get("detail") or d.get("label") or "Listening"
+                            if etype == "session.created":
+                                self.session_id = str(d.get("session") or "")
+                            elif etype == "live.state":
+                                on_val = bool(d.get("on", False))
+                                self.live_on = on_val
+                                if self._live_state_event is not None:
+                                    self._live_state_event.set()
+                                self.ui_queue.put(("live_state", {"on": on_val, "status_hint": "Listening" if on_val else "Paused"}))
+                            elif etype == "computer.label.updated":
+                                lbl = d.get("detail") or d.get("label") or ("Listening" if self.live_on else "Paused")
+                                if not self.live_on and str(lbl).lower() in ("idle", "listening"):
+                                    lbl = "Paused"
                                 self.ui_queue.put(("status", lbl))
                             elif etype == "live.activity":
                                 if d.get("active"):
@@ -874,6 +1032,7 @@ class MiniSkydiveWindowsClient:
                                         wire_norm = "right_click " + wire_norm[6:-6].strip()
                                     parsed = parse_action_line(wire_norm)
                                     ok, err = True, None
+                                    t_exec0 = time.perf_counter()
                                     if parsed is not None:
                                         tgt = item.get("target")
                                         f_ref = latest_sent_frame["frame"]
@@ -883,14 +1042,15 @@ class MiniSkydiveWindowsClient:
                                             self.ui_queue.put(("ripple", (rx, ry)))
                                         res = await self.executor.execute(parsed, latest_sent_frame["frame"])
                                         ok, err = res.ok, res.error
-                                    results.append({"cmd_id": cid, "ok": ok, "error": err, "at": time.time()})
+                                    exec_ms = round((time.perf_counter() - t_exec0) * 1000.0, 1)
+                                    results.append({"cmd_id": cid, "ok": ok, "error": err, "exec_ms": exec_ms, "at": time.time()})
                                 await ws.send(json.dumps({"type": "computer.command.results", "data": {"results": results}}))
                     finally:
                         for t in tasks:
                             t.cancel()
                         await asyncio.gather(*tasks, return_exceptions=True)
             except Exception:
-                self.ui_queue.put(("status", "Reconnecting"))
+                self.ui_queue.put(("status", "Offline"))
                 await asyncio.sleep(1.5)
 
     def run(self) -> None:
@@ -906,12 +1066,16 @@ class _HeadlessTkStub:
 
     class _Widget:
         def __init__(self, *_a: Any, **_kw: Any) -> None:
-            self._text = ""
+            self._text = str(_kw.get("text", ""))
+            self.config_kwargs: dict[str, Any] = dict(_kw)
 
         def pack(self, *_a: Any, **_kw: Any) -> None: pass
         def pack_forget(self) -> None: pass
         def bind(self, *_a: Any, **_kw: Any) -> None: pass
-        def configure(self, **_kw: Any) -> None: pass
+        def configure(self, **_kw: Any) -> None:
+            self.config_kwargs.update(_kw)
+            if "text" in _kw:
+                self._text = str(_kw["text"])
         def title(self, *_a: Any) -> None: pass
         def overrideredirect(self, *_a: Any) -> None: pass
         def attributes(self, *_a: Any) -> None: pass
@@ -943,7 +1107,9 @@ class _HeadlessTkStub:
 
         def after(self, ms: int, fn: Any) -> None:
             if not self._stopped:
-                threading.Timer(ms / 1000.0, fn).start()
+                t = threading.Timer(ms / 1000.0, fn)
+                t.daemon = True
+                t.start()
 
         def mainloop(self) -> None:
             while not self._stopped:
@@ -979,10 +1145,16 @@ def main() -> None:
     ap = argparse.ArgumentParser(description="MiniSkydive Native Windows Companion")
     ap.add_argument("--url", default="ws://127.0.0.1:8790/v1/session")
     ap.add_argument("--max-edge", type=int, default=1280)
+    ap.add_argument("--owns-backend", action="store_true", help="Shut down launcher-spawned local backend on Quit if no other sessions are active")
     args = ap.parse_args()
     http_console = args.url.replace("wss://", "https://").replace("ws://", "http://").split("/v1/")[0] + "/console"
     tk_mod, _ = _load_tk_or_fallback(http_console)
-    MiniSkydiveWindowsClient(args.url, max_edge=args.max_edge, tk_module=tk_mod).run()
+    MiniSkydiveWindowsClient(
+        args.url,
+        max_edge=args.max_edge,
+        tk_module=tk_mod,
+        owns_backend=bool(args.owns_backend),
+    ).run()
 
 
 if __name__ == "__main__":

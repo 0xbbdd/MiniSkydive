@@ -14,7 +14,9 @@ import asyncio
 import base64
 import copy
 import json
+import os
 import re
+import signal
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -150,6 +152,11 @@ def _extract_session_id(conn: Request | WebSocket, body: dict[str, Any] | None =
     if isinstance(body, dict) and isinstance(body.get("session_id"), str):
         return body["session_id"]
     return None
+
+
+def _is_loopback_request(req: Request) -> bool:
+    host = (req.client.host if req.client else "") or ""
+    return host in ("127.0.0.1", "::1", "::ffff:127.0.0.1", "localhost", "testclient")
 
 
 def create_app(cfg: AppConfig | None = None, *, runtime: SkyDiveRuntime | None = None) -> Starlette:
@@ -511,11 +518,49 @@ def create_app(cfg: AppConfig | None = None, *, runtime: SkyDiveRuntime | None =
             im.save(buf, format="JPEG", quality=60)
             return Response(buf.getvalue(), media_type="image/jpeg")
 
+    async def shutdown_server(req: Request) -> JSONResponse:
+        if not _is_loopback_request(req):
+            return JSONResponse({"ok": False, "error": "loopback_only"}, status_code=403)
+        try:
+            body = await req.json()
+            if not isinstance(body, dict):
+                body = {}
+        except Exception:
+            body = {}
+        exclude_sid = str(body.get("exclude_session") or "").strip()
+        force = bool(body.get("force", False))
+        other_app = [sid for sid in sessions._app_sessions if sid != exclude_sid]
+        other_api = [sid for sid in sessions._sessions if sid != exclude_sid]
+        if (other_app or other_api) and not force:
+            return JSONResponse(
+                {
+                    "ok": False,
+                    "reason": "other_active_sessions",
+                    "active_app_sessions": len(other_app),
+                    "active_api_sessions": len(other_api),
+                },
+                status_code=409,
+            )
+
+        hook = getattr(app.state, "shutdown_hook", None)
+        if callable(hook):
+            hook()
+        else:
+            def _terminate() -> None:
+                try:
+                    signal.raise_signal(signal.SIGINT)
+                except Exception:
+                    os._exit(0)
+
+            asyncio.get_running_loop().call_later(0.08, _terminate)
+        return JSONResponse({"ok": True, "shutting_down": True})
+
     app = Starlette(
         routes=[
             Route("/console", console_page, methods=["GET"]),
             Route("/phone", console_page, methods=["GET"]),
             Route("/health", health, methods=["GET"]),
+            Route("/v1/shutdown", shutdown_server, methods=["POST"]),
             Route("/v1/device", get_device, methods=["GET"]),
             Route("/v1/device", set_device, methods=["POST"]),
             Route("/v1/device/screenshot.jpg", device_screenshot, methods=["GET"]),
