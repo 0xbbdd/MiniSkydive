@@ -305,7 +305,7 @@ class MiniSkydiveWindowsClient:
         tk.Label(win, text="Speech Recognition (ASR)", fg="#94A3B8", bg="#111622", font=("Segoe UI", 9, "bold"), anchor="w").pack(fill="x", padx=18, pady=(10, 2))
         asr_row = tk.Frame(win, bg="#111622")
         asr_row.pack(fill="x", padx=18)
-        tk.Radiobutton(asr_row, text="Built-in Local (SenseVoice int8)", variable=asr_mode_var, value="local", bg="#111622", fg="#F8FAFC", selectcolor="#1E293B").pack(side="left")
+        tk.Radiobutton(asr_row, text="Local", variable=asr_mode_var, value="local", bg="#111622", fg="#F8FAFC", selectcolor="#1E293B").pack(side="left")
         tk.Radiobutton(asr_row, text="Remote ASR API", variable=asr_mode_var, value="http", bg="#111622", fg="#F8FAFC", selectcolor="#1E293B").pack(side="left", padx=12)
         asr_key_e = add_field("Remote ASR API Key (optional)", "", secret=True)
 

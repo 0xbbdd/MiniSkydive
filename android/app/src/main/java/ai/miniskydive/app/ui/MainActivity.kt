@@ -5,7 +5,6 @@ import ai.miniskydive.app.brain.AppPreferences
 import ai.miniskydive.app.service.FloatingCompanionService
 import ai.miniskydive.app.service.MiniSkydiveAccessibilityService
 import android.Manifest
-import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -38,6 +37,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var accStatusLabel: TextView
     private lateinit var overlayStatusLabel: TextView
     private lateinit var micStatusLabel: TextView
+    private var restrictedTipView: View? = null
 
     private lateinit var llmUrlField: EditText
     private lateinit var llmModelField: EditText
@@ -70,40 +70,41 @@ class MainActivity : AppCompatActivity() {
         }
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(22), dp(18), dp(36))
+            setPadding(dp(18), dp(22), dp(18), dp(116))
         }
 
         val title = TextView(this).apply {
-            text = "MiniSkydive · 手机端"
+            text = "MiniSkydive"
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 23f)
             paint.isFakeBoldText = true
         }
         val subtitle = TextView(this).apply {
-            text = "You Speak, I Act — 内置离线语音识别 (SenseVoice-Small int8) · 无需电脑与 ADB"
+            text = "You Speak, I Act"
             setTextColor(Color.parseColor("#94A3B8"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-            setPadding(0, dp(4), 0, dp(16))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setPadding(0, dp(3), 0, dp(16))
         }
         root.addView(title)
         root.addView(subtitle)
 
         // 1. Permissions Card
-        val permCard = sectionCard("1. 必备系统权限")
+        val permCard = sectionCard("系统权限")
         accStatusLabel = statusTag()
         permCard.addView(
-            permissionRow("无障碍控屏服务", "用于读取当前屏幕并执行点击、滑动与输入", accStatusLabel, "去开启") {
+            permissionRow("无障碍服务", "授权查看当前屏幕并执行触控操作", accStatusLabel, "去开启") {
                 startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
             }
         )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val tipBtn = actionChip("Android 13+ 若无障碍置灰：点此打开应用信息 → 右上角 ⋮ → 允许受限设置") {
+            val tipBtn = actionChip("若开关无法点击：打开应用信息 → 右上角 ⋮ → 允许受限设置") {
                 val intent = Intent(
                     Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                     Uri.parse("package:$packageName")
                 )
                 startActivity(intent)
             }
+            restrictedTipView = tipBtn
             permCard.addView(tipBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
                 bottomMargin = dp(10)
             })
@@ -111,7 +112,7 @@ class MainActivity : AppCompatActivity() {
 
         overlayStatusLabel = statusTag()
         permCard.addView(
-            permissionRow("悬浮窗权限", "用于在任意 App 上方展示悬浮语音胶囊与屏幕画笔", overlayStatusLabel, "去开启") {
+            permissionRow("悬浮窗", "在其他应用上方显示语音胶囊与屏幕标注", overlayStatusLabel, "去开启") {
                 val intent = Intent(
                     Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
                     Uri.parse("package:$packageName")
@@ -122,7 +123,7 @@ class MainActivity : AppCompatActivity() {
 
         micStatusLabel = statusTag()
         permCard.addView(
-            permissionRow("麦克风权限", "用于 7×24 本地实时语音监听与随时打断", micStatusLabel, "去授权") {
+            permissionRow("麦克风", "实时语音输入与随时打断", micStatusLabel, "去授权") {
                 val perms = mutableListOf(Manifest.permission.RECORD_AUDIO)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     perms.add(Manifest.permission.POST_NOTIFICATIONS)
@@ -133,32 +134,32 @@ class MainActivity : AppCompatActivity() {
         root.addView(permCard, cardParams())
 
         // 2. Vision LLM Config Card
-        val llmCard = sectionCard("2. 视觉大模型 API (OpenAI 兼容)")
-        llmUrlField = inputBox("https://api.openai.com/v1")
-        llmModelField = inputBox("gpt-4o / qwen-vl-max / ...")
-        llmKeyField = inputBox("API Key (sk-...)", secret = true)
+        val llmCard = sectionCard("模型配置")
+        llmUrlField = inputBox("https://api.example.com/v1")
+        llmModelField = inputBox("输入视觉模型名称")
+        llmKeyField = inputBox("sk-...", secret = true)
 
-        llmCard.addView(labeledInputRow("Base URL", llmUrlField, withPaste = true))
-        llmCard.addView(labeledInputRow("Model ID", llmModelField, withPaste = true))
-        llmCard.addView(labeledInputRow("LLM Key", llmKeyField, withPaste = true))
+        llmCard.addView(labeledInputRow("Base URL", llmUrlField))
+        llmCard.addView(labeledInputRow("Model", llmModelField))
+        llmCard.addView(labeledInputRow("API Key", llmKeyField))
         root.addView(llmCard, cardParams())
 
-        // 3. Offline & Remote ASR Card
-        val asrCard = sectionCard("3. 语音识别引擎 (ASR)")
+        // 3. Speech Recognition Card
+        val asrCard = sectionCard("语音识别")
         val radioGroup = RadioGroup(this).apply {
             orientation = RadioGroup.VERTICAL
         }
         asrLocalRadio = RadioButton(this).apply {
             id = View.generateViewId()
-            text = "内置离线 SenseVoice-Small int8（免 Key · 零下载 · 永不卡顿）"
+            text = "本地语音识别"
             setTextColor(Color.parseColor("#E2E8F0"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
         }
         asrRemoteRadio = RadioButton(this).apply {
             id = View.generateViewId()
-            text = "远程 OpenAI 兼容 ASR API"
+            text = "自定义语音接口"
             setTextColor(Color.parseColor("#E2E8F0"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
         }
         radioGroup.addView(asrLocalRadio)
         radioGroup.addView(asrRemoteRadio)
@@ -172,9 +173,9 @@ class MainActivity : AppCompatActivity() {
         asrUrlField = inputBox("https://api.siliconflow.cn/v1/audio/transcriptions")
         asrModelField = inputBox("FunAudioLLM/SenseVoiceSmall")
         asrKeyField = inputBox("独立 ASR Key (留空则复用 LLM Key)", secret = true)
-        remoteAsrBox.addView(labeledInputRow("ASR URL", asrUrlField, withPaste = true))
-        remoteAsrBox.addView(labeledInputRow("ASR Model", asrModelField, withPaste = true))
-        remoteAsrBox.addView(labeledInputRow("ASR Key", asrKeyField, withPaste = true))
+        remoteAsrBox.addView(labeledInputRow("ASR URL", asrUrlField))
+        remoteAsrBox.addView(labeledInputRow("ASR Model", asrModelField))
+        remoteAsrBox.addView(labeledInputRow("ASR Key", asrKeyField))
         asrCard.addView(remoteAsrBox)
 
         radioGroup.setOnCheckedChangeListener { _, checkedId ->
@@ -183,12 +184,12 @@ class MainActivity : AppCompatActivity() {
         root.addView(asrCard, cardParams())
 
         // 4. Launch / Stop Buttons
-        val launchBtn = primaryButton("保存配置并启动悬浮胶囊", "#4F46E5", "#06B6D4") {
+        val launchBtn = primaryButton("保存并启动", "#4F46E5", "#06B6D4") {
             saveAndLaunchCompanion()
         }
-        val stopBtn = primaryButton("停止悬浮胶囊", "#1E293B", "#475569") {
+        val stopBtn = primaryButton("停止运行", "#1E293B", "#475569") {
             stopService(Intent(this, FloatingCompanionService::class.java))
-            Toast.makeText(this, "已停止 MiniSkydive 悬浮胶囊", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "已停止运行", Toast.LENGTH_SHORT).show()
         }
         root.addView(launchBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
             topMargin = dp(6)
@@ -218,13 +219,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun collectSettings(): AgentSettings = AgentSettings(
-        llmBaseUrl = llmUrlField.text?.toString()?.trim().orEmpty(),
-        llmModel = llmModelField.text?.toString()?.trim().orEmpty(),
-        llmApiKey = llmKeyField.text?.toString()?.trim().orEmpty(),
+        llmBaseUrl = AppPreferences.sanitizeAsciiField(llmUrlField.text?.toString().orEmpty()),
+        llmModel = AppPreferences.sanitizeAsciiField(llmModelField.text?.toString().orEmpty()),
+        llmApiKey = AppPreferences.sanitizeAsciiField(llmKeyField.text?.toString().orEmpty()),
         asrMode = if (asrRemoteRadio.isChecked) "remote" else "local",
-        asrEndpoint = asrUrlField.text?.toString()?.trim().orEmpty(),
-        asrModel = asrModelField.text?.toString()?.trim().orEmpty(),
-        asrApiKey = asrKeyField.text?.toString()?.trim().orEmpty(),
+        asrEndpoint = AppPreferences.sanitizeAsciiField(asrUrlField.text?.toString().orEmpty()),
+        asrModel = AppPreferences.sanitizeAsciiField(asrModelField.text?.toString().orEmpty()),
+        asrApiKey = AppPreferences.sanitizeAsciiField(asrKeyField.text?.toString().orEmpty()),
     )
 
     private fun saveAndLaunchCompanion() {
@@ -248,7 +249,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun refreshPermissionBadges() {
-        setBadgeState(accStatusLabel, isAccessibilityEnabled())
+        val accOk = isAccessibilityEnabled()
+        setBadgeState(accStatusLabel, accOk)
+        restrictedTipView?.visibility = if (accOk) View.GONE else View.VISIBLE
         setBadgeState(overlayStatusLabel, Settings.canDrawOverlays(this))
         val micOk = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         setBadgeState(micStatusLabel, micOk)
@@ -324,7 +327,7 @@ class MainActivity : AppCompatActivity() {
         return row
     }
 
-    private fun labeledInputRow(label: String, field: EditText, withPaste: Boolean): View {
+    private fun labeledInputRow(label: String, field: EditText): View {
         val wrap = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(0, dp(4), 0, dp(8))
@@ -335,36 +338,7 @@ class MainActivity : AppCompatActivity() {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             setPadding(0, 0, 0, dp(4))
         })
-        val row = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        row.addView(field, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        if (withPaste) {
-            val pasteBtn = TextView(this).apply {
-                text = "粘贴"
-                setTextColor(Color.parseColor("#38BDF8"))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-                paint.isFakeBoldText = true
-                setPadding(dp(12), dp(9), dp(12), dp(9))
-                background = cardDrawable("#1E293B", "#38BDF8", 10f)
-                setOnClickListener {
-                    val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                    val clip = cm.primaryClip?.getItemAt(0)?.coerceToText(this@MainActivity)?.toString()?.trim().orEmpty()
-                    if (clip.isNotEmpty()) {
-                        field.setText(clip)
-                        field.setSelection(clip.length)
-                        Toast.makeText(this@MainActivity, "已粘贴到 $label", Toast.LENGTH_SHORT).show()
-                    } else {
-                        Toast.makeText(this@MainActivity, "剪贴板为空", Toast.LENGTH_SHORT).show()
-                    }
-                }
-            }
-            row.addView(pasteBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                leftMargin = dp(8)
-            })
-        }
-        wrap.addView(row)
+        wrap.addView(field, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         return wrap
     }
 
@@ -378,9 +352,9 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(12), dp(9), dp(12), dp(9))
             background = cardDrawable("#0F172A", "#334155", 10f)
             inputType = if (secret) {
-                InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+                InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             } else {
-                InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+                InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             }
         }
 

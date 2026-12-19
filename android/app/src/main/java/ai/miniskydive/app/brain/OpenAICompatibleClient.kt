@@ -60,9 +60,11 @@ class OpenAICompatibleClient(
         messages: JSONArray,
         onTokenChunk: (String) -> Unit,
     ): String {
-        val url = resolveChatCompletionsUrl(settings.llmBaseUrl)
+        val url = resolveChatCompletionsUrl(AppPreferences.sanitizeAsciiField(settings.llmBaseUrl))
+        val cleanModel = AppPreferences.sanitizeAsciiField(settings.llmModel).ifBlank { "gpt-4o" }
+        val cleanKey = AppPreferences.sanitizeAsciiField(settings.llmApiKey)
         val payload = JSONObject()
-            .put("model", settings.llmModel.ifBlank { "gpt-4o" })
+            .put("model", cleanModel)
             .put("messages", messages)
             .put("stream", true)
             .put("temperature", 0.1)
@@ -74,8 +76,8 @@ class OpenAICompatibleClient(
             .header("Accept", "text/event-stream")
             .post(payload.toString().toRequestBody(JSON_MEDIA))
 
-        if (settings.llmApiKey.isNotBlank()) {
-            reqBuilder.header("Authorization", "Bearer ${settings.llmApiKey.trim()}")
+        if (cleanKey.isNotBlank()) {
+            reqBuilder.header("Authorization", "Bearer $cleanKey")
         }
 
         val call = httpClient.newCall(reqBuilder.build())
@@ -85,8 +87,8 @@ class OpenAICompatibleClient(
         try {
             call.execute().use { resp ->
                 if (!resp.isSuccessful) {
-                    val errBody = resp.body?.string()?.take(260) ?: ""
-                    throw IOException("LLM HTTP ${resp.code}: $errBody")
+                    val errMsg = formatHttpError(resp.code, resp.body?.string())
+                    throw IOException(errMsg)
                 }
                 val body = resp.body ?: throw IOException("Empty LLM response body")
                 val contentType = resp.header("Content-Type")?.lowercase() ?: ""
@@ -127,9 +129,11 @@ class OpenAICompatibleClient(
         settings: AgentSettings,
         messages: JSONArray,
     ): ReflectionDecision {
-        val url = resolveChatCompletionsUrl(settings.llmBaseUrl)
+        val url = resolveChatCompletionsUrl(AppPreferences.sanitizeAsciiField(settings.llmBaseUrl))
+        val cleanModel = AppPreferences.sanitizeAsciiField(settings.llmModel).ifBlank { "gpt-4o" }
+        val cleanKey = AppPreferences.sanitizeAsciiField(settings.llmApiKey)
         val payload = JSONObject()
-            .put("model", settings.llmModel.ifBlank { "gpt-4o" })
+            .put("model", cleanModel)
             .put("messages", messages)
             .put("stream", false)
             .put("temperature", 0.1)
@@ -140,8 +144,8 @@ class OpenAICompatibleClient(
             .header("Content-Type", "application/json")
             .post(payload.toString().toRequestBody(JSON_MEDIA))
 
-        if (settings.llmApiKey.isNotBlank()) {
-            reqBuilder.header("Authorization", "Bearer ${settings.llmApiKey.trim()}")
+        if (cleanKey.isNotBlank()) {
+            reqBuilder.header("Authorization", "Bearer $cleanKey")
         }
 
         val call = httpClient.newCall(reqBuilder.build())
@@ -149,8 +153,8 @@ class OpenAICompatibleClient(
         try {
             call.execute().use { resp ->
                 if (!resp.isSuccessful) {
-                    val errBody = resp.body?.string()?.take(260) ?: ""
-                    throw IOException("Reflect HTTP ${resp.code}: $errBody")
+                    val errMsg = formatHttpError(resp.code, resp.body?.string())
+                    throw IOException(errMsg)
                 }
                 val raw = resp.body?.string() ?: throw IOException("Empty reflection body")
                 val content = extractNonStreamContent(JSONObject(raw))
@@ -311,6 +315,22 @@ class OpenAICompatibleClient(
             } catch (_: Exception) {
                 ReflectionDecision(taskCompleted = false, shouldContinue = false, nextActionPlan = "")
             }
+        }
+
+        fun formatHttpError(code: Int, rawBody: String?): String {
+            val body = rawBody?.trim().orEmpty()
+            if (body.startsWith("{")) {
+                try {
+                    val obj = JSONObject(body)
+                    val msg = obj.optJSONObject("error")?.takeIf { !it.isNull("message") }?.optString("message")
+                        ?: if (!obj.isNull("message")) obj.optString("message") else ""
+                    if (msg.isNotBlank()) {
+                        return msg.trim().take(180)
+                    }
+                } catch (_: Exception) {
+                }
+            }
+            return if (body.isNotEmpty()) "HTTP $code: ${body.take(160)}" else "HTTP $code"
         }
 
         fun buildWavBytes(pcm16le: ByteArray, sampleRate: Int = 16000, channels: Int = 1): ByteArray {

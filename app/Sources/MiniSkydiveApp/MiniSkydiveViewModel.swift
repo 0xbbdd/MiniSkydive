@@ -252,9 +252,22 @@ final class MiniSkydiveViewModel: ObservableObject {
         NSWorkspace.shared.open(url)
     }
 
+    private static func sanitizeASCIIIdentifier(_ raw: String) -> String {
+        let zeroWidth = CharacterSet(charactersIn: "\u{200B}\u{200C}\u{200D}\u{FEFF}")
+        let stripped = raw.components(separatedBy: zeroWidth).joined()
+        let dashChars: [Character] = ["\u{2010}", "\u{2011}", "\u{2012}", "\u{2013}", "\u{2014}", "\u{2015}", "\u{2212}", "\u{FE58}", "\u{FE63}", "\u{FF0D}"]
+        var out = String(stripped.map { dashChars.contains($0) ? "-" : $0 })
+        out = out.replacingOccurrences(of: "：", with: ":").replacingOccurrences(of: "／", with: "/")
+        return out.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     func applyConfig(clearLLMToken: Bool = false, clearASRToken: Bool = false) {
-        let newLLMTok = llmTokenInput.trimmingCharacters(in: .whitespacesAndNewlines)
-        let newASRTok = asrTokenInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        llmBaseURL = Self.sanitizeASCIIIdentifier(llmBaseURL)
+        llmModel = Self.sanitizeASCIIIdentifier(llmModel)
+        asrEndpoint = Self.sanitizeASCIIIdentifier(asrEndpoint)
+        asrModel = Self.sanitizeASCIIIdentifier(asrModel)
+        let newLLMTok = Self.sanitizeASCIIIdentifier(llmTokenInput)
+        let newASRTok = Self.sanitizeASCIIIdentifier(asrTokenInput)
 
         if clearLLMToken {
             KeychainStore.delete(account: llmKeyAccount)
@@ -386,7 +399,10 @@ final class MiniSkydiveViewModel: ObservableObject {
         refreshPermissions()
         guard connection == .connected else { return }
 
-        if !session.screenCapture.isCapturing && Date().timeIntervalSince(lastScreenRetryAt) >= 4.0 {
+        // Only auto-start ScreenCaptureKit when preflight says authorized AND it did not already fail with TCC -3801,
+        // so macOS never repeatedly pops the system Screen Recording modal while the user is opening System Settings.
+        if hasScreenPermission && !session.screenCapture.permissionDenied && !session.screenCapture.isCapturing &&
+            Date().timeIntervalSince(lastScreenRetryAt) >= 4.0 {
             lastScreenRetryAt = Date()
             Task {
                 await session.retryScreenCaptureIfNeeded()

@@ -68,30 +68,25 @@ struct SettingsWindowView: View {
                     .font(.system(.body, design: .monospaced))
                 HStack {
                     SecureField(
-                        vm.hasSavedLLMToken ? "Saved in Keychain (paste to replace)" : "Vision LLM API Key (sk-...)",
+                        vm.hasSavedLLMToken ? "Saved in Keychain (enter to replace)" : "API Key (sk-...)",
                         text: $vm.llmTokenInput
                     )
                     .font(.system(.body, design: .monospaced))
-                    Button("Paste") {
-                        if let clip = NSPasteboard.general.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines), !clip.isEmpty {
-                            vm.llmTokenInput = clip
-                        }
-                    }
                     if vm.hasSavedLLMToken {
                         Button("Clear") { vm.applyConfig(clearLLMToken: true) }
                     }
                 }
             }
 
-            Section("Speech Recognition (ASR)") {
-                Picker("ASR Engine", selection: $vm.asrMode) {
-                    Text("Built-in Local (SenseVoice-Small int8)").tag("local")
-                    Text("Remote OpenAI-Compatible API").tag("http")
+            Section("Speech Recognition") {
+                Picker("Engine", selection: $vm.asrMode) {
+                    Text("Local").tag("local")
+                    Text("Custom API").tag("http")
                 }
                 .pickerStyle(.segmented)
 
                 if vm.asrMode == "local" {
-                    Text("Runs SenseVoice-Small int8 locally on Apple Silicon / CPU (~20 ms partial streaming, zero API key required).")
+                    Text("On-device speech recognition — works offline with no API key required.")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                 } else {
@@ -101,15 +96,10 @@ struct SettingsWindowView: View {
                         .font(.system(.body, design: .monospaced))
                     HStack {
                         SecureField(
-                            vm.hasSavedASRToken ? "Saved in Keychain (paste to replace)" : "Independent ASR API Key",
+                            vm.hasSavedASRToken ? "Saved in Keychain (enter to replace)" : "API Key",
                             text: $vm.asrTokenInput
                         )
                         .font(.system(.body, design: .monospaced))
-                        Button("Paste") {
-                            if let clip = NSPasteboard.general.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines), !clip.isEmpty {
-                                vm.asrTokenInput = clip
-                            }
-                        }
                         if vm.hasSavedASRToken {
                             Button("Clear") { vm.applyConfig(clearASRToken: true) }
                         }

@@ -3,6 +3,7 @@ package ai.miniskydive.app
 import ai.miniskydive.app.brain.ActionCommand
 import ai.miniskydive.app.brain.ActionParser
 import ai.miniskydive.app.brain.AgentSettings
+import ai.miniskydive.app.brain.AppPreferences
 import ai.miniskydive.app.brain.BrainState
 import ai.miniskydive.app.brain.ConversationMemory
 import ai.miniskydive.app.brain.CoordinateMapper
@@ -150,6 +151,11 @@ class SkydiveMobileBrainTest {
 
     @Test
     fun testWavEncodingUrlResolutionAndLiveSseCancel() {
+        assertEquals("my-vision-model", AppPreferences.sanitizeAsciiField("my–vision—model\u200B"))
+        assertEquals(
+            "Model not found",
+            OpenAICompatibleClient.formatHttpError(400, "{\"error\":{\"message\":\"Model not found\"}}")
+        )
         assertEquals(
             "https://api.example.com/v1/chat/completions",
             OpenAICompatibleClient.resolveChatCompletionsUrl("https://api.example.com")

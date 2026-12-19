@@ -16,7 +16,6 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -314,7 +313,7 @@ class FloatingCompanionService : Service(), ExecutorBridge {
             background = roundedBg("#F2111827", "#38BDF8", radiusDp = 16f, strokeDp = 1.2f)
         }
         val input = EditText(this).apply {
-            hint = "输入或粘贴指令…"
+            hint = "输入指令…"
             setHintTextColor(Color.parseColor("#94A3B8"))
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
@@ -324,14 +323,6 @@ class FloatingCompanionService : Service(), ExecutorBridge {
         promptInput = input
         box.addView(input, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
 
-        val pasteBtn = pillIconButton("粘贴") {
-            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            val txt = cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()?.trim().orEmpty()
-            if (txt.isNotEmpty()) {
-                input.setText(txt)
-                input.setSelection(txt.length)
-            }
-        }
         val sendBtn = pillIconButton("发送") {
             val txt = input.text?.toString()?.trim().orEmpty()
             if (txt.isNotEmpty()) {
@@ -341,7 +332,6 @@ class FloatingCompanionService : Service(), ExecutorBridge {
                 brain.onUserUtterance(txt, isPartial = false)
             }
         }
-        box.addView(pasteBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(6) })
         box.addView(sendBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(6) })
         return box
     }

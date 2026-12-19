@@ -33,6 +33,12 @@ from .console_ui import CONSOLE_HTML
 from .skydive_session import SkydiveAppSession
 
 _SAFE_SID_RE = re.compile(r"[^A-Za-z0-9._-]+")
+_UNICODE_DASH_RE = re.compile(r"[\u2010-\u2015\u2212\ufe58\ufe63\uff0d]")
+_ZERO_WIDTH_RE = re.compile(r"[\u200b-\u200d\ufeff]")
+
+
+def _clean_ascii_field(raw: str) -> str:
+    return _UNICODE_DASH_RE.sub("-", _ZERO_WIDTH_RE.sub("", raw)).replace("：", ":").replace("／", "/").strip()
 
 
 def _sanitize_session_id(raw: str | None) -> str | None:
@@ -233,16 +239,16 @@ def create_app(cfg: AppConfig | None = None, *, runtime: SkyDiveRuntime | None =
         for r in all_rts:
             if isinstance(llm_in.get("dialect"), str) and llm_in["dialect"].strip():
                 r.cfg.llm.dialect = llm_in["dialect"].strip()
-            if isinstance(llm_in.get("base_url"), str) and llm_in["base_url"].strip():
-                r.cfg.llm.base_url = llm_in["base_url"].strip().rstrip("/")
+            if isinstance(llm_in.get("base_url"), str) and _clean_ascii_field(llm_in["base_url"]):
+                r.cfg.llm.base_url = _clean_ascii_field(llm_in["base_url"]).rstrip("/")
                 if hasattr(r.llm, "_dedup_checked"):
                     r.llm._dedup_checked = False  # type: ignore[attr-defined]
                     r.llm._dedup_enabled = False  # type: ignore[attr-defined]
                     r.llm._uploaded_img_keys.clear()  # type: ignore[attr-defined]
-            if isinstance(llm_in.get("model"), str) and llm_in["model"].strip():
-                r.cfg.llm.model = llm_in["model"].strip()
+            if isinstance(llm_in.get("model"), str) and _clean_ascii_field(llm_in["model"]):
+                r.cfg.llm.model = _clean_ascii_field(llm_in["model"])
             if isinstance(llm_in.get("api_key"), str):
-                val = llm_in["api_key"].strip()
+                val = _clean_ascii_field(llm_in["api_key"])
                 r.cfg.llm.api_key_value = val
                 r.cfg.llm.api_key_cleared = val == ""
             if isinstance(asr_in.get("mode"), str) and asr_in["mode"].strip():

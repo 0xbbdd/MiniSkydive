@@ -342,8 +342,8 @@ struct FloatingCompanionView: View {
     private var permissionWarningStrip: some View {
         let needScreen = vm.screenCaptureBlocked
         let msg = needScreen
-            ? "Screen Recording inactive (only wallpaper visible): toggle MiniSkydive OFF → ON in System Settings, then Relaunch."
-            : "Microphone inactive: toggle MiniSkydive OFF → ON in System Settings → Microphone, then Relaunch."
+            ? "Screen Recording permission required — enable MiniSkydive in System Settings, then Relaunch."
+            : "Microphone permission required — enable MiniSkydive in System Settings, then Relaunch."
 
         return HStack(spacing: 10) {
             Image(systemName: "exclamationmark.triangle.fill")
@@ -352,9 +352,9 @@ struct FloatingCompanionView: View {
             Text(msg)
                 .font(.system(size: 11.5, weight: .medium))
                 .foregroundStyle(.primary)
-                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 4)
-            Button(needScreen ? "Screen Settings" : "Mic Settings") {
+            Button("Settings") {
                 if needScreen {
                     vm.requestScreenPermission()
                 } else {
@@ -531,16 +531,9 @@ struct FloatingCompanionView: View {
                 GridRow {
                     Text("LLM Key").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
                     HStack(spacing: 6) {
-                        SecureField(vm.hasSavedLLMToken ? "Saved (paste to replace)" : "sk-...", text: $vm.llmTokenInput)
+                        SecureField(vm.hasSavedLLMToken ? "Saved (enter to replace)" : "sk-...", text: $vm.llmTokenInput)
                             .textFieldStyle(.roundedBorder)
                             .font(.system(size: 11.5, design: .monospaced))
-                        Button("Paste") {
-                            if let clip = NSPasteboard.general.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines), !clip.isEmpty {
-                                vm.llmTokenInput = clip
-                            }
-                        }
-                        .font(.system(size: 10.5, weight: .medium))
-                        .controlSize(.small)
                         if vm.hasSavedLLMToken {
                             Image(systemName: "checkmark.circle.fill")
                                 .font(.system(size: 11))
@@ -576,7 +569,7 @@ struct FloatingCompanionView: View {
                     Image(systemName: "waveform.circle.fill")
                         .font(.system(size: 12))
                         .foregroundStyle(MSDesign.emerald)
-                    Text("SenseVoice-Small int8 · On-device streaming (~20ms, no API key needed)")
+                    Text("On-device speech recognition")
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                 }
@@ -597,16 +590,9 @@ struct FloatingCompanionView: View {
                     GridRow {
                         Text("ASR Key").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
                         HStack(spacing: 6) {
-                            SecureField(vm.hasSavedASRToken ? "Saved (paste to replace)" : "sk-... (independent ASR key)", text: $vm.asrTokenInput)
+                            SecureField(vm.hasSavedASRToken ? "Saved (enter to replace)" : "sk-...", text: $vm.asrTokenInput)
                                 .textFieldStyle(.roundedBorder)
                                 .font(.system(size: 11.5, design: .monospaced))
-                            Button("Paste") {
-                                if let clip = NSPasteboard.general.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines), !clip.isEmpty {
-                                    vm.asrTokenInput = clip
-                                }
-                            }
-                            .font(.system(size: 10.5, weight: .medium))
-                            .controlSize(.small)
                             if vm.hasSavedASRToken {
                                 Image(systemName: "checkmark.circle.fill")
                                     .font(.system(size: 11))

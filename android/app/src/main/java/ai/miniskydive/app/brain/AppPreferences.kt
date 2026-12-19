@@ -20,29 +20,44 @@ class AppPreferences(context: Context) {
         context.applicationContext.getSharedPreferences("miniskydive_prefs", Context.MODE_PRIVATE)
 
     fun load(): AgentSettings = AgentSettings(
-        llmBaseUrl = prefs.getString("llm_base_url", "https://api.openai.com/v1") ?: "https://api.openai.com/v1",
-        llmModel = prefs.getString("llm_model", "gpt-4o") ?: "gpt-4o",
-        llmApiKey = prefs.getString("llm_api_key", "") ?: "",
+        llmBaseUrl = sanitizeAsciiField(prefs.getString("llm_base_url", "https://api.openai.com/v1") ?: "https://api.openai.com/v1"),
+        llmModel = sanitizeAsciiField(prefs.getString("llm_model", "gpt-4o") ?: "gpt-4o"),
+        llmApiKey = sanitizeAsciiField(prefs.getString("llm_api_key", "") ?: ""),
         asrMode = prefs.getString("asr_mode", "local") ?: "local",
-        asrEndpoint = prefs.getString("asr_endpoint", "https://api.siliconflow.cn/v1/audio/transcriptions")
-            ?: "https://api.siliconflow.cn/v1/audio/transcriptions",
-        asrModel = prefs.getString("asr_model", "FunAudioLLM/SenseVoiceSmall") ?: "FunAudioLLM/SenseVoiceSmall",
-        asrApiKey = prefs.getString("asr_api_key", "") ?: "",
+        asrEndpoint = sanitizeAsciiField(
+            prefs.getString("asr_endpoint", "https://api.siliconflow.cn/v1/audio/transcriptions")
+                ?: "https://api.siliconflow.cn/v1/audio/transcriptions"
+        ),
+        asrModel = sanitizeAsciiField(prefs.getString("asr_model", "FunAudioLLM/SenseVoiceSmall") ?: "FunAudioLLM/SenseVoiceSmall"),
+        asrApiKey = sanitizeAsciiField(prefs.getString("asr_api_key", "") ?: ""),
         earlyActionOnPartial = prefs.getBoolean("early_action_on_partial", true),
         maxSteps = prefs.getInt("max_steps", 24),
     )
 
     fun save(s: AgentSettings) {
         prefs.edit()
-            .putString("llm_base_url", s.llmBaseUrl.trim().trimEnd('/'))
-            .putString("llm_model", s.llmModel.trim())
-            .putString("llm_api_key", s.llmApiKey.trim())
+            .putString("llm_base_url", sanitizeAsciiField(s.llmBaseUrl).trimEnd('/'))
+            .putString("llm_model", sanitizeAsciiField(s.llmModel))
+            .putString("llm_api_key", sanitizeAsciiField(s.llmApiKey))
             .putString("asr_mode", s.asrMode.trim())
-            .putString("asr_endpoint", s.asrEndpoint.trim())
-            .putString("asr_model", s.asrModel.trim())
-            .putString("asr_api_key", s.asrApiKey.trim())
+            .putString("asr_endpoint", sanitizeAsciiField(s.asrEndpoint))
+            .putString("asr_model", sanitizeAsciiField(s.asrModel))
+            .putString("asr_api_key", sanitizeAsciiField(s.asrApiKey))
             .putBoolean("early_action_on_partial", s.earlyActionOnPartial)
             .putInt("max_steps", s.maxSteps.coerceIn(2, 48))
             .apply()
+    }
+
+    companion object {
+        private val UNICODE_DASHES = Regex("[\\u2010-\\u2015\\u2212\\uFE58\\uFE63\\uFF0D]")
+        private val ZERO_WIDTH = Regex("[\\u200B-\\u200D\\uFEFF]")
+
+        /** Convert Chinese/mobile IME smart dashes (`–`, `—`, `－`) to ASCII `-` and strip zero-width chars. */
+        fun sanitizeAsciiField(raw: String): String =
+            raw.replace(ZERO_WIDTH, "")
+                .replace(UNICODE_DASHES, "-")
+                .replace('：', ':')
+                .replace('／', '/')
+                .trim()
     }
 }
