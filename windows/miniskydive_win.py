@@ -542,9 +542,10 @@ class MiniSkydiveWindowsClient:
             except queue.Empty:
                 break
             if kind == "status":
-                lbl = str(payload)
+                label, detail = payload if isinstance(payload, tuple) else (str(payload), None)
+                lbl = detail or label
                 self.state_lbl.configure(text=lbl.upper()[:12])
-                is_work = lbl.lower() in ("working", "action", "thinking")
+                is_work = label.lower() in ("working", "action", "thinking")
                 self.dot_lbl.configure(fg="#38BDF8" if is_work else ("#94A3B8" if lbl.lower() == "paused" else "#34D399"))
                 if is_work and not self.task_active:
                     self.task_active = True
@@ -771,8 +772,9 @@ class MiniSkydiveWindowsClient:
                             etype = msg.get("type", "")
                             d = msg.get("data") or {}
                             if etype == "computer.label.updated":
-                                lbl = d.get("detail") or d.get("label") or "Listening"
-                                self.ui_queue.put(("status", lbl))
+                                label = str(d.get("label") or "Listening")
+                                detail = str(d["detail"]) if d.get("detail") else None
+                                self.ui_queue.put(("status", (label, detail)))
                             elif etype == "live.activity":
                                 if d.get("active"):
                                     self.ui_queue.put(("status", "Hearing"))
