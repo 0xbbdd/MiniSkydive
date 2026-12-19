@@ -94,6 +94,8 @@ struct FloatingCompanionView: View {
         VStack(alignment: .center, spacing: 10) {
             if let note = vm.connectionNote, vm.connection != .connected {
                 connectionStrip(note)
+            } else if vm.connection == .connected, vm.screenCaptureBlocked || vm.micCaptureBlocked {
+                permissionWarningStrip
             }
 
             if let b = vm.bubble, !b.usesScreenCaption {
@@ -335,6 +337,43 @@ struct FloatingCompanionView: View {
         .padding(.vertical, 10)
         .frame(width: barWidth)
         .background(drawerSurface(stroke: MSDesign.amber.opacity(0.65)))
+    }
+
+    private var permissionWarningStrip: some View {
+        let needScreen = vm.screenCaptureBlocked
+        let msg = needScreen
+            ? "Screen Recording inactive (only wallpaper visible): toggle MiniSkydive OFF → ON in System Settings, then Relaunch."
+            : "Microphone inactive: toggle MiniSkydive OFF → ON in System Settings → Microphone, then Relaunch."
+
+        return HStack(spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 13))
+                .foregroundStyle(MSDesign.amber)
+            Text(msg)
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(.primary)
+                .lineLimit(2)
+            Spacer(minLength: 4)
+            Button(needScreen ? "Screen Settings" : "Mic Settings") {
+                if needScreen {
+                    vm.requestScreenPermission()
+                } else {
+                    vm.requestMicPermission()
+                    if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone") {
+                        NSWorkspace.shared.open(url)
+                    }
+                }
+            }
+            .buttonStyle(MSSecondaryButtonStyle())
+            Button("Relaunch") {
+                vm.relaunchApp()
+            }
+            .buttonStyle(MSPrimaryButtonStyle())
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .frame(width: barWidth)
+        .background(drawerSurface(stroke: MSDesign.amber.opacity(0.75)))
     }
 
     // MARK: - Live Transcript / Assistant Reply Card

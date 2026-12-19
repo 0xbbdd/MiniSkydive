@@ -56,11 +56,27 @@ if [ -x "$ROOT/.venv/bin/python" ]; then
   fi
 fi
 
-# Optionally bundle SenseVoice-Small int8 offline weights when SKYDIVE_BUNDLE_SENSEVOICE=1
+# Bundle SenseVoice-Small int8 offline weights BY DEFAULT (`SKYDIVE_BUNDLE_SENSEVOICE=1`)
+# so any clean Mac detects & transcribes speech offline in ~20ms with ZERO HuggingFace download or hang!
 SENSEVOICE_CACHE="$HOME/Library/Application Support/Skydive-Agent/models/sensevoice"
-if [ "${SKYDIVE_BUNDLE_SENSEVOICE:-0}" = "1" ] && [ -f "$SENSEVOICE_CACHE/model.int8.onnx" ]; then
-  mkdir -p "$BACKEND_DIR/models/sensevoice"
-  cp "$SENSEVOICE_CACHE/model.int8.onnx" "$SENSEVOICE_CACHE/tokens.txt" "$BACKEND_DIR/models/sensevoice/"
+BUILD_SV_CACHE="$CACHE_DIR/sensevoice"
+if [ "${SKYDIVE_BUNDLE_SENSEVOICE:-1}" = "1" ]; then
+  mkdir -p "$BACKEND_DIR/models/sensevoice" "$BUILD_SV_CACHE"
+  for fname in tokens.txt model.int8.onnx; do
+    if [ -s "$SENSEVOICE_CACHE/$fname" ]; then
+      cp "$SENSEVOICE_CACHE/$fname" "$BACKEND_DIR/models/sensevoice/$fname"
+    elif [ -s "$BUILD_SV_CACHE/$fname" ]; then
+      cp "$BUILD_SV_CACHE/$fname" "$BACKEND_DIR/models/sensevoice/$fname"
+    else
+      echo "    Fetching SenseVoice-Small ($fname) into build cache..."
+      curl -fL --retry 3 -o "$BUILD_SV_CACHE/$fname.part" \
+        "https://hf-mirror.com/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/$fname" \
+        || curl -fL --retry 3 -o "$BUILD_SV_CACHE/$fname.part" \
+        "https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/$fname"
+      mv "$BUILD_SV_CACHE/$fname.part" "$BUILD_SV_CACHE/$fname"
+      cp "$BUILD_SV_CACHE/$fname" "$BACKEND_DIR/models/sensevoice/$fname"
+    fi
+  done
 fi
 
 # Fetch relocatable python-build-standalone tarball once (cached in ~/.cache/miniskydive-build)
@@ -148,6 +164,11 @@ else
 fi
 codesign --verify --deep --strict "$DEST_APP"
 plutil -lint "$DEST_APP/Contents/Info.plist" >/dev/null
+test -s "$BACKEND_DIR/models/silero_vad.onnx"
+if [ "${SKYDIVE_BUNDLE_SENSEVOICE:-1}" = "1" ]; then
+  test -s "$BACKEND_DIR/models/sensevoice/model.int8.onnx"
+  test -s "$BACKEND_DIR/models/sensevoice/tokens.txt"
+fi
 
 # Standard macOS DMG layout: App + Applications symlink + Quick Start note
 ln -s /Applications "$DMG_ROOT/Applications"

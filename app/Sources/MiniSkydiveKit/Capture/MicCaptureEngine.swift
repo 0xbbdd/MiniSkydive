@@ -11,6 +11,7 @@ public final class MicCaptureEngine {
     public var isMuted: Bool = false
     public var echoCancellation: Bool = true
     public private(set) var voiceProcessingActive: Bool = false
+    public private(set) var isDeliveringZeroSilence: Bool = false
 
     private let engine = AVAudioEngine()
     private let targetFormat: AVAudioFormat
@@ -18,6 +19,7 @@ public final class MicCaptureEngine {
     private var monoSourceFormat: AVAudioFormat?
     private var activeInputFormat: AVAudioFormat?
     private var isRequestingPermission: Bool = false
+    private var consecutiveZeroBuffers: Int = 0
     private let lock = NSLock()
 
     public init() {
@@ -100,6 +102,8 @@ public final class MicCaptureEngine {
             engine.prepare()
             try engine.start()
             isRunning = true
+            consecutiveZeroBuffers = 0
+            isDeliveringZeroSilence = false
             lock.unlock()
         } catch {
             inputNode.removeTap(onBus: 0)
@@ -191,6 +195,18 @@ public final class MicCaptureEngine {
         for i in 0..<sampleCount {
             let s = Double(channelPtr[i]) / 32768.0
             sumSq += s * s
+        }
+        if sumSq == 0 {
+            consecutiveZeroBuffers += 1
+            if consecutiveZeroBuffers == 75 {
+                isDeliveringZeroSilence = true
+                onError?("Microphone is muted by macOS Privacy — toggle MiniSkydive OFF → ON in System Settings → Microphone, then Relaunch")
+            }
+        } else {
+            consecutiveZeroBuffers = 0
+            if isDeliveringZeroSilence {
+                isDeliveringZeroSilence = false
+            }
         }
         let rms = sqrt(sumSq / Double(max(1, sampleCount)))
         // Boost gently into visual 0...1 range

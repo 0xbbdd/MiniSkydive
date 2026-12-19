@@ -82,8 +82,12 @@ final class MiniSkydiveViewModel: ObservableObject {
     @Published var hasScreenPermission: Bool = false
     @Published var hasAccessibilityPermission: Bool = false
     @Published var hasMicPermission: Bool = false
+    @Published var screenCaptureBlocked: Bool = false
+    @Published var micCaptureBlocked: Bool = false
 
     private var bubbleDismissWork: DispatchWorkItem?
+    private var permissionTimer: Timer?
+    private var lastScreenRetryAt: Date = .distantPast
     private var cancellables = Set<AnyCancellable>()
     var onToggleBarRequested: (() -> Void)?
 
@@ -124,10 +128,13 @@ final class MiniSkydiveViewModel: ObservableObject {
         overlay.setVisibleToCapture(letModelSeeOwnWindow)
         hotkeys.start()
         refreshPermissions()
+        startPermissionWatchdog()
         bootAndConnect()
     }
 
     func shutdown() {
+        permissionTimer?.invalidate()
+        permissionTimer = nil
         hotkeys.stop()
         session.disconnect()
         brainLauncher.stopIfOwned()
@@ -362,6 +369,43 @@ final class MiniSkydiveViewModel: ObservableObject {
         hasScreenPermission = CGPreflightScreenCaptureAccess()
         hasAccessibilityPermission = AXIsProcessTrusted()
         hasMicPermission = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
+        screenCaptureBlocked = !hasScreenPermission || session.screenCapture.permissionDenied
+        micCaptureBlocked = liveEnabled && (!hasMicPermission || session.micCapture.isDeliveringZeroSilence)
+    }
+
+    private func startPermissionWatchdog() {
+        permissionTimer?.invalidate()
+        permissionTimer = Timer.scheduledTimer(withTimeInterval: 2.5, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                self?.pollPermissionsAndRecover()
+            }
+        }
+    }
+
+    private func pollPermissionsAndRecover() {
+        refreshPermissions()
+        guard connection == .connected else { return }
+
+        if !session.screenCapture.isCapturing && Date().timeIntervalSince(lastScreenRetryAt) >= 4.0 {
+            lastScreenRetryAt = Date()
+            Task {
+                await session.retryScreenCaptureIfNeeded()
+                await MainActor.run { self.refreshPermissions() }
+            }
+        }
+        if liveEnabled && hasMicPermission && !session.micCapture.isRunning {
+            session.micCapture.start()
+        }
+    }
+
+    func relaunchApp() {
+        let bundlePath = Bundle.main.bundleURL.path
+        shutdown()
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/bin/sh")
+        proc.arguments = ["-c", "sleep 0.35 && /usr/bin/open -n \"$1\"", "--", bundlePath]
+        try? proc.run()
+        NSApp.terminate(nil)
     }
 
     func requestScreenPermission() {
@@ -526,6 +570,11 @@ extension MiniSkydiveViewModel: SkydiveSessionDelegate {
 
     nonisolated func sessionDidReceiveError(code: String, message: String) {
         Task { @MainActor in
+            self.refreshPermissions()
+            if code == "screen" || code == "mic" {
+                // Keep the compact permission strip visible rather than spamming transient toast bubbles
+                return
+            }
             self.presentBubble(
                 LiveBubble(text: "[\(code)] \(message)", isTranscript: false, isFinal: true, usesScreenCaption: false),
                 autoDismissAfter: 9.0
