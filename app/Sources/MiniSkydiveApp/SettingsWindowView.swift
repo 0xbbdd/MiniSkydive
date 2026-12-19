@@ -1,3 +1,4 @@
+import AppKit
 import MiniSkydiveKit
 import SwiftUI
 
@@ -71,6 +72,11 @@ struct SettingsWindowView: View {
                         text: $vm.llmTokenInput
                     )
                     .font(.system(.body, design: .monospaced))
+                    Button("Paste") {
+                        if let clip = NSPasteboard.general.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines), !clip.isEmpty {
+                            vm.llmTokenInput = clip
+                        }
+                    }
                     if vm.hasSavedLLMToken {
                         Button("Clear") { vm.applyConfig(clearLLMToken: true) }
                     }
@@ -99,6 +105,11 @@ struct SettingsWindowView: View {
                             text: $vm.asrTokenInput
                         )
                         .font(.system(.body, design: .monospaced))
+                        Button("Paste") {
+                            if let clip = NSPasteboard.general.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines), !clip.isEmpty {
+                                vm.asrTokenInput = clip
+                            }
+                        }
                         if vm.hasSavedASRToken {
                             Button("Clear") { vm.applyConfig(clearASRToken: true) }
                         }

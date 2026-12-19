@@ -495,6 +495,13 @@ struct FloatingCompanionView: View {
                         SecureField(vm.hasSavedLLMToken ? "Saved (paste to replace)" : "sk-...", text: $vm.llmTokenInput)
                             .textFieldStyle(.roundedBorder)
                             .font(.system(size: 11.5, design: .monospaced))
+                        Button("Paste") {
+                            if let clip = NSPasteboard.general.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines), !clip.isEmpty {
+                                vm.llmTokenInput = clip
+                            }
+                        }
+                        .font(.system(size: 10.5, weight: .medium))
+                        .controlSize(.small)
                         if vm.hasSavedLLMToken {
                             Image(systemName: "checkmark.circle.fill")
                                 .font(.system(size: 11))
@@ -554,6 +561,13 @@ struct FloatingCompanionView: View {
                             SecureField(vm.hasSavedASRToken ? "Saved (paste to replace)" : "sk-... (independent ASR key)", text: $vm.asrTokenInput)
                                 .textFieldStyle(.roundedBorder)
                                 .font(.system(size: 11.5, design: .monospaced))
+                            Button("Paste") {
+                                if let clip = NSPasteboard.general.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines), !clip.isEmpty {
+                                    vm.asrTokenInput = clip
+                                }
+                            }
+                            .font(.system(size: 10.5, weight: .medium))
+                            .controlSize(.small)
                             if vm.hasSavedASRToken {
                                 Image(systemName: "checkmark.circle.fill")
                                     .font(.system(size: 11))
