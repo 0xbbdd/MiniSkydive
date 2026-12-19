@@ -201,6 +201,11 @@ public final class BrainLauncher {
             env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:\(basePath)"
             env["PYTHONUNBUFFERED"] = "1"
             env["PYTHONDONTWRITEBYTECODE"] = "1"
+            env["PYTHONUTF8"] = "1"
+            env["PYTHONIOENCODING"] = "utf-8"
+            if (env["LANG"] ?? "").isEmpty {
+                env["LANG"] = "en_US.UTF-8"
+            }
             for (k, v) in extraEnv where !v.isEmpty {
                 env[k] = v
             }

@@ -27,7 +27,7 @@ from starlette.websockets import WebSocket, WebSocketDisconnect
 from ..actions.android_executor import list_android_devices
 from ..actions.executor import check_platform_permissions, normalize_device_target
 from ..agent.runtime import SkyDiveRuntime
-from ..config import AppConfig
+from ..config import AppConfig, sanitize_ascii_field
 from ..context.history_store import HistoryStore
 from .console_ui import CONSOLE_HTML
 from .skydive_session import SkydiveAppSession
@@ -38,7 +38,7 @@ _ZERO_WIDTH_RE = re.compile(r"[\u200b-\u200d\ufeff]")
 
 
 def _clean_ascii_field(raw: str) -> str:
-    return _UNICODE_DASH_RE.sub("-", _ZERO_WIDTH_RE.sub("", raw)).replace("：", ":").replace("／", "/").strip()
+    return sanitize_ascii_field(raw)
 
 
 def _sanitize_session_id(raw: str | None) -> str | None:

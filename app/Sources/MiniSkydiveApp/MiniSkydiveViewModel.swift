@@ -190,10 +190,16 @@ final class MiniSkydiveViewModel: ObservableObject {
             env["SKYDIVE_ASR_MODEL"] = savedASRModel
         }
         if let llmTok = KeychainStore.load(account: llmKeyAccount) {
-            env["SKYDIVE_API_TOKEN"] = llmTok
+            let cleanTok = Self.sanitizeASCIIIdentifier(llmTok)
+            if !cleanTok.isEmpty {
+                env["SKYDIVE_API_TOKEN"] = cleanTok
+            }
         }
         if let asrTok = KeychainStore.load(account: asrKeyAccount) {
-            env["SKYDIVE_ASR_TOKEN"] = asrTok
+            let cleanAsrTok = Self.sanitizeASCIIIdentifier(asrTok)
+            if !cleanAsrTok.isEmpty {
+                env["SKYDIVE_ASR_TOKEN"] = cleanAsrTok
+            }
         }
 
         Task {
@@ -280,12 +286,12 @@ final class MiniSkydiveViewModel: ObservableObject {
     }
 
     private static func sanitizeASCIIIdentifier(_ raw: String) -> String {
-        let zeroWidth = CharacterSet(charactersIn: "\u{200B}\u{200C}\u{200D}\u{FEFF}")
-        let stripped = raw.components(separatedBy: zeroWidth).joined()
-        let dashChars: [Character] = ["\u{2010}", "\u{2011}", "\u{2012}", "\u{2013}", "\u{2014}", "\u{2015}", "\u{2212}", "\u{FE58}", "\u{FE63}", "\u{FF0D}"]
-        var out = String(stripped.map { dashChars.contains($0) ? "-" : $0 })
-        out = out.replacingOccurrences(of: "：", with: ":").replacingOccurrences(of: "／", with: "/")
-        return out.trimmingCharacters(in: .whitespacesAndNewlines)
+        let dashChars: Set<Character> = ["\u{2010}", "\u{2011}", "\u{2012}", "\u{2013}", "\u{2014}", "\u{2015}", "\u{2212}", "\u{FE58}", "\u{FE63}", "\u{FF0D}"]
+        var normalized = String(raw.map { dashChars.contains($0) ? "-" : $0 })
+        normalized = normalized.replacingOccurrences(of: "：", with: ":").replacingOccurrences(of: "／", with: "/")
+        // Strip whitespace, zero-width chars, and stray macOS Option-key characters (e.g. Option+S -> 'ß' \xdf)
+        let scalars = normalized.unicodeScalars.filter { $0.value >= 0x21 && $0.value <= 0x7E }
+        return String(String.UnicodeScalarView(scalars))
     }
 
     func applyConfig(clearLLMToken: Bool = false, clearASRToken: Bool = false) {
@@ -661,8 +667,9 @@ extension MiniSkydiveViewModel: SkydiveSessionDelegate {
                 // Keep the compact permission strip visible rather than spamming transient toast bubbles
                 return
             }
+            let cleanMsg = message.trimmingCharacters(in: .whitespacesAndNewlines)
             self.presentBubble(
-                LiveBubble(text: "[\(code)] \(message)", isTranscript: false, isFinal: true, usesScreenCaption: false),
+                LiveBubble(text: cleanMsg.isEmpty ? "Request failed" : cleanMsg, isTranscript: false, isFinal: true, usesScreenCaption: false),
                 autoDismissAfter: 9.0
             )
         }

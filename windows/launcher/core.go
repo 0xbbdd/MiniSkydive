@@ -178,9 +178,11 @@ func LaunchApp(rootDir string, phoneMode bool, port int) error {
 		target = "android"
 	}
 	healthURL := fmt.Sprintf("http://127.0.0.1:%d/health", port)
+	pyEnv := append(os.Environ(), "PYTHONUTF8=1", "PYTHONIOENCODING=utf-8", "PYTHONUNBUFFERED=1")
 	if !WaitForHealth(healthURL, 500*time.Millisecond, 100*time.Millisecond) {
 		brainCmd := exec.Command(pythonBin, BuildBrainArgs(rootDir, target, port)...)
 		brainCmd.Dir = rootDir
+		brainCmd.Env = pyEnv
 		if lf, err := os.OpenFile(filepath.Join(logDir, "brain.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644); err == nil {
 			brainCmd.Stdout = lf
 			brainCmd.Stderr = lf
@@ -200,6 +202,7 @@ func LaunchApp(rootDir string, phoneMode bool, port int) error {
 
 	clientCmd := exec.Command(pythonBin, BuildClientArgs(rootDir, port)...)
 	clientCmd.Dir = rootDir
+	clientCmd.Env = pyEnv
 	if cf, err := os.OpenFile(filepath.Join(logDir, "client.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644); err == nil {
 		clientCmd.Stdout = cf
 		clientCmd.Stderr = cf

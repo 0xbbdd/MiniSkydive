@@ -2,11 +2,28 @@
 from __future__ import annotations
 
 import os
+import re
 import sys
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+_UNICODE_DASH_RE = re.compile(r"[\u2010-\u2015\u2212\ufe58\ufe63\uff0d]")
+_NON_VISIBLE_ASCII_RE = re.compile(r"[^\x21-\x7e]+")
+
+
+def sanitize_ascii_field(raw: str | None) -> str:
+    """Normalize mobile/macOS IME punctuation & strip non-ASCII/control/Option-key chars (e.g. '\\xdf' ß, '\\xa0')."""
+    if not raw:
+        return ""
+    s = _UNICODE_DASH_RE.sub("-", raw).replace("：", ":").replace("／", "/").strip()
+    return _NON_VISIBLE_ASCII_RE.sub("", s)
+
+
+def sanitize_api_token(raw: str | None) -> str:
+    """Strip whitespace and any non-ASCII bytes from HTTP Bearer tokens so httpx never fails ASCII header encoding."""
+    return sanitize_ascii_field(raw)
 
 
 def _default_user_data_dir() -> Path:
@@ -46,7 +63,9 @@ class LLMConfig:
         if self.api_key_cleared:
             return None
         if self.api_key_value:
-            return self.api_key_value
+            cleaned = sanitize_api_token(self.api_key_value)
+            if cleaned:
+                return cleaned
         for env_name in (
             self.api_key_env,
             "SKYDIVE_LLM_API_KEY",
@@ -55,7 +74,8 @@ class LLMConfig:
             "OPENAI_API_KEY",
         ):
             if env_name and (val := os.environ.get(env_name)):
-                return val
+                if cleaned := sanitize_api_token(val):
+                    return cleaned
         return None
 
 
@@ -109,10 +129,13 @@ class ASRConfig:
         if self.api_key_cleared:
             return None
         if self.api_key_value:
-            return self.api_key_value
+            cleaned = sanitize_api_token(self.api_key_value)
+            if cleaned:
+                return cleaned
         for env_name in (self.api_key_env, "SKYDIVE_ASR_API_KEY", "SKYDIVE_ASR_TOKEN", "SKYDIVE_DS_ASR_API_KEY"):
             if env_name and (val := os.environ.get(env_name)):
-                return val
+                if cleaned := sanitize_api_token(val):
+                    return cleaned
         return None
 
 

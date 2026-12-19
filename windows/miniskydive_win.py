@@ -42,11 +42,34 @@ from skydive_agent.types import ScreenFrame
 MEDIA_HEADER = struct.Struct(">BdI")
 _NO_PROXY_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 _UNICODE_DASH_RE = re.compile(r"[\u2010-\u2015\u2212\ufe58\ufe63\uff0d]")
-_ZERO_WIDTH_RE = re.compile(r"[\u200b-\u200d\ufeff]")
+_NON_VISIBLE_ASCII_RE = re.compile(r"[^\x21-\x7e]+")
 
 
 def _clean_ascii_field(raw: str) -> str:
-    return _UNICODE_DASH_RE.sub("-", _ZERO_WIDTH_RE.sub("", raw)).replace("：", ":").replace("／", "/").strip()
+    s = _UNICODE_DASH_RE.sub("-", raw or "").replace("：", ":").replace("／", "/").strip()
+    return _NON_VISIBLE_ASCII_RE.sub("", s)
+
+
+def _detect_dpi_scale(root: Any) -> float:
+    """Detect active Windows monitor DPI scale factor (e.g. 1.0, 1.25, 1.5, 1.75, 2.0)."""
+    try:
+        fpix = getattr(root, "winfo_fpixels", None)
+        if callable(fpix):
+            dpi = float(fpix("1i"))
+            if dpi > 40.0:
+                return max(1.0, min(3.0, dpi / 96.0))
+    except Exception:
+        pass
+    if sys.platform == "win32":
+        try:
+            get_dpi = getattr(ctypes.windll.user32, "GetDpiForSystem", None)  # type: ignore[attr-defined]
+            if callable(get_dpi):
+                dpi = float(get_dpi())
+                if dpi > 40.0:
+                    return max(1.0, min(3.0, dpi / 96.0))
+        except Exception:
+            pass
+    return 1.0
 
 
 def _ensure_loopback_no_proxy() -> None:
@@ -192,74 +215,64 @@ class MiniSkydiveWindowsClient:
         self.root.overrideredirect(True)
         self.root.attributes("-topmost", True)
         self.root.configure(bg="#111622")
-
-        bar_w, bar_h = 610, 56
-        bx = max(20, (self.screen_w - bar_w) // 2)
-        by = max(40, self.screen_h - bar_h - 68)
-        self.root.geometry(f"{bar_w}x{bar_h}+{bx}+{by}")
+        self.dpi_scale = _detect_dpi_scale(self.root)
 
         self._drag_origin = (0, 0)
         self._build_floating_bar()
+        self._layout_floating_bar()
         self._build_overlay_window()
 
         self._ink_items: list[tuple[list[int], float]] = []
         self._caption_expiry: float = 0.0
         self._caption_ids: list[int] = []
 
+    def _sp(self, px: int) -> int:
+        return max(1, int(round(px * self.dpi_scale)))
+
+    def _layout_floating_bar(self) -> None:
+        self.root.update_idletasks()
+        req_w = int(getattr(self.bar_frame, "winfo_reqwidth", lambda: 0)() or 0)
+        req_h = int(getattr(self.bar_frame, "winfo_reqheight", lambda: 0)() or 0)
+        max_w = max(360, self.screen_w - self._sp(32))
+        bar_w = min(max_w, max(self._sp(660), req_w + self._sp(180)))
+        bar_h = max(self._sp(54), req_h + self._sp(8))
+        bx = max(16, (self.screen_w - bar_w) // 2)
+        by = max(32, self.screen_h - bar_h - self._sp(64))
+        self.root.geometry(f"{bar_w}x{bar_h}+{bx}+{by}")
+
     def _build_floating_bar(self) -> None:
         tk = self.tk
+        sp = self._sp
         bar = tk.Frame(self.root, bg="#111622", highlightthickness=1, highlightbackground="#2A3548")
         bar.pack(fill="both", expand=True)
         bar.bind("<ButtonPress-1>", self._on_drag_start)
         bar.bind("<B1-Motion>", self._on_drag_move)
+        self.bar_frame = bar
 
         self.dot_lbl = tk.Label(bar, text="●", fg="#34D399", bg="#111622", font=("Segoe UI", 12, "bold"))
-        self.dot_lbl.pack(side="left", padx=(12, 4))
+        self.dot_lbl.pack(side="left", padx=(sp(12), sp(4)))
         self.dot_lbl.bind("<ButtonPress-1>", self._on_drag_start)
         self.dot_lbl.bind("<B1-Motion>", self._on_drag_move)
 
         self.state_lbl = tk.Label(bar, text="LISTENING", fg="#E2E8F0", bg="#111622", font=("Segoe UI", 9, "bold"), width=11, anchor="w")
-        self.state_lbl.pack(side="left", padx=(0, 6))
+        self.state_lbl.pack(side="left", padx=(0, sp(6)))
         self.state_lbl.bind("<ButtonPress-1>", self._on_drag_start)
         self.state_lbl.bind("<B1-Motion>", self._on_drag_move)
 
-        self.entry = tk.Entry(
+        # Pack right-side controls outside-in so left-to-right visual order is:
+        #   [● LISTENING] [entry] [■ Stop] [🎙 Mic ON] [⚙] [✕]
+        self.clear_btn = tk.Button(
             bar,
-            bg="#1B2335",
-            fg="#F8FAFC",
-            insertbackground="#38BDF8",
-            relief="flat",
-            font=("Segoe UI", 10),
-        )
-        self.entry.pack(side="left", fill="x", expand=True, padx=6, pady=12, ipady=4)
-        self.entry.insert(0, "")
-        self.entry.bind("<Return>", self._on_submit_text)
-        self.entry.bind("<Escape>", lambda _e: self._on_stop_clicked())
-
-        self.stop_btn = tk.Button(
-            bar,
-            text="■ Stop",
-            command=self._on_stop_clicked,
-            bg="#EF4444",
-            fg="#FFFFFF",
-            activebackground="#DC2626",
+            text="✕",
+            command=self._quit_app,
+            bg="#1E293B",
+            fg="#FDA4AF",
+            activebackground="#334155",
             relief="flat",
             font=("Segoe UI", 9, "bold"),
-            padx=8,
+            padx=sp(8),
         )
-
-        self.mic_btn = tk.Button(
-            bar,
-            text="🎙 Mic ON",
-            command=self._toggle_mic,
-            bg="#1D4ED8",
-            fg="#FFFFFF",
-            activebackground="#2563EB",
-            relief="flat",
-            font=("Segoe UI", 9, "bold"),
-            padx=8,
-        )
-        self.mic_btn.pack(side="right", padx=(4, 4), pady=11)
+        self.clear_btn.pack(side="right", padx=(sp(4), sp(12)), pady=sp(9))
 
         self.settings_btn = tk.Button(
             bar,
@@ -270,22 +283,47 @@ class MiniSkydiveWindowsClient:
             activebackground="#334155",
             relief="flat",
             font=("Segoe UI", 10),
-            padx=7,
+            padx=sp(8),
         )
-        self.settings_btn.pack(side="right", padx=(2, 2), pady=11)
+        self.settings_btn.pack(side="right", padx=(sp(4), sp(2)), pady=sp(9))
 
-        self.clear_btn = tk.Button(
+        self.mic_btn = tk.Button(
             bar,
-            text="✕",
-            command=self._quit_app,
-            bg="#1E293B",
-            fg="#94A3B8",
-            activebackground="#334155",
+            text="🎙 Mic ON",
+            command=self._toggle_mic,
+            bg="#1D4ED8",
+            fg="#FFFFFF",
+            activebackground="#2563EB",
             relief="flat",
-            font=("Segoe UI", 9),
-            padx=6,
+            font=("Segoe UI", 9, "bold"),
+            padx=sp(9),
         )
-        self.clear_btn.pack(side="right", padx=(2, 10), pady=11)
+        self.mic_btn.pack(side="right", padx=(sp(6), sp(2)), pady=sp(9))
+
+        self.stop_btn = tk.Button(
+            bar,
+            text="■ Stop",
+            command=self._on_stop_clicked,
+            bg="#EF4444",
+            fg="#FFFFFF",
+            activebackground="#DC2626",
+            relief="flat",
+            font=("Segoe UI", 9, "bold"),
+            padx=sp(8),
+        )
+
+        self.entry = tk.Entry(
+            bar,
+            bg="#1B2335",
+            fg="#F8FAFC",
+            insertbackground="#38BDF8",
+            relief="flat",
+            font=("Segoe UI", 10),
+        )
+        self.entry.pack(side="left", fill="x", expand=True, padx=sp(6), pady=sp(10), ipady=sp(4))
+        self.entry.insert(0, "")
+        self.entry.bind("<Return>", self._on_submit_text)
+        self.entry.bind("<Escape>", lambda _e: self._on_stop_clicked())
 
     def _build_overlay_window(self) -> None:
         tk = self.tk
@@ -356,16 +394,18 @@ class MiniSkydiveWindowsClient:
         except Exception:
             pass
 
+        sp = self._sp
         win = tk.Toplevel(self.root)
         win.title("MiniSkydive Settings")
-        win.geometry("500x430")
         win.configure(bg="#111622")
         win.attributes("-topmost", True)
+        if callable(getattr(win, "resizable", None)):
+            win.resizable(True, True)
 
         def add_field(label_txt: str, initial: str, *, secret: bool = False) -> Any:
-            tk.Label(win, text=label_txt, fg="#94A3B8", bg="#111622", font=("Segoe UI", 9, "bold"), anchor="w").pack(fill="x", padx=18, pady=(10, 2))
+            tk.Label(win, text=label_txt, fg="#94A3B8", bg="#111622", font=("Segoe UI", 9, "bold"), anchor="w").pack(fill="x", padx=sp(18), pady=(sp(10), sp(2)))
             ent = tk.Entry(win, bg="#1B2335", fg="#F8FAFC", insertbackground="#38BDF8", relief="flat", font=("Segoe UI", 10), show="•" if secret else "")
-            ent.pack(fill="x", padx=18, ipady=4)
+            ent.pack(fill="x", padx=sp(18), ipady=sp(4))
             if initial:
                 ent.insert(0, initial)
             return ent
@@ -427,8 +467,20 @@ class MiniSkydiveWindowsClient:
                 print(f"[WIN-SETTINGS] Save failed: {exc}", flush=True)
             win.destroy()
 
-        tk.Button(btn_row, text="Open Web Mirror", command=lambda: webbrowser.open(f"{http_base}/console"), bg="#1E293B", fg="#E2E8F0", relief="flat", padx=10, pady=5).pack(side="left")
-        tk.Button(btn_row, text="Save & Apply", command=save_all, bg="#0284C7", fg="#FFFFFF", relief="flat", font=("Segoe UI", 9, "bold"), padx=14, pady=5).pack(side="right")
+        tk.Button(btn_row, text="Open Web Mirror", command=lambda: webbrowser.open(f"{http_base}/console"), bg="#1E293B", fg="#E2E8F0", relief="flat", padx=sp(10), pady=sp(5)).pack(side="left")
+        tk.Button(btn_row, text="Save & Apply", command=save_all, bg="#0284C7", fg="#FFFFFF", relief="flat", font=("Segoe UI", 9, "bold"), padx=sp(14), pady=sp(5)).pack(side="right")
+
+        # Auto-fit dialog height/width after packing so High-DPI (125%–200%) never clips bottom buttons
+        win.update_idletasks()
+        req_w = int(getattr(win, "winfo_reqwidth", lambda: 0)() or 0)
+        req_h = int(getattr(win, "winfo_reqheight", lambda: 0)() or 0)
+        dlg_w = min(max(380, self.screen_w - sp(40)), max(sp(520), req_w + sp(24)))
+        dlg_h = min(max(360, self.screen_h - sp(40)), max(sp(440), req_h + sp(20)))
+        dx = max(20, (self.screen_w - dlg_w) // 2)
+        dy = max(20, (self.screen_h - dlg_h) // 2)
+        win.geometry(f"{dlg_w}x{dlg_h}+{dx}+{dy}")
+        if callable(getattr(win, "minsize", None)):
+            win.minsize(min(dlg_w, sp(480)), min(dlg_h, req_h + sp(12) if req_h else dlg_h))
 
     def clear_ink(self) -> None:
         self.canvas.delete("all")
@@ -548,7 +600,7 @@ class MiniSkydiveWindowsClient:
                 self.dot_lbl.configure(fg="#38BDF8" if is_work else ("#94A3B8" if lbl.lower() == "paused" else "#34D399"))
                 if is_work and not self.task_active:
                     self.task_active = True
-                    self.stop_btn.pack(side="right", padx=(2, 2), pady=11)
+                    self.stop_btn.pack(side="right", before=self.entry, padx=(self._sp(4), self._sp(2)), pady=self._sp(9))
                 elif not is_work and self.task_active:
                     self.task_active = False
                     self.stop_btn.pack_forget()
@@ -918,6 +970,12 @@ def _load_tk_or_fallback(http_console_url: str) -> Any:
 
 
 def main() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
     ap = argparse.ArgumentParser(description="MiniSkydive Native Windows Companion")
     ap.add_argument("--url", default="ws://127.0.0.1:8790/v1/session")
     ap.add_argument("--max-edge", type=int, default=1280)
