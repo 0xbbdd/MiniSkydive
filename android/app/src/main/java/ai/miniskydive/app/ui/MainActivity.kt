@@ -1,5 +1,6 @@
 package ai.miniskydive.app.ui
 
+import ai.miniskydive.app.R
 import ai.miniskydive.app.brain.AgentSettings
 import ai.miniskydive.app.brain.AppPreferences
 import ai.miniskydive.app.service.FloatingCompanionService
@@ -20,6 +21,7 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.widget.EditText
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.RadioButton
 import android.widget.RadioGroup
@@ -73,20 +75,31 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(18), dp(22), dp(18), dp(116))
         }
 
-        val title = TextView(this).apply {
+        val headerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, dp(16))
+        }
+        val logoView = ImageView(this).apply {
+            setImageResource(R.drawable.brand_mark)
+        }
+        headerRow.addView(logoView, LinearLayout.LayoutParams(dp(46), dp(46)).apply {
+            rightMargin = dp(12)
+        })
+        val titleCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        titleCol.addView(TextView(this).apply {
             text = "MiniSkydive"
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 23f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
             paint.isFakeBoldText = true
-        }
-        val subtitle = TextView(this).apply {
+        })
+        titleCol.addView(TextView(this).apply {
             text = "You Speak, I Act"
             setTextColor(Color.parseColor("#94A3B8"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            setPadding(0, dp(3), 0, dp(16))
-        }
-        root.addView(title)
-        root.addView(subtitle)
+        })
+        headerRow.addView(titleCol)
+        root.addView(headerRow)
 
         // 1. Permissions Card
         val permCard = sectionCard("系统权限")
