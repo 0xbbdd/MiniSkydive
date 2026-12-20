@@ -196,6 +196,7 @@ class MiniSkydiveWindowsClient:
         max_edge: int = 1280,
         tk_module: Any = None,
         owns_backend: bool = False,
+        virtual_cursor: bool = True,
     ) -> None:
         enable_windows_dpi_awareness()
         if tk_module is None:
@@ -207,6 +208,8 @@ class MiniSkydiveWindowsClient:
         self.ws_url = ws_url
         self.max_edge = max_edge
         self.owns_backend = bool(owns_backend)
+        saved_init = _load_saved_win_settings()
+        self.virtual_cursor_enabled = bool(saved_init.get("virtual_cursor", virtual_cursor))
         self.session_id: str = ""
         self.ui_queue: queue.Queue[tuple[str, Any]] = queue.Queue()
         self.out_queue: asyncio.Queue[tuple[str, Any]] | None = None
@@ -235,6 +238,11 @@ class MiniSkydiveWindowsClient:
         self._ink_items: list[tuple[list[int], float]] = []
         self._caption_expiry: float = 0.0
         self._caption_ids: list[int] = []
+        self._cursor_item_ids: list[int] = []
+        self._cursor_pos: tuple[float, float] = (self.screen_w * 0.5, self.screen_h * 0.5)
+        self._cursor_target: tuple[float, float] = self._cursor_pos
+        self._cursor_verb: str = "move"
+        self._cursor_expiry: float = 0.0
 
     def _sp(self, px: int) -> int:
         return max(1, int(round(px * self.dpi_scale)))
@@ -490,6 +498,7 @@ class MiniSkydiveWindowsClient:
             cfg_data = {
                 "url": saved_fallback.get("url", ""),
                 "model": saved_fallback.get("model", ""),
+                "llm": {"dialect": saved_fallback.get("dialect", "deepseek")},
                 "asr": {"mode": saved_fallback.get("asr_mode", "local")},
             }
             dev_data = {"configured_target": saved_fallback.get("device_target", "windows")}
@@ -512,8 +521,16 @@ class MiniSkydiveWindowsClient:
 
         llm_sec = cfg_data.get("llm") or {}
         asr_sec = cfg_data.get("asr") or {}
-        url_e = add_field("Vision LLM API Base URL (OpenAI-Compatible)", str(llm_sec.get("base_url") or cfg_data.get("url") or "http://127.0.0.1:8000/v1"))
-        mod_e = add_field("Vision Model ID", str(llm_sec.get("model") or cfg_data.get("model") or ""))
+        dialect_var = tk.StringVar(value=str(llm_sec.get("dialect") or "deepseek"))
+        tk.Label(win, text="Protocol / API Mode", fg="#94A3B8", bg="#111622", font=("Segoe UI", 9, "bold"), anchor="w").pack(fill="x", padx=sp(18), pady=(sp(10), sp(2)))
+        dial_row = tk.Frame(win, bg="#111622")
+        dial_row.pack(fill="x", padx=sp(18))
+        tk.Radiobutton(dial_row, text="HTTP VLM", variable=dialect_var, value="deepseek", bg="#111622", fg="#F8FAFC", selectcolor="#1E293B").pack(side="left")
+        tk.Radiobutton(dial_row, text="OpenAI Realtime", variable=dialect_var, value="openai_realtime", bg="#111622", fg="#F8FAFC", selectcolor="#1E293B").pack(side="left", padx=sp(10))
+        tk.Radiobutton(dial_row, text="Gemini Live", variable=dialect_var, value="gemini_live", bg="#111622", fg="#F8FAFC", selectcolor="#1E293B").pack(side="left")
+
+        url_e = add_field("Vision LLM Base URL / Realtime WS URL", str(llm_sec.get("base_url") or cfg_data.get("url") or "http://127.0.0.1:8000/v1"))
+        mod_e = add_field("Vision / Realtime Model ID", str(llm_sec.get("model") or cfg_data.get("model") or ""))
         key_e = add_field("Vision LLM API Key (leave blank to keep existing)", "", secret=True)
         asr_mode_var = tk.StringVar(value=str(asr_sec.get("mode") or "local"))
         tk.Label(win, text="Speech Recognition (ASR)", fg="#94A3B8", bg="#111622", font=("Segoe UI", 9, "bold"), anchor="w").pack(fill="x", padx=18, pady=(10, 2))
@@ -529,6 +546,12 @@ class MiniSkydiveWindowsClient:
         tgt_row.pack(fill="x", padx=18)
         tk.Radiobutton(tgt_row, text="🪟 Windows Desktop", variable=tgt_var, value="windows", bg="#111622", fg="#F8FAFC", selectcolor="#1E293B").pack(side="left")
         tk.Radiobutton(tgt_row, text="📱 Android Phone (ADB)", variable=tgt_var, value="android", bg="#111622", fg="#F8FAFC", selectcolor="#1E293B").pack(side="left", padx=12)
+
+        vcur_var = tk.StringVar(value="1" if self.virtual_cursor_enabled else "0")
+        vcur_row = tk.Frame(win, bg="#111622")
+        vcur_row.pack(fill="x", padx=sp(18), pady=(sp(6), 0))
+        tk.Radiobutton(vcur_row, text="↖ Virtual AI Cursor ON", variable=vcur_var, value="1", bg="#111622", fg="#38BDF8", selectcolor="#1E293B").pack(side="left")
+        tk.Radiobutton(vcur_row, text="Virtual Cursor OFF", variable=vcur_var, value="0", bg="#111622", fg="#94A3B8", selectcolor="#1E293B").pack(side="left", padx=12)
 
         status_notice_lbl = tk.Label(
             win,
@@ -550,9 +573,14 @@ class MiniSkydiveWindowsClient:
             clean_model = _clean_ascii_field(mod_e.get())
             clean_key = _clean_ascii_field(key_e.get())
             clean_asr_key = _clean_ascii_field(asr_key_e.get())
+            self.virtual_cursor_enabled = vcur_var.get() == "1"
+            if not self.virtual_cursor_enabled:
+                self._clear_virtual_cursor()
             payload: dict[str, Any] = {
+                "dialect": dialect_var.get(),
                 "url": clean_url,
                 "model": clean_model,
+                "virtual_cursor": self.virtual_cursor_enabled,
                 "asr": {"mode": asr_mode_var.get()},
             }
             if clean_key:
@@ -560,10 +588,12 @@ class MiniSkydiveWindowsClient:
             if clean_asr_key:
                 payload["asr"]["api_key"] = clean_asr_key
             persist_rec: dict[str, Any] = {
+                "dialect": dialect_var.get(),
                 "url": clean_url,
                 "model": clean_model,
                 "asr_mode": asr_mode_var.get(),
                 "device_target": tgt_var.get(),
+                "virtual_cursor": self.virtual_cursor_enabled,
             }
             if clean_key:
                 persist_rec["token"] = clean_key
@@ -597,6 +627,67 @@ class MiniSkydiveWindowsClient:
         self._ink_items.clear()
         self._caption_ids.clear()
         self._caption_expiry = 0.0
+        self._cursor_item_ids.clear()
+        self._cursor_expiry = 0.0
+
+    def _clear_virtual_cursor(self) -> None:
+        if self._cursor_item_ids:
+            old_set = set(self._cursor_item_ids)
+            for cid in self._cursor_item_ids:
+                self.canvas.delete(cid)
+            self._ink_items = [(ids, exp) for ids, exp in self._ink_items if not old_set.intersection(ids)]
+            self._cursor_item_ids.clear()
+        self._cursor_expiry = 0.0
+
+    def _move_virtual_cursor(self, px: int, py: int, verb: str = "move") -> None:
+        if not self.virtual_cursor_enabled:
+            return
+        tx = float(max(0, min(self.screen_w - 1, int(px))))
+        ty = float(max(0, min(self.screen_h - 1, int(py))))
+        if not self._cursor_item_ids:
+            self._cursor_pos = (tx, ty)
+        self._cursor_target = (tx, ty)
+        self._cursor_verb = verb
+        self._cursor_expiry = time.monotonic() + 3.2
+        self._render_virtual_cursor_step()
+
+    def _render_virtual_cursor_step(self) -> None:
+        if not self.virtual_cursor_enabled or self._cursor_expiry <= 0.0:
+            return
+        cx, cy = self._cursor_pos
+        tx, ty = self._cursor_target
+        nx = cx + (tx - cx) * 0.45
+        ny = cy + (ty - cy) * 0.45
+        if abs(tx - nx) < 1.0 and abs(ty - ny) < 1.0:
+            nx, ny = tx, ty
+        self._cursor_pos = (nx, ny)
+        ix, iy = int(round(nx)), int(round(ny))
+
+        if self._cursor_item_ids:
+            old_set = set(self._cursor_item_ids)
+            for cid in self._cursor_item_ids:
+                self.canvas.delete(cid)
+            self._ink_items = [(ids, exp) for ids, exp in self._ink_items if not old_set.intersection(ids)]
+            self._cursor_item_ids.clear()
+
+        is_click = self._cursor_verb in ("click", "double_click", "right_click", "drag")
+        col = "#22D3EE" if is_click else "#38BDF8"
+        # Vector pointer chevron + shaft using `create_line` + `"AI"` callout badge
+        l1 = self.canvas.create_line(ix, iy, ix + 5, iy + 16, fill=col, width=3)
+        l2 = self.canvas.create_line(ix, iy, ix + 15, iy + 6, fill=col, width=3)
+        l3 = self.canvas.create_line(ix, iy, ix + 13, iy + 13, fill=col, width=2)
+        tid = self.canvas.create_text(ix + 16, iy + 14, text="AI", fill="#FFFFFF", font=("Segoe UI", 8, "bold"), anchor="nw")
+        bbox = self.canvas.bbox(tid) or (ix + 16, iy + 14, ix + 34, iy + 28)
+        rid = self.canvas.create_rectangle(
+            bbox[0] - 5, bbox[1] - 2, bbox[2] + 5, bbox[3] + 2,
+            fill="#0284C7" if not is_click else "#0EA5E9",
+            outline=col,
+            width=1,
+        )
+        self.canvas.tag_lower(rid, tid)
+        ids = [l1, l2, l3, rid, tid]
+        self._cursor_item_ids = ids
+        self._ink_items.append((ids, self._cursor_expiry))
 
     def _show_caption(self, text: str, ttl_ms: int = 6500) -> None:
         for cid in self._caption_ids:
@@ -716,17 +807,31 @@ class MiniSkydiveWindowsClient:
                 self._show_caption(str(payload), 7000)
             elif kind == "ripple":
                 self._show_ripple(int(payload[0]), int(payload[1]))
+            elif kind == "cursor":
+                self._move_virtual_cursor(int(payload[0]), int(payload[1]), str(payload[2]))
 
-        # Auto-expire on-screen drawings & captions
+        # Auto-expire on-screen drawings, virtual cursor & captions
         if self._ink_items:
             keep: list[tuple[list[int], float]] = []
+            cursor_set = set(self._cursor_item_ids)
             for ids, exp in self._ink_items:
                 if now >= exp:
                     for cid in ids:
                         self.canvas.delete(cid)
+                    if cursor_set and cursor_set.intersection(ids):
+                        self._cursor_item_ids.clear()
+                        self._cursor_expiry = 0.0
                 else:
                     keep.append((ids, exp))
             self._ink_items = keep
+
+        if self._cursor_item_ids and now < self._cursor_expiry:
+            cx, cy = self._cursor_pos
+            tx, ty = self._cursor_target
+            if abs(tx - cx) >= 1.0 or abs(ty - cy) >= 1.0:
+                self._render_virtual_cursor_step()
+        elif self._cursor_item_ids and now >= self._cursor_expiry:
+            self._clear_virtual_cursor()
 
         if self._caption_ids and now >= self._caption_expiry:
             for cid in self._caption_ids:
@@ -742,12 +847,16 @@ class MiniSkydiveWindowsClient:
             return
         http_base = self._http_base()
         cfg_payload: dict[str, Any] = {}
+        if saved.get("dialect"):
+            cfg_payload["dialect"] = str(saved["dialect"])
         if saved.get("url"):
             cfg_payload["url"] = _clean_ascii_field(str(saved["url"]))
         if saved.get("model"):
             cfg_payload["model"] = _clean_ascii_field(str(saved["model"]))
         if saved.get("token"):
             cfg_payload["token"] = _clean_ascii_field(str(saved["token"]))
+        if "virtual_cursor" in saved:
+            cfg_payload["virtual_cursor"] = bool(saved["virtual_cursor"])
         asr_sec: dict[str, Any] = {}
         if saved.get("asr_mode"):
             asr_sec["mode"] = str(saved["asr_mode"])
@@ -800,7 +909,7 @@ class MiniSkydiveWindowsClient:
                             "modes": ["drive", "dry-run"],
                             "drive_consent": True,
                             "live": bool(self.live_on),
-                            "capabilities": ["fresh_frame"],
+                            "capabilities": ["fresh_frame", "virtual_cursor"],
                             "displays": [{
                                 "id": 1,
                                 "width_pt": self.screen_w,
@@ -994,6 +1103,13 @@ class MiniSkydiveWindowsClient:
                                 self.ui_queue.put(("ink", d))
                             elif etype == "say":
                                 self.ui_queue.put(("say", d.get("text", "")))
+                            elif etype == "cursor.move":
+                                nx_val = d.get("nx")
+                                ny_val = d.get("ny")
+                                if isinstance(nx_val, (int, float)) and isinstance(ny_val, (int, float)):
+                                    cx = int(float(nx_val) * self.screen_w)
+                                    cy = int(float(ny_val) * self.screen_h)
+                                    self.ui_queue.put(("cursor", (cx, cy, str(d.get("verb") or "move"))))
                             elif etype == "error":
                                 err_msg = str(d.get("message") or "").strip()
                                 if err_msg:
@@ -1039,7 +1155,9 @@ class MiniSkydiveWindowsClient:
                                         if tgt and f_ref and f_ref.width > 0:
                                             rx = int(float(tgt.get("x", 0)) / f_ref.width * self.screen_w)
                                             ry = int(float(tgt.get("y", 0)) / f_ref.height * self.screen_h)
-                                            self.ui_queue.put(("ripple", (rx, ry)))
+                                            self.ui_queue.put(("cursor", (rx, ry, parsed.verb)))
+                                            if parsed.verb in ("click", "double_click", "right_click", "drag"):
+                                                self.ui_queue.put(("ripple", (rx, ry)))
                                         res = await self.executor.execute(parsed, latest_sent_frame["frame"])
                                         ok, err = res.ok, res.error
                                     exec_ms = round((time.perf_counter() - t_exec0) * 1000.0, 1)

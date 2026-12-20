@@ -173,25 +173,32 @@ class UnifiedDualModeLLM:
         base = sanitize_ascii_field(self.cfg.base_url).rstrip("/")
         return f"{base}/chat/completions"
 
+    def _supports_template_kwargs(self) -> bool:
+        d = (self.cfg.dialect or "").strip().lower()
+        u = (self.cfg.base_url or "").strip().lower()
+        if d in ("openai", "gemini", "openai_realtime", "gemini_live"):
+            return False
+        if "api.openai.com" in u or "generativelanguage.googleapis.com" in u:
+            return False
+        return True
+
     def build_fast_action_payload(self, messages: list[dict[str, Any]]) -> dict[str, Any]:
-        template_kwargs: dict[str, Any] = {"enable_thinking": False}
-        if self.cfg.dialect.lower() == "deepseek":
-            template_kwargs["thinking_mode"] = "chat"
-        return {
+        payload: dict[str, Any] = {
             "model": self.cfg.model,
             "messages": messages,
             "stream": True,
             "stream_options": {"include_usage": True},
             "max_tokens": self.cfg.action_max_tokens,
             "temperature": 0.1,
-            "chat_template_kwargs": template_kwargs,
         }
+        if self._supports_template_kwargs():
+            template_kwargs: dict[str, Any] = {"enable_thinking": False}
+            if self.cfg.dialect.lower() == "deepseek":
+                template_kwargs["thinking_mode"] = "chat"
+            payload["chat_template_kwargs"] = template_kwargs
+        return payload
 
     def build_low_reflect_payload(self, messages: list[dict[str, Any]]) -> dict[str, Any]:
-        template_kwargs: dict[str, Any] = {
-            "enable_thinking": True,
-            "reasoning_effort": self.cfg.reflect_reasoning_effort,
-        }
         payload: dict[str, Any] = {
             "model": self.cfg.model,
             "messages": messages,
@@ -199,12 +206,17 @@ class UnifiedDualModeLLM:
             "temperature": 0.2,
             "max_tokens": self.cfg.reflect_max_tokens,
             "response_format": {"type": "json_object"},
-            "chat_template_kwargs": template_kwargs,
         }
-        if self.cfg.dialect.lower() == "deepseek":
-            template_kwargs["thinking_mode"] = "thinking"
-        else:
-            payload["reasoning_effort"] = self.cfg.reflect_reasoning_effort
+        if self._supports_template_kwargs():
+            template_kwargs: dict[str, Any] = {
+                "enable_thinking": True,
+                "reasoning_effort": self.cfg.reflect_reasoning_effort,
+            }
+            if self.cfg.dialect.lower() == "deepseek":
+                template_kwargs["thinking_mode"] = "thinking"
+            else:
+                payload["reasoning_effort"] = self.cfg.reflect_reasoning_effort
+            payload["chat_template_kwargs"] = template_kwargs
         return payload
 
     async def stream_fast_action(self, messages: list[dict[str, Any]]) -> AsyncIterator[str]:

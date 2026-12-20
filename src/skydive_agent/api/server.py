@@ -31,6 +31,7 @@ from ..actions.executor import check_platform_permissions, normalize_device_targ
 from ..agent.runtime import SkyDiveRuntime
 from ..config import AppConfig, sanitize_ascii_field
 from ..context.history_store import HistoryStore
+from ..llm.realtime_bridge import resolve_realtime_provider
 from .console_ui import CONSOLE_HTML
 from .skydive_session import SkydiveAppSession
 
@@ -191,11 +192,14 @@ def create_app(cfg: AppConfig | None = None, *, runtime: SkyDiveRuntime | None =
                 "model": rt.cfg.llm.model,
                 "has_token": bool(rt.cfg.llm.api_key()),
                 "asr_has_token": bool(rt.cfg.asr.api_key()),
+                "virtual_cursor": bool(rt.cfg.agent.virtual_cursor),
+                "realtime_provider": resolve_realtime_provider(rt.cfg.llm),
                 "llm": {
                     "dialect": rt.cfg.llm.dialect,
                     "base_url": rt.cfg.llm.base_url,
                     "model": rt.cfg.llm.model,
                     "has_api_key": bool(rt.cfg.llm.api_key()),
+                    "realtime_provider": resolve_realtime_provider(rt.cfg.llm),
                 },
                 "asr": {
                     "mode": rt.cfg.asr.mode,
@@ -242,8 +246,14 @@ def create_app(cfg: AppConfig | None = None, *, runtime: SkyDiveRuntime | None =
         if "api_key" not in asr_in and isinstance(asr_in.get("token"), str):
             asr_in["api_key"] = asr_in["token"]
 
+        vcur_in = body.get("virtual_cursor")
+        if vcur_in is None and isinstance(body.get("agent"), dict):
+            vcur_in = body["agent"].get("virtual_cursor")
+
         all_rts = [rt, *sessions._sessions.values(), *(s.runtime for s in sessions._app_sessions.values())]
         for r in all_rts:
+            if isinstance(vcur_in, bool):
+                r.cfg.agent.virtual_cursor = vcur_in
             if isinstance(llm_in.get("dialect"), str) and llm_in["dialect"].strip():
                 r.cfg.llm.dialect = llm_in["dialect"].strip()
             if isinstance(llm_in.get("base_url"), str) and _clean_ascii_field(llm_in["base_url"]):
@@ -478,7 +488,7 @@ def create_app(cfg: AppConfig | None = None, *, runtime: SkyDiveRuntime | None =
             val = body["device_target"].strip().lower()
             if val == "phone":
                 val = "android"
-            if val in ("auto", "macos", "windows", "android"):
+            if val in ("auto", "macos", "windows", "linux", "android"):
                 rt.cfg.agent.device_target = val
         if "adb_serial" in body and isinstance(body["adb_serial"], str):
             rt.cfg.agent.adb_serial = body["adb_serial"].strip()
