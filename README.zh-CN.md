@@ -1,14 +1,15 @@
 <div align="center">
   <a href="https://miniskydive.github.io"><img src="assets/banner.png" width="100%" alt="MiniSkydive — 对 OpenAI Skydive 的开源探索" /></a>
   <p><strong>You Speak, I Act</strong> — 开源的 Skydive 风格桌面 Agent</p>
-  <p><strong>macOS · Windows · Android Phone · MCP/Skill</strong></p>
+  <p><strong>macOS · Windows · Linux · Android Phone · MCP/Skill</strong></p>
   <p>
-    <a href="https://github.com/MiG-NJU/MiniSkydive/releases/latest"><img src="https://img.shields.io/badge/macOS-14%2B%20(.dmg)-0ea5e9?style=flat-square&logo=apple&logoColor=white" alt="macOS App (.dmg)" /></a>
+    <a href="https://github.com/MiG-NJU/MiniSkydive/releases/download/v0.1.1-preview/MiniSkydive-macOS-arm64.dmg"><img src="https://img.shields.io/badge/macOS-14%2B%20(.dmg)-0ea5e9?style=flat-square&logo=apple&logoColor=white" alt="macOS App (.dmg)" /></a>
     <a href="docs/windows.zh-CN.md"><img src="https://img.shields.io/badge/Windows-10%2F11%20x64%20(.exe)-0078d4?style=flat-square&logo=windows11&logoColor=white" alt="Windows App (.exe)" /></a>
+    <a href="docs/linux.zh-CN.md"><img src="https://img.shields.io/badge/Linux-x86__64%20(.run)-f59e0b?style=flat-square&logo=linux&logoColor=white" alt="Linux App (.run)" /></a>
     <a href="https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-Android.apk"><img src="https://img.shields.io/badge/Phone-Android%20(.apk%20%2F%20ADB)-65a30d?style=flat-square&logo=android&logoColor=white" alt="Android Phone" /></a>
     <br />
     <a href="plugin/skydive-computer-use"><img src="https://img.shields.io/badge/Plugin%20%26%20Skill-MCP%20%2F%20SKILL.md-7c3aed?style=flat-square" alt="MCP Plugin & Skill" /></a>
-    <a href="#开放模型配置url--model--token"><img src="https://img.shields.io/badge/API-OpenAI--Compatible-334155?style=flat-square" alt="OpenAI-Compatible API" /></a>
+    <a href="#开放模型配置url--model--token"><img src="https://img.shields.io/badge/API-HTTP%20VLM%20%C2%B7%20OpenAI%20Realtime%20%C2%B7%20Gemini%20Live-334155?style=flat-square" alt="HTTP VLM & Realtime API" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-475569?style=flat-square" alt="Apache-2.0 License" /></a>
     <a href="#交流群"><img src="https://img.shields.io/badge/WeChat-%E4%BA%A4%E6%B5%81%E7%BE%A4-07c160?style=flat-square&logo=wechat&logoColor=white" alt="加入 MiniSkydive 微信交流群" /></a>
   </p>
@@ -53,59 +54,79 @@ https://github.com/user-attachments/assets/1f8a1316-9ca6-4552-9b19-08eb231611d2
 
 ## 开放模型配置（URL / Model / Token）
 
-全面兼容**任意 OpenAI 格式的视觉大模型与语音识别（ASR）接口**，支持多种方式自由配置 **API Base URL**、**Model** 与 **API Token**：
+全面兼容**任意 OpenAI 格式 HTTP 视觉大模型**、**OpenAI Realtime 双向 WebSocket 接口**与 **Google Gemini Live 原生实时音视频流接口**，并提供可开关的**虚拟 AI 鼠标光标（`↖ AI` 平滑滑行指示器）**：
 
 | 配置方式 | 使用方法 |
 | :--- | :--- |
-| **macOS App 界面** | 点击顶部菜单栏图标 → **API** 快捷面板（或 **Settings → API &amp; Model**）→ 直接填写 **API Base URL**、**Model** 与 **API Token** → **Save &amp; Apply** |
+| **桌面端 App 界面（`macOS` / `Windows` / `Linux`）** | 点击悬浮栏右侧 **`⚙`**（或 macOS **Settings → API &amp; Model**）→ 选择 **HTTP VLM**、**OpenAI Realtime** 或 **Gemini Live**，按需开关 **Virtual AI Cursor**，填写 **URL**、**Model** 与 **API Token** → **Save &amp; Apply**（免重启实时热切） |
 | **本地 `.env.local`** | `cp .env.example .env.local` 并配置 `SKYDIVE_API_BASE_URL`、`SKYDIVE_MODEL`、`SKYDIVE_API_TOKEN`（已被 Git 忽略） |
-| **项目 [`config.toml`](config.toml)** | 直接编辑 `[llm]` 与 `[asr]` 段落中的 `base_url`、`model`、`api_key_env` |
+| **项目 [`config.toml`](config.toml)** | 直接编辑 `[llm]` 与 `[agent]` 中的 `dialect`（`deepseek` / `openai_realtime` / `gemini_live`）、`base_url`、`model`、`virtual_cursor` |
 | **运行时 HTTP 接口** | 无需重启，通过 `GET` / `POST http://127.0.0.1:8790/v1/config` 动态热切换 |
 
 ```bash
-# 示例：运行时动态修改视觉推理模型（及可选远程 ASR）配置
+# 示例 1：常规 HTTP 视觉推理模型（/v1/chat/completions）+ 虚拟 AI 鼠标
 curl -X POST http://127.0.0.1:8790/v1/config \
   -H "Content-Type: application/json" \
   -d '{
+    "dialect": "deepseek",
     "url": "https://api.example.com/v1",
     "model": "your-vision-model",
     "token": "sk-your-vision-llm-api-key",
-    "asr": {
-      "mode": "local"
-    }
+    "virtual_cursor": true,
+    "asr": { "mode": "local" }
+  }'
+
+# 示例 2：全双工 OpenAI Realtime 接口（或将 dialect 设为 "gemini_live" 切换 Gemini Live）
+curl -X POST http://127.0.0.1:8790/v1/config \
+  -H "Content-Type: application/json" \
+  -d '{
+    "dialect": "openai_realtime",
+    "url": "wss://api.openai.com/v1/realtime",
+    "model": "gpt-4o-realtime-preview",
+    "token": "sk-your-openai-api-key",
+    "virtual_cursor": true
   }'
 ```
 
-> **模型配置说明：**
-> - **视觉推理大模型**：所选模型**必须支持视觉/图像输入**（兼容 OpenAI `/v1/chat/completions` 的 `image_url` 多模态格式）。
-> - **语音识别模型（ASR）**：**默认内置本地 `SenseVoice-Small int8` 流式语音模型**（本机 CPU 约 `20 ms` 实时切片、零 API Key 开箱即用、首次运行自动缓存）；同时支持在 App 界面随时切换为 **Remote API** 并单独配置独立 ASR Key（如在 [硅基流动 SiliconFlow](https://cloud.siliconflow.cn) 获取 `FunAudioLLM/SenseVoiceSmall` 的 API Key）。
+> **模型与协议说明：**
+> - **HTTP 视觉推理大模型（`dialect: "deepseek"`）**：兼容任意支持图像输入（`image_url`）的 OpenAI `/v1/chat/completions` 多模态接口。
+> - **全双工 Realtime 流式接口（`openai_realtime` / `gemini_live`）**：原生支持 **OpenAI Realtime API**（`/v1/realtime`）与 **Google Gemini Live API**（`BidiGenerateContent`，如 `gemini-2.0-flash-live-001`，内置 `contextWindowCompression` 与 `sessionResumption` 长会话续接），自动适配 Windows 系统代理（Clash / v2rayN）。
+> - **语音识别模型（ASR）**：默认内置本地 `SenseVoice-Small int8` 流式语音模型（零 API Key 开箱即用），也支持随时切换 **Remote API**（使用原生 Realtime 语音流模式时音频直连实时大模型，无需额外 ASR）。
 
 <br />
 
 ## 快速开始
 
+> **特性预览分支（`feat/linux-realtime-cursor` · [`v0.1.1-preview`](https://github.com/MiG-NJU/MiniSkydive/releases/tag/v0.1.1-preview)）**：包含 **Linux 一键自解压安装包**、**OpenAI Realtime 与 Google Gemini Live 原生实时接口**，以及跨 Windows / macOS / Linux 的**虚拟 AI 鼠标光标（Virtual AI Cursor）**。
+
 <div align="center">
 <table>
   <tr>
-    <td align="center" width="25%">
+    <td align="center" width="20%">
       <img src="assets/platforms/macos.svg" width="38" height="38" alt="macOS" /><br />
       <strong>macOS</strong><br />
-      <sub>✓ 已发布</sub><br />
-      <a href="https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-macOS-arm64.dmg">Apple 芯片安装包 (.dmg)</a>
+      <sub>✓ v0.1.1-preview</sub><br />
+      <a href="https://github.com/MiG-NJU/MiniSkydive/releases/download/v0.1.1-preview/MiniSkydive-macOS-arm64.dmg">Apple 芯片 (.dmg)</a>
     </td>
-    <td align="center" width="25%">
+    <td align="center" width="20%">
       <img src="assets/platforms/windows.svg" width="38" height="38" alt="Windows" /><br />
       <strong>Windows</strong><br />
-      <sub>✓ 预览版可用</sub><br />
-      <a href="https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-Windows-x64-Setup.exe">Windows 10/11 x64 (.exe)</a> · <a href="docs/windows.zh-CN.md">指南</a>
+      <sub>✓ Realtime 与虚拟鼠标</sub><br />
+      <a href="https://github.com/MiG-NJU/MiniSkydive/releases/download/v0.1.1-preview/MiniSkydive-Windows-x64-Setup.exe">Windows 10/11 (.exe)</a> · <a href="docs/windows.zh-CN.md">指南</a>
     </td>
-    <td align="center" width="25%">
+    <td align="center" width="20%">
+      <img src="assets/platforms/linux.svg" width="38" height="38" alt="Linux" /><br />
+      <strong>Linux</strong><br />
+      <sub>✓ 预览版可用</sub><br />
+      <a href="https://github.com/MiG-NJU/MiniSkydive/releases/download/v0.1.1-preview/MiniSkydive-Linux-x86_64.run">Linux x86_64 (.run)</a> · <a href="docs/linux.zh-CN.md">指南</a>
+    </td>
+    <td align="center" width="20%">
       <img src="assets/platforms/android.svg" width="38" height="38" alt="Phone" /><br />
       <strong>Phone</strong><br />
       <sub>✓ 手机安装包与 ADB</sub><br />
       <a href="https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-Android.apk">Android (.apk)</a> · <a href="docs/phone.zh-CN.md">指南</a>
     </td>
-    <td align="center" width="25%">
+    <td align="center" width="20%">
       <img src="assets/platforms/plugin.svg" width="38" height="38" alt="Skill & Plugin" /><br />
       <strong>Skill / Plugin</strong><br />
       <sub>✓ MCP 与通用 Skill</sub><br />
@@ -115,9 +136,11 @@ curl -X POST http://127.0.0.1:8790/v1/config \
 </table>
 </div>
 
-**方式一 · 直接下载桌面端安装包（macOS `.dmg` 与 Windows `.exe`）**
+**方式一 · 直接下载桌面端安装包（Windows `.exe` / Linux `.run` / macOS `.dmg`）**
 
-前往 [GitHub Releases](https://github.com/MiG-NJU/MiniSkydive/releases/latest) 直接下载 [**`MiniSkydive-macOS-arm64.dmg`**](https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-macOS-arm64.dmg)，将 `MiniSkydive.app` 拖入 **应用程序（Applications）** 打开，在菜单栏界面填入任意 OpenAI 兼容**视觉大模型**的 URL / Model / API Key 即可使用（语音识别默认内置本地 `SenseVoice-Small int8`，免配 ASR Key）。
+- **Windows 10/11 (x64)**：下载 [**`MiniSkydive-Windows-x64-Setup.exe`**](https://github.com/MiG-NJU/MiniSkydive/releases/download/v0.1.1-preview/MiniSkydive-Windows-x64-Setup.exe)（或免安装绿色包 [`.zip`](https://github.com/MiG-NJU/MiniSkydive/releases/download/v0.1.1-preview/MiniSkydive-Windows-x64.zip)）双击安装启动，点击底部悬浮栏 **`⚙`** 即可一键切换 **HTTP VLM / OpenAI Realtime / Gemini Live**、填入 API Key 并开关**虚拟 AI 鼠标**（详见 [Windows 指南](docs/windows.zh-CN.md)）。
+- **Linux (x86_64)**：下载 [**`MiniSkydive-Linux-x86_64.run`**](https://github.com/MiG-NJU/MiniSkydive/releases/download/v0.1.1-preview/MiniSkydive-Linux-x86_64.run)（或便携包 [`.tar.gz`](https://github.com/MiG-NJU/MiniSkydive/releases/download/v0.1.1-preview/MiniSkydive-Linux-x86_64.tar.gz)），执行 `chmod +x MiniSkydive-Linux-x86_64.run && ./MiniSkydive-Linux-x86_64.run` 即可一键安装（详见 [Linux 指南](docs/linux.zh-CN.md)）。
+- **macOS 14+（Apple Silicon）**：下载 [**`MiniSkydive-macOS-arm64.dmg`**](https://github.com/MiG-NJU/MiniSkydive/releases/download/v0.1.1-preview/MiniSkydive-macOS-arm64.dmg)，将 `MiniSkydive.app` 拖入 **应用程序（Applications）** 打开，在 **Settings → API &amp; Model** 中配置模型即可（语音识别默认内置本地 `SenseVoice-Small int8`）。
 
 **方式二 · 从源码编译运行**
 
