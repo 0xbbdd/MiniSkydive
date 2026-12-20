@@ -408,8 +408,37 @@ class MiniSkydiveLinuxClient:
         )
         self.entry.pack(side="left", fill="x", expand=True, padx=sp(6), pady=sp(10), ipady=sp(4))
         self.entry.bind("<Button-1>", self._focus_entry)
+        self._bind_entry_shortcuts(self.entry)
         self.entry.bind("<Return>", self._on_submit_text)
         self.entry.bind("<Escape>", lambda _e: self._on_stop_clicked())
+
+    @staticmethod
+    def _bind_entry_shortcuts(ent: Any) -> None:
+        """Bind standard Ctrl+A (Select All) & Ctrl+V (CLIPBOARD paste) on Linux Tkinter Entry widgets."""
+        def _select_all(_e: Any = None) -> str:
+            if callable(getattr(ent, "select_range", None)):
+                ent.select_range(0, "end")
+            if callable(getattr(ent, "icursor", None)):
+                ent.icursor("end")
+            return "break"
+
+        def _paste_clip(_e: Any = None) -> str:
+            try:
+                txt = ent.clipboard_get()
+            except Exception:
+                return "break"
+            if txt:
+                try:
+                    ent.delete("sel.first", "sel.last")
+                except Exception:
+                    pass
+                ent.insert("insert", txt)
+            return "break"
+
+        ent.bind("<Control-a>", _select_all)
+        ent.bind("<Control-A>", _select_all)
+        ent.bind("<Control-v>", _paste_clip)
+        ent.bind("<Control-V>", _paste_clip)
 
     def _focus_entry(self, _event: Any = None) -> None:
         if callable(getattr(self.root, "focus_force", None)):
@@ -580,6 +609,8 @@ class MiniSkydiveLinuxClient:
         self.caption_win.geometry(f"{cw}x{ch}+{cx}+{cy}")
         if callable(getattr(self.caption_win, "deiconify", None)):
             self.caption_win.deiconify()
+        if self.caption_win.winfo_id():
+            _try_make_x11_window_click_through(int(self.caption_win.winfo_id()))
         self._caption_expiry = time.monotonic() + max(2.0, min(20.0, ttl_ms / 1000.0))
 
     def _hide_caption(self) -> None:
@@ -602,6 +633,8 @@ class MiniSkydiveLinuxClient:
             self._cursor_visible = True
             if callable(getattr(self.cursor_win, "deiconify", None)):
                 self.cursor_win.deiconify()
+            if self.cursor_win.winfo_id():
+                _try_make_x11_window_click_through(int(self.cursor_win.winfo_id()))
         self._render_virtual_cursor_step()
 
     def _render_virtual_cursor_step(self) -> None:
@@ -675,6 +708,7 @@ class MiniSkydiveLinuxClient:
             tk.Label(win, text=label_txt, fg="#94A3B8", bg="#111622", font=("Sans", 9, "bold"), anchor="w").pack(fill="x", padx=sp(18), pady=(sp(10), sp(2)))
             ent = tk.Entry(win, bg="#1B2335", fg="#F8FAFC", insertbackground="#38BDF8", relief="flat", font=("Sans", 10), show="•" if secret else "")
             ent.pack(fill="x", padx=sp(18), ipady=sp(4))
+            self._bind_entry_shortcuts(ent)
             if initial:
                 ent.insert(0, initial)
             return ent

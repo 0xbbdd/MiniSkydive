@@ -131,7 +131,7 @@ fi
 SYS_PY=""
 for cand in python3.12 python3.11 python3; do
   if command -v "$cand" >/dev/null 2>&1; then
-    if "$cand" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)' 2>/dev/null; then
+    if "$cand" -c 'import sys, tkinter; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)' 2>/dev/null; then
       SYS_PY="$cand"
       break
     fi
@@ -147,11 +147,11 @@ else
   export UV_HTTP_TIMEOUT=25
   export UV_DEFAULT_INDEX="https://pypi.tuna.tsinghua.edu.cn/simple"
   if [ -n "$SYS_PY" ]; then
-    "$UV_BIN" venv --python "$SYS_PY" "$ROOT/.venv" || "$UV_BIN" venv --python 3.12 "$ROOT/.venv"
+    "$UV_BIN" venv --python "$SYS_PY" "$ROOT/.venv" || "$UV_BIN" venv --python-preference only-managed --python 3.12 "$ROOT/.venv"
   else
-    "$UV_BIN" venv --python 3.12 "$ROOT/.venv" || {
+    "$UV_BIN" venv --python-preference only-managed --python 3.12 "$ROOT/.venv" || {
       export UV_PYTHON_INSTALL_MIRROR="https://gh-proxy.com/https://github.com/astral-sh/python-build-standalone/releases/download"
-      "$UV_BIN" venv --python 3.12 "$ROOT/.venv"
+      "$UV_BIN" venv --python-preference only-managed --python 3.12 "$ROOT/.venv"
     }
   fi
   "$UV_BIN" pip install --python "$VENV_PY" --index-url "https://pypi.tuna.tsinghua.edu.cn/simple" -e "$ROOT" mss \

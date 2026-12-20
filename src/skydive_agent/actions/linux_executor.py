@@ -398,7 +398,62 @@ def _catmull_rom_points(pts: list[tuple[float, float]], samples_per_seg: int = 1
 
 
 class _XTestFallback:
-    """Zero-dependency X11 mouse injection via `libX11.so.6` + `libXtst.so.6` when `xdotool` is absent."""
+    """Zero-dependency X11 mouse & keyboard injection via `libX11.so.6` + `libXtst.so.6` when `xdotool` is absent."""
+
+    _KEYSYM_ALIASES: dict[str, str] = {
+        "ctrl": "Control_L",
+        "alt": "Alt_L",
+        "shift": "Shift_L",
+        "super": "Super_L",
+        "Return": "Return",
+        "Escape": "Escape",
+        "BackSpace": "BackSpace",
+        "Tab": "Tab",
+        "Delete": "Delete",
+        "space": "space",
+        "Up": "Up",
+        "Down": "Down",
+        "Left": "Left",
+        "Right": "Right",
+    }
+    _ASCII_SHIFT_CHARS = set('~!@#$%^&*()_+{}|:"<>?')
+    _ASCII_KEYSYM_MAP: dict[str, str] = {
+        " ": "space",
+        "\n": "Return",
+        "\t": "Tab",
+        ".": "period",
+        ",": "comma",
+        "/": "slash",
+        "\\": "backslash",
+        "-": "minus",
+        "_": "underscore",
+        "=": "equal",
+        "+": "plus",
+        ":": "colon",
+        ";": "semicolon",
+        "'": "apostrophe",
+        '"': "quotedbl",
+        "!": "exclam",
+        "@": "at",
+        "#": "numbersign",
+        "$": "dollar",
+        "%": "percent",
+        "^": "asciicircum",
+        "&": "ampersand",
+        "*": "asterisk",
+        "(": "parenleft",
+        ")": "parenright",
+        "[": "bracketleft",
+        "]": "bracketright",
+        "{": "braceleft",
+        "}": "braceright",
+        "<": "less",
+        ">": "greater",
+        "?": "question",
+        "~": "asciitilde",
+        "`": "grave",
+        "|": "bar",
+    }
 
     def __init__(self) -> None:
         self._x11 = ctypes.cdll.LoadLibrary("libX11.so.6")
@@ -407,8 +462,13 @@ class _XTestFallback:
         self._x11.XOpenDisplay.restype = ctypes.c_void_p
         self._x11.XCloseDisplay.argtypes = [ctypes.c_void_p]
         self._x11.XFlush.argtypes = [ctypes.c_void_p]
+        self._x11.XStringToKeysym.argtypes = [ctypes.c_char_p]
+        self._x11.XStringToKeysym.restype = ctypes.c_ulong
+        self._x11.XKeysymToKeycode.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+        self._x11.XKeysymToKeycode.restype = ctypes.c_ubyte
         self._xtst.XTestFakeMotionEvent.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_ulong]
         self._xtst.XTestFakeButtonEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_int, ctypes.c_ulong]
+        self._xtst.XTestFakeKeyEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_int, ctypes.c_ulong]
 
     def pointer_op(self, ops: list[tuple[str, int, int]]) -> None:
         dpy = self._x11.XOpenDisplay(None)
@@ -425,6 +485,57 @@ class _XTestFallback:
                 self._x11.XFlush(dpy)
                 if kind in ("down", "up"):
                     time.sleep(0.012)
+        finally:
+            self._x11.XCloseDisplay(dpy)
+
+    def press_keys(self, norm_keys: list[str]) -> None:
+        if not norm_keys:
+            return
+        dpy = self._x11.XOpenDisplay(None)
+        if not dpy:
+            raise RuntimeError("XOpenDisplay returned NULL (check $DISPLAY)")
+        try:
+            codes: list[int] = []
+            for k in norm_keys:
+                sym_name = self._KEYSYM_ALIASES.get(k, k)
+                ks = self._x11.XStringToKeysym(sym_name.encode("ascii", errors="ignore"))
+                kc = int(self._x11.XKeysymToKeycode(dpy, ks)) if ks else 0
+                if kc:
+                    codes.append(kc)
+            for kc in codes:
+                self._xtst.XTestFakeKeyEvent(dpy, kc, 1, 0)
+            self._x11.XFlush(dpy)
+            time.sleep(0.015)
+            for kc in reversed(codes):
+                self._xtst.XTestFakeKeyEvent(dpy, kc, 0, 0)
+            self._x11.XFlush(dpy)
+        finally:
+            self._x11.XCloseDisplay(dpy)
+
+    def type_ascii(self, text: str) -> None:
+        if not text:
+            return
+        dpy = self._x11.XOpenDisplay(None)
+        if not dpy:
+            raise RuntimeError("XOpenDisplay returned NULL (check $DISPLAY)")
+        try:
+            shift_ks = self._x11.XStringToKeysym(b"Shift_L")
+            shift_kc = int(self._x11.XKeysymToKeycode(dpy, shift_ks)) if shift_ks else 0
+            for ch in text:
+                need_shift = ch.isupper() or (ch in self._ASCII_SHIFT_CHARS)
+                sym_name = self._ASCII_KEYSYM_MAP.get(ch, ch)
+                ks = self._x11.XStringToKeysym(sym_name.encode("ascii", errors="ignore"))
+                kc = int(self._x11.XKeysymToKeycode(dpy, ks)) if ks else 0
+                if not kc:
+                    continue
+                if need_shift and shift_kc:
+                    self._xtst.XTestFakeKeyEvent(dpy, shift_kc, 1, 0)
+                self._xtst.XTestFakeKeyEvent(dpy, kc, 1, 0)
+                self._xtst.XTestFakeKeyEvent(dpy, kc, 0, 0)
+                if need_shift and shift_kc:
+                    self._xtst.XTestFakeKeyEvent(dpy, shift_kc, 0, 0)
+                self._x11.XFlush(dpy)
+                time.sleep(0.008)
         finally:
             self._x11.XCloseDisplay(dpy)
 
@@ -491,9 +602,8 @@ class LinuxExecutor:
         if self._has_tool("xdotool") and detect_linux_session_type() != "wayland":
             args = ["xdotool"]
             for kind, a, b in ops:
-                if kind == "move":
-                    args.extend(["mousemove", "--sync", str(a), str(b)])
-                elif kind == "move_fast":
+                if kind in ("move", "move_fast"):
+                    # Avoid `mousemove --sync`, which can hang on X11/Xvfb when the cursor is already at (a, b)
                     args.extend(["mousemove", str(a), str(b)])
                 elif kind == "click":
                     if b > 1:
@@ -578,6 +688,19 @@ class LinuxExecutor:
             if res.returncode == 0:
                 return
 
+        # Zero-dependency X11 XTest fallback when `xdotool` is not installed on vanilla Ubuntu/Linux
+        if not is_wayland and sys.platform.startswith("linux") and os.environ.get("DISPLAY"):
+            if self._xtest is None:
+                self._xtest = _XTestFallback()
+            if has_non_ascii and self._has_tool("xclip"):
+                c_res = self._run_cmd(["xclip", "-selection", "clipboard"], stdin_bytes=text.encode("utf-8"))
+                if c_res.returncode == 0:
+                    self._xtest.press_keys(["ctrl", "v"])
+                    return
+            if not has_non_ascii:
+                self._xtest.type_ascii(text)
+                return
+
         raise RuntimeError("Linux text entry unavailable (install `xdotool` + `xclip` on X11, or `wtype` on Wayland)")
 
     def _press_keys_sync(self, keys: list[str]) -> None:
@@ -604,6 +727,11 @@ class LinuxExecutor:
             res = self._run_cmd(w_args)
             if res.returncode == 0:
                 return
+        if not is_wayland and sys.platform.startswith("linux") and os.environ.get("DISPLAY"):
+            if self._xtest is None:
+                self._xtest = _XTestFallback()
+            self._xtest.press_keys(norm)
+            return
         raise RuntimeError(f"Linux key press unavailable for `{combo}` (install `xdotool` or `wtype`)")
 
     def _open_app_sync(self, raw_name: str) -> None:

@@ -105,7 +105,7 @@ def test_linux_target_executor_verbs_and_companion_ui(monkeypatch):
     asyncio.run(_run_all())
 
     flat_argvs = [" ".join(a) for a, _ in recorded_cmds]
-    assert any("xdotool mousemove --sync 960 540 click 1" in s for s in flat_argvs)
+    assert any("xdotool mousemove 960 540 click 1" in s for s in flat_argvs)
     assert any("click --repeat 2" in s for s in flat_argvs)
     assert any("click 3" in s for s in flat_argvs)
     assert any("click --repeat 3 --delay 55 4" in s for s in flat_argvs)  # X11 wheel up (3 ticks)
