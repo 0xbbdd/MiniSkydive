@@ -124,6 +124,73 @@ def _compute_masked_screen_diff(prev_gray: np.ndarray | None, gray: np.ndarray) 
     return float(np.sum(changed)) / float(max(1, int(np.sum(mask))))
 
 
+def _set_x11_borderless_managed(xid: int) -> None:
+    """Remove titlebar/borders via EWMH/Motif `_MOTIF_WM_HINTS` while keeping WM keyboard focus & IME input on Ubuntu/Linux."""
+    if not sys.platform.startswith("linux") or not xid or not os.environ.get("DISPLAY"):
+        return
+    try:
+        x11 = ctypes.cdll.LoadLibrary("libX11.so.6")
+        x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
+        x11.XOpenDisplay.restype = ctypes.c_void_p
+        x11.XCloseDisplay.argtypes = [ctypes.c_void_p]
+        x11.XFlush.argtypes = [ctypes.c_void_p]
+        x11.XInternAtom.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]
+        x11.XInternAtom.restype = ctypes.c_ulong
+        x11.XChangeProperty.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_ulong,
+            ctypes.c_ulong,
+            ctypes.c_ulong,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_void_p,
+            ctypes.c_int,
+        ]
+        x11.XQueryTree.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_ulong,
+            ctypes.POINTER(ctypes.c_ulong),
+            ctypes.POINTER(ctypes.c_ulong),
+            ctypes.POINTER(ctypes.POINTER(ctypes.c_ulong)),
+            ctypes.POINTER(ctypes.c_uint),
+        ]
+        x11.XQueryTree.restype = ctypes.c_int
+        x11.XFree.argtypes = [ctypes.c_void_p]
+        dpy = x11.XOpenDisplay(None)
+        if not dpy:
+            return
+        try:
+            atom = x11.XInternAtom(dpy, b"_MOTIF_WM_HINTS", 0)
+            if not atom:
+                return
+            # flags=2 (MWM_HINTS_DECORATIONS), functions=0, decorations=0, input_mode=0, status=0
+            hints = (ctypes.c_ulong * 5)(2, 0, 0, 0, 0)
+            chain = [int(xid)]
+            cur = int(xid)
+            for _ in range(4):
+                rw = ctypes.c_ulong(0)
+                pw = ctypes.c_ulong(0)
+                ch = ctypes.POINTER(ctypes.c_ulong)()
+                nc = ctypes.c_uint(0)
+                if not x11.XQueryTree(dpy, cur, ctypes.byref(rw), ctypes.byref(pw), ctypes.byref(ch), ctypes.byref(nc)):
+                    break
+                if ch:
+                    x11.XFree(ch)
+                pval = int(pw.value)
+                if not pval or pval == int(rw.value) or pval in chain:
+                    break
+                chain.append(pval)
+                cur = pval
+            # PropModeReplace = 0, format = 32, nelements = 5
+            for target_xid in chain:
+                x11.XChangeProperty(dpy, target_xid, atom, atom, 32, 0, ctypes.byref(hints), 5)
+            x11.XFlush(dpy)
+        finally:
+            x11.XCloseDisplay(dpy)
+    except Exception:
+        pass
+
+
 def _try_make_x11_window_click_through(xid: int) -> None:
     """Apply empty XShape input region (`ShapeInput = 2`) on X11 (including outer Tk wrapper window) so overlay widgets never intercept clicks."""
     if not sys.platform.startswith("linux") or not xid or not os.environ.get("DISPLAY"):
@@ -221,14 +288,23 @@ class MiniSkydiveLinuxClient:
         self.origin_x, self.origin_y, self.screen_w, self.screen_h = get_linux_primary_bounds()
         self.root = self.tk.Tk()
         self.root.title("MiniSkydive")
-        self.root.overrideredirect(True)
+        # IMPORTANT on Ubuntu/GNOME/KDE/Wayland: NEVER use `overrideredirect(True)` on the interactive Floating Bar!
+        # Window managers deny keyboard focus & IME input to `overrideredirect` windows, making the text box un-typeable.
+        # Instead keep `self.root` WM-managed and strip borders via `_MOTIF_WM_HINTS` (decorations=0) + `-topmost`.
         self.root.attributes("-topmost", True)
+        if callable(getattr(self.root, "resizable", None)):
+            self.root.resizable(False, False)
         self.root.configure(bg="#111622")
         self.dpi_scale = _detect_dpi_scale(self.root)
 
         self._drag_origin = (0, 0)
         self._build_floating_bar()
         self._layout_floating_bar()
+        self.root.update_idletasks()
+        if self.root.winfo_id():
+            _set_x11_borderless_managed(int(self.root.winfo_id()))
+            if callable(getattr(self.root, "after", None)):
+                self.root.after(120, lambda: _set_x11_borderless_managed(int(self.root.winfo_id())))
         self._build_hud_overlays()
 
         self._caption_expiry: float = 0.0
@@ -331,8 +407,21 @@ class MiniSkydiveLinuxClient:
             font=("Sans", 10),
         )
         self.entry.pack(side="left", fill="x", expand=True, padx=sp(6), pady=sp(10), ipady=sp(4))
+        self.entry.bind("<Button-1>", self._focus_entry)
         self.entry.bind("<Return>", self._on_submit_text)
         self.entry.bind("<Escape>", lambda _e: self._on_stop_clicked())
+
+    def _focus_entry(self, _event: Any = None) -> None:
+        if callable(getattr(self.root, "focus_force", None)):
+            try:
+                self.root.focus_force()
+            except Exception:
+                pass
+        if callable(getattr(self.entry, "focus_set", None)):
+            try:
+                self.entry.focus_set()
+            except Exception:
+                pass
 
     def _build_hud_overlays(self) -> None:
         """Build compositor-independent floating Caption Platter and Virtual Agent Cursor windows."""
