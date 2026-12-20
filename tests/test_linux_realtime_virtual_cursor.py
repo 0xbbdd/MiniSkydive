@@ -37,7 +37,7 @@ from skydive_agent.audio.asr import MockASR
 from skydive_agent.config import AppConfig, LLMConfig
 from skydive_agent.context.history_store import HistoryStore
 from skydive_agent.llm.client import LLMCallResult, UnifiedDualModeLLM
-from skydive_agent.llm.realtime_bridge import build_realtime_endpoint, resolve_realtime_provider
+from skydive_agent.llm.realtime_bridge import build_realtime_endpoint, resolve_realtime_provider, resolve_ws_proxy
 from skydive_agent.types import ScreenFrame
 from windows.miniskydive_win import MiniSkydiveWindowsClient, _HeadlessTkStub
 
@@ -136,7 +136,7 @@ def test_linux_target_executor_verbs_and_companion_ui(monkeypatch):
     lc.ui_queue.put(("live_state", {"on": False, "status_hint": "Paused"}))
     lc._ui_tick()
     assert lc.live_on is False
-    assert lc.mic_btn.get() == "🔇 Mic OFF"
+    assert lc.mic_btn.get() == "○ Mic OFF"
     assert lc.state_lbl.get() == "PAUSED"
     lc._quit_app()
 
@@ -144,12 +144,32 @@ def test_linux_target_executor_verbs_and_companion_ui(monkeypatch):
 # ---------------------------------------------------------------------------
 # 2. HTTP OpenAI & Gemini Official Endpoint Compatibility + Dialect Detection
 # ---------------------------------------------------------------------------
-def test_realtime_provider_detection_and_official_http_payload_cleanliness():
+def test_realtime_provider_detection_and_official_http_payload_cleanliness(monkeypatch):
+    import urllib.request
+
     assert resolve_realtime_provider(LLMConfig(dialect="deepseek", model="deepseek-v4")) is None
     assert resolve_realtime_provider(LLMConfig(dialect="openai_realtime", model="gpt-4o-realtime-preview")) == "openai_realtime"
     assert resolve_realtime_provider(LLMConfig(dialect="deepseek", model="gpt-4o-realtime-preview")) == "openai_realtime"
     assert resolve_realtime_provider(LLMConfig(dialect="gemini_live", model="gemini-2.0-flash-exp")) == "gemini_live"
     assert resolve_realtime_provider(LLMConfig(dialect="deepseek", model="gemini-4-live")) == "gemini_live"
+
+    # Leftover local default URL `http://127.0.0.1:8000/v1` + `your-vision-model` must auto-upgrade on Windows!
+    oai_def_url, _ = build_realtime_endpoint(
+        LLMConfig(dialect="openai_realtime", base_url="http://127.0.0.1:8000/v1", model="your-vision-model", api_key_value="sk-w"),
+        "openai_realtime",
+    )
+    assert oai_def_url == "wss://api.openai.com/v1/realtime?model=gpt-4o-realtime-preview"
+
+    # Clash / v2rayN Windows System Proxy returns BOTH `socks` and `https`/`http` -> MUST pick HTTP CONNECT (`http://...`)
+    # instead of `socks5h://` so Windows never crashes without `python-socks`!
+    monkeypatch.setattr(
+        urllib.request,
+        "getproxies",
+        lambda: {"http": "http://127.0.0.1:7890", "https": "http://127.0.0.1:7890", "socks": "http://127.0.0.1:7890"},
+    )
+    monkeypatch.setattr(urllib.request, "proxy_bypass", lambda _h: False)
+    assert resolve_ws_proxy("wss://api.openai.com/v1/realtime") == "http://127.0.0.1:7890"
+    assert resolve_ws_proxy("ws://127.0.0.1:8790/v1/session") is None
 
     oai_url, oai_hdr = build_realtime_endpoint(
         LLMConfig(dialect="openai_realtime", base_url="https://api.openai.com/v1", model="gpt-4o-realtime-preview", api_key_value="sk-test123"),
@@ -530,11 +550,18 @@ def test_virtual_cursor_toggle_and_windows_overlay_cleanup(tmp_path):
                     break
             assert saw_cursor_off is False
 
-    # Windows client Virtual Agent Cursor glide + automatic TTL cleanup
+    # Windows client Virtual Agent Cursor smooth multi-frame glide + automatic TTL cleanup
     wc = MiniSkydiveWindowsClient("ws://127.0.0.1:8790/v1/session", tk_module=_HeadlessTkStub, virtual_cursor=True)
+    start_pos = wc._cursor_pos
     wc.ui_queue.put(("cursor", (320, 200, "click")))
     wc._ui_tick()
     assert len(wc._cursor_item_ids) == 5
+    mid_pos = wc._cursor_pos
+    # First tick interpolates smoothly between initial position and (320, 200) rather than teleporting
+    assert mid_pos != start_pos and mid_pos != (320.0, 200.0)
+    for _ in range(15):
+        wc._ui_tick()
+    assert wc._cursor_pos == (320.0, 200.0)
     wc._cursor_expiry = time.monotonic() - 0.1
     wc._ui_tick()
     assert wc._cursor_item_ids == []

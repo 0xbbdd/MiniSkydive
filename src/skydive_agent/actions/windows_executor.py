@@ -301,6 +301,14 @@ def enable_windows_dpi_awareness() -> None:
 def get_windows_primary_bounds() -> tuple[int, int, int, int]:
     """Return `(0, 0, width, height)` of the primary Windows display in physical pixels."""
     if sys.platform != "win32":
+        sim = os.environ.get("MINISKYDIVE_PRIMARY_BOUNDS", "").strip().lower()
+        if "x" in sim:
+            try:
+                sw, sh = (int(p) for p in sim.split("x", 1))
+                if sw > 0 and sh > 0:
+                    return (0, 0, sw, sh)
+            except Exception:
+                pass
         return (0, 0, 1920, 1080)
     enable_windows_dpi_awareness()
     user32 = ctypes.windll.user32  # type: ignore[attr-defined]
@@ -353,7 +361,7 @@ def recent_synthetic_esc(window_s: float = 0.20) -> bool:
 
 def capture_windows_screen(*, max_edge: int = 1280, jpeg_quality: int = 65, seq: int = 0) -> ScreenFrame:
     """Capture the primary Windows display via `mss` (if installed) or native Win32 GDI `BitBlt`."""
-    if sys.platform != "win32":
+    if sys.platform != "win32" and os.environ.get("MINISKYDIVE_ALLOW_MSS_SIM") != "1":
         raise RuntimeError("capture_windows_screen is only available on Windows")
     enable_windows_dpi_awareness()
 

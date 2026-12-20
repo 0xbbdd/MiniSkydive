@@ -171,7 +171,7 @@ def _resolve_hex_color(name: str | None, default: str = "#FF685C") -> str:
 
 
 def _make_win32_click_through(hwnd: int) -> None:
-    """Apply `WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE` to an overlay HWND."""
+    """Apply `WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE` + colorkey + capture exclusion."""
     if sys.platform != "win32" or not hwnd:
         return
     GWL_EXSTYLE = -20
@@ -179,6 +179,8 @@ def _make_win32_click_through(hwnd: int) -> None:
     WS_EX_TRANSPARENT = 0x00000020
     WS_EX_TOOLWINDOW = 0x00000080
     WS_EX_NOACTIVATE = 0x08000000
+    LWA_COLORKEY = 0x00000001
+    WDA_EXCLUDEFROMCAPTURE = 0x00000011
     user32 = ctypes.windll.user32  # type: ignore[attr-defined]
     style = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
     user32.SetWindowLongW(
@@ -186,6 +188,108 @@ def _make_win32_click_through(hwnd: int) -> None:
         GWL_EXSTYLE,
         style | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
     )
+    # Reinforce BGR colorkey for TRANSPARENT_KEY="#010203" -> 0x00030201
+    if hasattr(user32, "SetLayeredWindowAttributes"):
+        try:
+            user32.SetLayeredWindowAttributes(hwnd, 0x00030201, 255, LWA_COLORKEY)
+        except Exception:
+            pass
+    # Exclude HUD ink & Virtual AI Cursor from screen capture on Win10 2004+ / Win11 so VLM never sees its own cursor badge
+    if hasattr(user32, "SetWindowDisplayAffinity"):
+        try:
+            user32.SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE)
+        except Exception:
+            pass
+
+
+class _XRectangle(ctypes.Structure):
+    _fields_ = [
+        ("x", ctypes.c_short),
+        ("y", ctypes.c_short),
+        ("width", ctypes.c_ushort),
+        ("height", ctypes.c_ushort),
+    ]
+
+
+def _collect_x11_window_chain(x11: Any, dpy: int, win_id: int) -> list[int]:
+    x11.XQueryTree.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_ulong,
+        ctypes.POINTER(ctypes.c_ulong),
+        ctypes.POINTER(ctypes.c_ulong),
+        ctypes.POINTER(ctypes.POINTER(ctypes.c_ulong)),
+        ctypes.POINTER(ctypes.c_uint),
+    ]
+    x11.XQueryTree.restype = ctypes.c_int
+    x11.XFree.argtypes = [ctypes.c_void_p]
+    chain = [int(win_id)]
+    cur = int(win_id)
+    for _ in range(6):
+        root_w = ctypes.c_ulong(0)
+        parent_w = ctypes.c_ulong(0)
+        children_p = ctypes.POINTER(ctypes.c_ulong)()
+        nchildren = ctypes.c_uint(0)
+        if not x11.XQueryTree(dpy, cur, ctypes.byref(root_w), ctypes.byref(parent_w), ctypes.byref(children_p), ctypes.byref(nchildren)):
+            break
+        if children_p:
+            x11.XFree(children_p)
+        pw = int(parent_w.value)
+        rw = int(root_w.value)
+        if not pw or pw == rw or pw in chain:
+            break
+        chain.append(pw)
+        cur = pw
+    return chain
+
+
+def _sync_x11_overlay_shape(win_id: int, bboxes: list[tuple[int, int, int, int]]) -> None:
+    """On X11 desktop simulations (Xvfb / WSLg), cut out `TRANSPARENT_KEY` and make input click-through via XShape."""
+    if sys.platform == "win32" or not win_id:
+        return
+    try:
+        x11 = ctypes.cdll.LoadLibrary("libX11.so.6")
+        xext = ctypes.cdll.LoadLibrary("libXext.so.6")
+        x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
+        x11.XOpenDisplay.restype = ctypes.c_void_p
+        x11.XCloseDisplay.argtypes = [ctypes.c_void_p]
+        x11.XFlush.argtypes = [ctypes.c_void_p]
+        xext.XShapeCombineRectangles.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_ulong,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.POINTER(_XRectangle),
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+        ]
+        dpy = x11.XOpenDisplay(None)
+        if not dpy:
+            return
+        try:
+            targets = _collect_x11_window_chain(x11, dpy, int(win_id))
+            rects: list[_XRectangle] = []
+            for x0, y0, x1, y1 in bboxes:
+                rx = max(0, int(x0) - 3)
+                ry = max(0, int(y0) - 3)
+                rw = max(1, int(x1 - x0) + 6)
+                rh = max(1, int(y1 - y0) + 6)
+                rects.append(_XRectangle(rx, ry, rw, rh))
+            arr = (_XRectangle * len(rects))(*rects) if rects else None
+            for target_xid in targets:
+                # ShapeInput (2) = empty -> 100% click-through on X11 (matches Win32 WS_EX_TRANSPARENT)
+                xext.XShapeCombineRectangles(dpy, target_xid, 2, 0, 0, None, 0, 0, 0)
+                # ShapeBounding (0) = union of active canvas item bounding boxes
+                if arr is not None:
+                    xext.XShapeCombineRectangles(dpy, target_xid, 0, 0, 0, arr, len(rects), 0, 0)
+                else:
+                    xext.XShapeCombineRectangles(dpy, target_xid, 0, 0, 0, None, 0, 0, 0)
+            x11.XFlush(dpy)
+        finally:
+            x11.XCloseDisplay(dpy)
+    except Exception:
+        pass
 
 
 class MiniSkydiveWindowsClient:
@@ -343,6 +447,23 @@ class MiniSkydiveWindowsClient:
         self.entry.bind("<Return>", self._on_submit_text)
         self.entry.bind("<Escape>", lambda _e: self._on_stop_clicked())
 
+    def _refresh_overlay_platform_mask(self) -> None:
+        ov = getattr(self, "overlay_win", None)
+        if ov is None:
+            return
+        if sys.platform == "win32":
+            hwnd = ctypes.windll.user32.GetParent(ov.winfo_id()) or ov.winfo_id()  # type: ignore[attr-defined]
+            _make_win32_click_through(hwnd)
+        elif ov.winfo_id():
+            find_all = getattr(self.canvas, "find_all", None)
+            bboxes: list[tuple[int, int, int, int]] = []
+            if callable(find_all):
+                for cid in find_all():
+                    bb = self.canvas.bbox(cid)
+                    if bb and len(bb) == 4:
+                        bboxes.append((int(bb[0]), int(bb[1]), int(bb[2]), int(bb[3])))
+            _sync_x11_overlay_shape(int(ov.winfo_id()), bboxes)
+
     def _build_overlay_window(self) -> None:
         tk = self.tk
         ov = tk.Toplevel(self.root)
@@ -355,10 +476,10 @@ class MiniSkydiveWindowsClient:
         self.canvas = tk.Canvas(ov, width=self.screen_w, height=self.screen_h, bg=TRANSPARENT_KEY, highlightthickness=0)
         self.canvas.pack(fill="both", expand=True)
         ov.update_idletasks()
-        if sys.platform == "win32":
-            hwnd = ctypes.windll.user32.GetParent(ov.winfo_id()) or ov.winfo_id()  # type: ignore[attr-defined]
-            _make_win32_click_through(hwnd)
         self.overlay_win = ov
+        self._refresh_overlay_platform_mask()
+        if callable(getattr(self.root, "after", None)):
+            self.root.after(80, self._refresh_overlay_platform_mask)
 
     def _on_drag_start(self, event: Any) -> None:
         self._drag_origin = (event.x_root - self.root.winfo_x(), event.y_root - self.root.winfo_y())
@@ -525,9 +646,46 @@ class MiniSkydiveWindowsClient:
         tk.Label(win, text="Protocol / API Mode", fg="#94A3B8", bg="#111622", font=("Segoe UI", 9, "bold"), anchor="w").pack(fill="x", padx=sp(18), pady=(sp(10), sp(2)))
         dial_row = tk.Frame(win, bg="#111622")
         dial_row.pack(fill="x", padx=sp(18))
-        tk.Radiobutton(dial_row, text="HTTP VLM", variable=dialect_var, value="deepseek", bg="#111622", fg="#F8FAFC", selectcolor="#1E293B").pack(side="left")
-        tk.Radiobutton(dial_row, text="OpenAI Realtime", variable=dialect_var, value="openai_realtime", bg="#111622", fg="#F8FAFC", selectcolor="#1E293B").pack(side="left", padx=sp(10))
-        tk.Radiobutton(dial_row, text="Gemini Live", variable=dialect_var, value="gemini_live", bg="#111622", fg="#F8FAFC", selectcolor="#1E293B").pack(side="left")
+
+        _known_default_urls = {
+            "",
+            "http://127.0.0.1:8000/v1",
+            "wss://api.openai.com/v1/realtime",
+            "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent",
+        }
+        _known_default_models = {"", "your-vision-model", "gpt-4o-realtime-preview", "gemini-2.0-flash-live-001"}
+
+        url_e: Any = None
+        mod_e: Any = None
+
+        def _on_dialect_selected() -> None:
+            if url_e is None or mod_e is None:
+                return
+            sel = dialect_var.get()
+            cur_u = url_e.get().strip()
+            cur_m = mod_e.get().strip()
+            if sel == "openai_realtime":
+                if cur_u in _known_default_urls:
+                    url_e.delete(0, "end")
+                    url_e.insert(0, "wss://api.openai.com/v1/realtime")
+                if cur_m in _known_default_models:
+                    mod_e.delete(0, "end")
+                    mod_e.insert(0, "gpt-4o-realtime-preview")
+            elif sel == "gemini_live":
+                if cur_u in _known_default_urls:
+                    url_e.delete(0, "end")
+                    url_e.insert(0, "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent")
+                if cur_m in _known_default_models:
+                    mod_e.delete(0, "end")
+                    mod_e.insert(0, "gemini-2.0-flash-live-001")
+            else:
+                if cur_u in _known_default_urls:
+                    url_e.delete(0, "end")
+                    url_e.insert(0, "http://127.0.0.1:8000/v1")
+
+        tk.Radiobutton(dial_row, text="HTTP VLM", variable=dialect_var, value="deepseek", command=_on_dialect_selected, bg="#111622", fg="#F8FAFC", selectcolor="#1E293B").pack(side="left")
+        tk.Radiobutton(dial_row, text="OpenAI Realtime", variable=dialect_var, value="openai_realtime", command=_on_dialect_selected, bg="#111622", fg="#F8FAFC", selectcolor="#1E293B").pack(side="left", padx=sp(10))
+        tk.Radiobutton(dial_row, text="Gemini Live", variable=dialect_var, value="gemini_live", command=_on_dialect_selected, bg="#111622", fg="#F8FAFC", selectcolor="#1E293B").pack(side="left")
 
         url_e = add_field("Vision LLM Base URL / Realtime WS URL", str(llm_sec.get("base_url") or cfg_data.get("url") or "http://127.0.0.1:8000/v1"))
         mod_e = add_field("Vision / Realtime Model ID", str(llm_sec.get("model") or cfg_data.get("model") or ""))
@@ -621,6 +779,8 @@ class MiniSkydiveWindowsClient:
         win.geometry(f"{dlg_w}x{dlg_h}+{dx}+{dy}")
         if callable(getattr(win, "minsize", None)):
             win.minsize(min(dlg_w, sp(480)), min(dlg_h, req_h + sp(12) if req_h else dlg_h))
+        if callable(getattr(win, "lift", None)):
+            win.lift()
 
     def clear_ink(self) -> None:
         self.canvas.delete("all")
@@ -644,8 +804,6 @@ class MiniSkydiveWindowsClient:
             return
         tx = float(max(0, min(self.screen_w - 1, int(px))))
         ty = float(max(0, min(self.screen_h - 1, int(py))))
-        if not self._cursor_item_ids:
-            self._cursor_pos = (tx, ty)
         self._cursor_target = (tx, ty)
         self._cursor_verb = verb
         self._cursor_expiry = time.monotonic() + 3.2
@@ -837,6 +995,9 @@ class MiniSkydiveWindowsClient:
             for cid in self._caption_ids:
                 self.canvas.delete(cid)
             self._caption_ids.clear()
+
+        if sys.platform != "win32":
+            self._refresh_overlay_platform_mask()
 
         if not self.stop_flag.is_set():
             self.root.after(40, self._ui_tick)

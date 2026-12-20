@@ -14,8 +14,11 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import importlib.util
+import inspect
 import json
 import time
+import urllib.request
 from typing import Any, Awaitable, Callable
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
@@ -47,14 +50,56 @@ def _is_loopback_url(url: str) -> bool:
     return host in ("127.0.0.1", "localhost", "::1")
 
 
+def resolve_ws_proxy(ws_url: str) -> str | None:
+    """Resolve system/env proxy for WebSocket connections safely on Windows, macOS & Linux.
+
+    On Windows 10/11 (Registry Internet Settings from Clash/v2rayN) and macOS, `getproxies()`
+    often returns BOTH `socks` and `https`/`http`. Default `websockets` `proxy=True` prefers
+    `socks`, which crashes with `ImportError: python-socks is required` when `python-socks`
+    is not installed. Preferring `wss` -> `https` -> `http` uses stdlib HTTP CONNECT cleanly!
+    """
+    if _is_loopback_url(ws_url):
+        return None
+    parsed = urlparse(ws_url)
+    port = parsed.port or (443 if parsed.scheme == "wss" else 80)
+    if parsed.hostname and urllib.request.proxy_bypass(f"{parsed.hostname}:{port}"):
+        return None
+    proxies = urllib.request.getproxies()
+    for scheme in ("wss", "https", "http", "ws"):
+        cand = (proxies.get(scheme) or "").strip()
+        if cand:
+            if cand.startswith("socks") and importlib.util.find_spec("python_socks") is None:
+                continue
+            return cand
+    socks_cand = (proxies.get("socks") or "").strip()
+    if socks_cand and importlib.util.find_spec("python_socks") is not None:
+        if socks_cand.startswith("http://"):
+            return "socks5h://" + socks_cand[7:]
+        return socks_cand
+    return None
+
+
+_STALE_DEFAULT_URLS = {
+    "",
+    "http://127.0.0.1:8000",
+    "http://127.0.0.1:8000/v1",
+    "http://localhost:8000",
+    "http://localhost:8000/v1",
+    "https://api.deepseek.com",
+    "https://api.deepseek.com/v1",
+}
+
+
 def build_realtime_endpoint(cfg: LLMConfig, provider: str) -> tuple[str, dict[str, str]]:
     """Construct `(ws_url, headers)` for OpenAI Realtime or Google Gemini Live."""
     raw_url = sanitize_ascii_field(cfg.base_url).rstrip("/")
     model = sanitize_ascii_field(cfg.model)
+    if model in ("", "your-vision-model"):
+        model = "gemini-2.0-flash-live-001" if provider == "gemini_live" else "gpt-4o-realtime-preview"
     token = sanitize_api_token(cfg.api_key())
 
     if provider == "gemini_live":
-        if raw_url.startswith(("ws://", "wss://")):
+        if raw_url.startswith(("ws://", "wss://")) and "/v1/realtime" not in raw_url.lower():
             ws_url = raw_url
         else:
             ws_url = (
@@ -72,7 +117,9 @@ def build_realtime_endpoint(cfg: LLMConfig, provider: str) -> tuple[str, dict[st
         return final_url, headers
 
     # OpenAI Realtime (`/v1/realtime?model=...`)
-    if raw_url.startswith(("ws://", "wss://")):
+    if raw_url.lower() in _STALE_DEFAULT_URLS or "generativelanguage.googleapis.com" in raw_url.lower():
+        ws_url = "wss://api.openai.com/v1/realtime"
+    elif raw_url.startswith(("ws://", "wss://")):
         ws_url = raw_url
         if not urlparse(ws_url).path or urlparse(ws_url).path == "/":
             ws_url = ws_url.rstrip("/") + "/v1/realtime"
@@ -214,6 +261,9 @@ class RealtimeSessionBridge:
         self._closed = False
 
         self._resume_handle: str | None = None
+        self._conn_sig: tuple[str, str, str, str] | None = None
+        self._openai_supports_image: bool = True
+        self._last_openai_goal: str = ""
         self._last_video_sent_at: float = 0.0
         self._frame_dirty_for_openai: bool = True
         self._last_openai_frame_seq: int = -1
@@ -235,16 +285,40 @@ class RealtimeSessionBridge:
     def active_provider(self) -> str | None:
         return resolve_realtime_provider(self._get_cfg())
 
+    def _config_signature(self, prov: str) -> tuple[str, str, str, str]:
+        cfg = self._get_cfg()
+        ws_url, _ = build_realtime_endpoint(cfg, prov)
+        return (prov, ws_url, sanitize_ascii_field(cfg.model), sanitize_api_token(cfg.api_key()))
+
+    async def on_config_updated(self) -> None:
+        prov = self.active_provider()
+        if prov is None:
+            await self._teardown_socket()
+            self._conn_sig = None
+            return
+        if self._conn_sig is not None and self._config_signature(prov) != self._conn_sig:
+            await self._teardown_socket()
+            self._conn_sig = None
+
     async def ensure_connected(self) -> bool:
         prov = self.active_provider()
         if prov is None or self._closed:
             return False
-        if self._ws is not None and self.provider == prov and self._conn_task is not None and not self._conn_task.done():
+        sig = self._config_signature(prov)
+        if (
+            self._ws is not None
+            and self.provider == prov
+            and self._conn_sig == sig
+            and self._conn_task is not None
+            and not self._conn_task.done()
+        ):
             return True
         await self._teardown_socket()
         self.provider = prov
+        self._conn_sig = sig
+        self._openai_supports_image = True
         self._ready.clear()
-        self._conn_task = asyncio.create_task(self._connection_loop(prov))
+        self._conn_task = asyncio.create_task(self._connection_loop(prov, sig))
         try:
             await asyncio.wait_for(self._ready.wait(), timeout=8.0)
             return self._ws is not None
@@ -357,7 +431,7 @@ class RealtimeSessionBridge:
         )
 
     async def _attach_openai_screen_item_if_needed(self, frame: ScreenFrame | None, *, force: bool = False) -> None:
-        if frame is None:
+        if frame is None or not self._openai_supports_image:
             return
         if not force and not self._frame_dirty_for_openai and frame.seq == self._last_openai_frame_seq:
             return
@@ -407,8 +481,9 @@ class RealtimeSessionBridge:
 
         frame = self._get_latest_frame()
         if self.provider == "openai_realtime":
+            self._last_openai_goal = goal
             content_parts: list[dict[str, Any]] = []
-            if frame is not None:
+            if frame is not None and self._openai_supports_image:
                 b64 = base64.b64encode(frame.jpeg_bytes).decode("ascii")
                 content_parts.append({"type": "input_image", "image_url": f"data:image/jpeg;base64,{b64}"})
                 self._frame_dirty_for_openai = False
@@ -553,21 +628,23 @@ class RealtimeSessionBridge:
             await self._close_task("completed", "completed")
         await self._set_label("Listening", None)
 
-    async def _connection_loop(self, provider: str) -> None:
+    async def _connection_loop(self, provider: str, expected_sig: tuple[str, str, str, str]) -> None:
         import websockets
 
         self._exec_worker_task = asyncio.create_task(self._action_worker_loop())
-        while not self._closed and self.active_provider() == provider:
+        conn_params = inspect.signature(websockets.connect).parameters
+        while not self._closed and self.active_provider() == provider and self._config_signature(provider) == expected_sig:
             cfg = self._get_cfg()
             ws_url, headers = build_realtime_endpoint(cfg, provider)
-            use_proxy = None if _is_loopback_url(ws_url) else True
+            ws_kwargs: dict[str, Any] = {"max_size": 24 * 1024 * 1024}
+            if "additional_headers" in conn_params:
+                ws_kwargs["additional_headers"] = headers
+            elif "extra_headers" in conn_params:
+                ws_kwargs["extra_headers"] = headers
+            if "proxy" in conn_params:
+                ws_kwargs["proxy"] = resolve_ws_proxy(ws_url)
             try:
-                async with websockets.connect(
-                    ws_url,
-                    additional_headers=headers,
-                    max_size=24 * 1024 * 1024,
-                    proxy=use_proxy,
-                ) as ws:
+                async with websockets.connect(ws_url, **ws_kwargs) as ws:
                     self._ws = ws
                     if provider == "openai_realtime":
                         await self._ws_send(
@@ -654,6 +731,22 @@ class RealtimeSessionBridge:
             elif etype == "error":
                 err_obj = ev.get("error") or {}
                 msg = str(err_obj.get("message") or ev.get("message") or "Realtime API error")
+                if "input_image" in msg and self._openai_supports_image:
+                    # Graceful downgrade for audio/text-only OpenAI Realtime deployments
+                    self._openai_supports_image = False
+                    if self._last_openai_goal:
+                        await self._ws_send(
+                            {
+                                "type": "conversation.item.create",
+                                "item": {
+                                    "type": "message",
+                                    "role": "user",
+                                    "content": [{"type": "input_text", "text": f"User request: {self._last_openai_goal}\nEmit executable action line(s) now."}],
+                                },
+                            }
+                        )
+                        await self._ws_send({"type": "response.create", "response": {"modalities": ["text"]}})
+                    continue
                 if "cancel" not in msg.lower():
                     await self._emit("error", code="realtime", message=msg[:200])
 

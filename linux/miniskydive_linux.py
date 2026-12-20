@@ -125,7 +125,7 @@ def _compute_masked_screen_diff(prev_gray: np.ndarray | None, gray: np.ndarray) 
 
 
 def _try_make_x11_window_click_through(xid: int) -> None:
-    """Apply empty XShape input region (`ShapeInput = 2`) on X11 so overlay widgets never intercept clicks."""
+    """Apply empty XShape input region (`ShapeInput = 2`) on X11 (including outer Tk wrapper window) so overlay widgets never intercept clicks."""
     if not sys.platform.startswith("linux") or not xid or not os.environ.get("DISPLAY"):
         return
     try:
@@ -135,6 +135,16 @@ def _try_make_x11_window_click_through(xid: int) -> None:
         x11.XOpenDisplay.restype = ctypes.c_void_p
         x11.XCloseDisplay.argtypes = [ctypes.c_void_p]
         x11.XFlush.argtypes = [ctypes.c_void_p]
+        x11.XQueryTree.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_ulong,
+            ctypes.POINTER(ctypes.c_ulong),
+            ctypes.POINTER(ctypes.c_ulong),
+            ctypes.POINTER(ctypes.POINTER(ctypes.c_ulong)),
+            ctypes.POINTER(ctypes.c_uint),
+        ]
+        x11.XQueryTree.restype = ctypes.c_int
+        x11.XFree.argtypes = [ctypes.c_void_p]
         xext.XShapeCombineRectangles.argtypes = [
             ctypes.c_void_p,
             ctypes.c_ulong,
@@ -149,8 +159,25 @@ def _try_make_x11_window_click_through(xid: int) -> None:
         dpy = x11.XOpenDisplay(None)
         if dpy:
             try:
-                # destKind=2 (ShapeInput), op=0 (ShapeSet), n_rects=0 -> 100% click-through
-                xext.XShapeCombineRectangles(dpy, int(xid), 2, 0, 0, None, 0, 0, 0)
+                chain = [int(xid)]
+                cur = int(xid)
+                for _ in range(6):
+                    rw = ctypes.c_ulong(0)
+                    pw = ctypes.c_ulong(0)
+                    ch = ctypes.POINTER(ctypes.c_ulong)()
+                    nc = ctypes.c_uint(0)
+                    if not x11.XQueryTree(dpy, cur, ctypes.byref(rw), ctypes.byref(pw), ctypes.byref(ch), ctypes.byref(nc)):
+                        break
+                    if ch:
+                        x11.XFree(ch)
+                    pval = int(pw.value)
+                    if not pval or pval == int(rw.value) or pval in chain:
+                        break
+                    chain.append(pval)
+                    cur = pval
+                for target_xid in chain:
+                    # destKind=2 (ShapeInput), op=0 (ShapeSet), n_rects=0 -> 100% click-through
+                    xext.XShapeCombineRectangles(dpy, target_xid, 2, 0, 0, None, 0, 0, 0)
                 x11.XFlush(dpy)
             finally:
                 x11.XCloseDisplay(dpy)
@@ -272,7 +299,7 @@ class MiniSkydiveLinuxClient:
 
         self.mic_btn = tk.Button(
             bar,
-            text="🎙 Mic ON",
+            text="● Mic ON",
             command=self._toggle_mic,
             bg="#1D4ED8",
             fg="#FFFFFF",
@@ -412,7 +439,7 @@ class MiniSkydiveLinuxClient:
     def _apply_live_state(self, on: bool, *, status_hint: str | None = None) -> None:
         self.live_on = bool(on)
         self.mic_btn.configure(
-            text="🎙 Mic ON" if self.live_on else "🔇 Mic OFF",
+            text="● Mic ON" if self.live_on else "○ Mic OFF",
             bg="#1D4ED8" if self.live_on else "#334155",
         )
         if status_hint and not self.task_active:
@@ -476,8 +503,6 @@ class MiniSkydiveLinuxClient:
             return
         tx = float(max(0, min(self.screen_w - 1, int(px))))
         ty = float(max(0, min(self.screen_h - 1, int(py))))
-        if not self._cursor_visible:
-            self._cursor_pos = (tx, ty)
         self._cursor_target = (tx, ty)
         badge_txt = "↖ AI ●" if verb in ("click", "double_click", "right_click", "drag") else "↖ AI"
         badge_bg = "#0EA5E9" if verb in ("click", "double_click", "right_click") else "#0284C7"
@@ -571,8 +596,43 @@ class MiniSkydiveLinuxClient:
         tk.Label(win, text="Protocol / API Mode", fg="#94A3B8", bg="#111622", font=("Sans", 9, "bold"), anchor="w").pack(fill="x", padx=sp(18), pady=(sp(10), sp(2)))
         dial_row = tk.Frame(win, bg="#111622")
         dial_row.pack(fill="x", padx=sp(18))
+        _known_default_urls = {
+            "",
+            "http://127.0.0.1:8000/v1",
+            "wss://api.openai.com/v1/realtime",
+            "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent",
+        }
+        _known_default_models = {"", "your-vision-model", "gpt-4o-realtime-preview", "gemini-2.0-flash-live-001"}
+        url_e: Any = None
+        mod_e: Any = None
+
+        def _on_dialect_selected() -> None:
+            if url_e is None or mod_e is None:
+                return
+            sel = dialect_var.get()
+            cur_u = url_e.get().strip()
+            cur_m = mod_e.get().strip()
+            if sel == "openai_realtime":
+                if cur_u in _known_default_urls:
+                    url_e.delete(0, "end")
+                    url_e.insert(0, "wss://api.openai.com/v1/realtime")
+                if cur_m in _known_default_models:
+                    mod_e.delete(0, "end")
+                    mod_e.insert(0, "gpt-4o-realtime-preview")
+            elif sel == "gemini_live":
+                if cur_u in _known_default_urls:
+                    url_e.delete(0, "end")
+                    url_e.insert(0, "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent")
+                if cur_m in _known_default_models:
+                    mod_e.delete(0, "end")
+                    mod_e.insert(0, "gemini-2.0-flash-live-001")
+            else:
+                if cur_u in _known_default_urls:
+                    url_e.delete(0, "end")
+                    url_e.insert(0, "http://127.0.0.1:8000/v1")
+
         for lbl_d, val_d in (("HTTP VLM", "deepseek"), ("OpenAI Realtime", "openai_realtime"), ("Gemini Live", "gemini_live")):
-            tk.Radiobutton(dial_row, text=lbl_d, variable=dialect_var, value=val_d, bg="#111622", fg="#F8FAFC", selectcolor="#1E293B").pack(side="left", padx=(0, sp(10)))
+            tk.Radiobutton(dial_row, text=lbl_d, variable=dialect_var, value=val_d, command=_on_dialect_selected, bg="#111622", fg="#F8FAFC", selectcolor="#1E293B").pack(side="left", padx=(0, sp(10)))
 
         url_e = add_field("API Base URL / Realtime WS URL", str(llm_sec.get("base_url") or cfg_data.get("url") or "http://127.0.0.1:8000/v1"))
         mod_e = add_field("Model ID (e.g. VLM, gpt-4o-realtime-preview, gemini-2.0-flash-live)", str(llm_sec.get("model") or cfg_data.get("model") or ""))
@@ -590,8 +650,8 @@ class MiniSkydiveLinuxClient:
         tk.Label(win, text="Control Target & Virtual Cursor", fg="#94A3B8", bg="#111622", font=("Sans", 9, "bold"), anchor="w").pack(fill="x", padx=sp(18), pady=(sp(10), sp(2)))
         tgt_row = tk.Frame(win, bg="#111622")
         tgt_row.pack(fill="x", padx=sp(18))
-        tk.Radiobutton(tgt_row, text="🐧 Linux Desktop", variable=tgt_var, value="linux", bg="#111622", fg="#F8FAFC", selectcolor="#1E293B").pack(side="left")
-        tk.Radiobutton(tgt_row, text="📱 Android Phone (ADB)", variable=tgt_var, value="android", bg="#111622", fg="#F8FAFC", selectcolor="#1E293B").pack(side="left", padx=12)
+        tk.Radiobutton(tgt_row, text="■ Linux Desktop", variable=tgt_var, value="linux", bg="#111622", fg="#F8FAFC", selectcolor="#1E293B").pack(side="left")
+        tk.Radiobutton(tgt_row, text="◆ Android Phone (ADB)", variable=tgt_var, value="android", bg="#111622", fg="#F8FAFC", selectcolor="#1E293B").pack(side="left", padx=12)
 
         vcur_var = tk.StringVar(value="1" if self.virtual_cursor_enabled else "0")
         vcur_row = tk.Frame(win, bg="#111622")
@@ -666,6 +726,8 @@ class MiniSkydiveLinuxClient:
         dx = self.origin_x + max(20, (self.screen_w - dlg_w) // 2)
         dy = self.origin_y + max(20, (self.screen_h - dlg_h) // 2)
         win.geometry(f"{dlg_w}x{dlg_h}+{dx}+{dy}")
+        if callable(getattr(win, "lift", None)):
+            win.lift()
 
     def _ui_tick(self) -> None:
         now = time.monotonic()

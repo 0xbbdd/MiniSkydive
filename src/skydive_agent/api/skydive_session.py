@@ -639,6 +639,10 @@ class SkydiveAppSession:
     def _realtime_active(self) -> bool:
         return resolve_realtime_provider(self.runtime.cfg.llm) is not None
 
+    async def notify_config_updated(self) -> None:
+        if self._realtime is not None:
+            await self._realtime.on_config_updated()
+
     def _ensure_realtime_bridge(self) -> RealtimeSessionBridge:
         if self._realtime is None:
             async def _open_rt_task(title: str) -> None:

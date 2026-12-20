@@ -447,6 +447,20 @@ class LinuxExecutor:
     def _run_cmd(self, argv: list[str], *, stdin_bytes: bytes | None = None, timeout: float = 5.0) -> subprocess.CompletedProcess[bytes]:
         if self._runner is not None:
             return self._runner(argv, stdin_bytes)
+        # `xclip` and `wl-copy` fork a background daemon to own the clipboard selection and inherit stdout/stderr;
+        # capturing stdout/stderr pipes would block until timeout waiting for pipe EOF!
+        if argv and argv[0] in ("xclip", "wl-copy"):
+            proc = subprocess.Popen(
+                argv,
+                stdin=subprocess.PIPE if stdin_bytes is not None else subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            if stdin_bytes is not None and proc.stdin is not None:
+                proc.stdin.write(stdin_bytes)
+                proc.stdin.close()
+            rc = proc.wait(timeout=timeout)
+            return subprocess.CompletedProcess(argv, rc, b"", b"")
         return subprocess.run(argv, input=stdin_bytes, capture_output=True, timeout=timeout)
 
     def _has_tool(self, name: str) -> bool:
