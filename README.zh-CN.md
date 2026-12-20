@@ -159,10 +159,11 @@ cp .env.example .env.local
 
 ## 交流群
 
-微信扫描下方二维码，加入 MiniSkydive 交流群（二维码 2026 年 12 月 25 日前有效）。
+微信扫描群二维码即可加入 MiniSkydive 交流群（2026 年 12 月 25 日前有效）。如果无法进群，请添加「MiniSkydive群助手」为好友，小助手会拉你进群。
 
 <p>
   <a href="assets/wechat-group.jpg"><img src="assets/wechat-group.jpg" width="320" alt="MiniSkydive 交流群微信二维码" /></a>
+  <a href="assets/wechat-assistant.png"><img src="assets/wechat-assistant.png" width="320" alt="MiniSkydive 群助手微信二维码" /></a>
 </p>
 
 <br />
