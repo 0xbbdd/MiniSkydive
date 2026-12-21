@@ -3,13 +3,13 @@
   <p><strong>You Speak, I Act</strong> — An open-source Skydive style desktop agent</p>
   <p><strong>macOS · Windows · Linux · Android Phone · MCP/Skill</strong></p>
   <p>
-    <a href="https://github.com/MiG-NJU/MiniSkydive/releases/latest"><img src="https://img.shields.io/badge/macOS-14%2B%20(.dmg)-0ea5e9?style=flat-square&logo=apple&logoColor=white" alt="macOS App (.dmg)" /></a>
+    <a href="https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-macOS-arm64.dmg"><img src="https://img.shields.io/badge/macOS-14%2B%20(.dmg)-0ea5e9?style=flat-square&logo=apple&logoColor=white" alt="macOS App (.dmg)" /></a>
     <a href="docs/windows.md"><img src="https://img.shields.io/badge/Windows-10%2F11%20x64%20(.exe)-0078d4?style=flat-square&logo=windows11&logoColor=white" alt="Windows App (.exe)" /></a>
     <a href="docs/linux.md"><img src="https://img.shields.io/badge/Linux-x86__64%20(.run)-f59e0b?style=flat-square&logo=linux&logoColor=white" alt="Linux App (.run)" /></a>
-    <a href="https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-Android.apk"><img src="https://img.shields.io/badge/Phone-Android%20(.apk%20%2F%20ADB)-65a30d?style=flat-square&logo=android&logoColor=white" alt="Android Phone" /></a>  
+    <a href="https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-Android.apk"><img src="https://img.shields.io/badge/Phone-Android%20(.apk%20%2F%20ADB)-65a30d?style=flat-square&logo=android&logoColor=white" alt="Android Phone" /></a>
     <br />
     <a href="plugin/skydive-computer-use"><img src="https://img.shields.io/badge/Plugin%20%26%20Skill-MCP%20%2F%20SKILL.md-7c3aed?style=flat-square" alt="MCP Plugin & Skill" /></a>
-    <a href="#open-api-configuration-url-model--token"><img src="https://img.shields.io/badge/API-OpenAI--Compatible-334155?style=flat-square" alt="OpenAI-Compatible API" /></a>
+    <a href="#open-api-configuration-url-model--token"><img src="https://img.shields.io/badge/API-HTTP%20VLM%20%C2%B7%20OpenAI%20Realtime%20%C2%B7%20Gemini%20Live-334155?style=flat-square" alt="HTTP VLM & Realtime API" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-475569?style=flat-square" alt="Apache-2.0 License" /></a>
     <a href="#community"><img src="https://img.shields.io/badge/WeChat-Group-07c160?style=flat-square&logo=wechat&logoColor=white" alt="Join the MiniSkydive WeChat group" /></a>
   </p>
@@ -54,32 +54,44 @@ https://github.com/user-attachments/assets/1f8a1316-9ca6-4552-9b19-08eb231611d2
 
 ## Open API Configuration (URL, Model &amp; Token)
 
-Bring **any OpenAI-compatible Vision LLM and ASR endpoint**. Configure your **API Base URL**, **Model**, and **API Token** in whichever way fits your workflow:
+Bring **any OpenAI-compatible HTTP Vision LLM**, **OpenAI Realtime WebSocket API**, or **Google Gemini Live WebSocket API**, plus toggleable **Virtual AI Cursor** (`↖ AI` pointer glide indicator). Configure your **Protocol Mode**, **URL**, **Model**, and **API Token** in whichever way fits your workflow:
 
 | Method | How to Configure |
 | :--- | :--- |
-| **macOS App UI** | Click the menu bar icon → **API** quick panel (or **Settings → API &amp; Model**) → enter **API Base URL**, **Model**, and **API Token** → **Save &amp; Apply** |
+| **Desktop App UI (`macOS` / `Windows` / `Linux`)** | Click **`⚙`** on the Floating Bar (or **Settings → API &amp; Model** on macOS) → select **HTTP VLM**, **OpenAI Realtime**, or **Gemini Live**, toggle **Virtual AI Cursor**, enter **URL**, **Model**, and **API Token** → **Save &amp; Apply** (hot-switches live without restart) |
 | **Local `.env.local`** | `cp .env.example .env.local` and set `SKYDIVE_API_BASE_URL`, `SKYDIVE_MODEL`, `SKYDIVE_API_TOKEN` *(git-ignored)* |
-| **Project [`config.toml`](config.toml)** | Edit `base_url`, `model`, and `api_key_env` under `[llm]` and `[asr]` |
+| **Project [`config.toml`](config.toml)** | Edit `dialect` (`deepseek` / `openai_realtime` / `gemini_live`), `base_url`, `model`, and `virtual_cursor` under `[llm]` and `[agent]` |
 | **Runtime HTTP API** | Live-switch without restarting via `GET` / `POST http://127.0.0.1:8790/v1/config` |
 
 ```bash
-# Example: live-update Vision LLM (and optional remote ASR) at runtime
+# Example 1: HTTP Vision LLM (/v1/chat/completions) + Virtual AI Cursor
 curl -X POST http://127.0.0.1:8790/v1/config \
   -H "Content-Type: application/json" \
   -d '{
+    "dialect": "deepseek",
     "url": "https://api.example.com/v1",
     "model": "your-vision-model",
     "token": "sk-your-vision-llm-api-key",
-    "asr": {
-      "mode": "local"
-    }
+    "virtual_cursor": true,
+    "asr": { "mode": "local" }
+  }'
+
+# Example 2: Full-duplex OpenAI Realtime API (or dialect="gemini_live" for Gemini Live)
+curl -X POST http://127.0.0.1:8790/v1/config \
+  -H "Content-Type: application/json" \
+  -d '{
+    "dialect": "openai_realtime",
+    "url": "wss://api.openai.com/v1/realtime",
+    "model": "gpt-4o-realtime-preview",
+    "token": "sk-your-openai-api-key",
+    "virtual_cursor": true
   }'
 ```
 
-> **Model Requirements:**
-> - **Vision Reasoning LLM**: Must support **vision / image input** (`image_url` via OpenAI-compatible `/v1/chat/completions`).
-> - **Speech Recognition (ASR)**: Ships with **built-in on-device streaming ASR (`SenseVoice-Small int8`)** enabled by default (~20 ms partial latency, zero ASR API key required, auto-cached on first run). You can also switch to **Remote API** anytime in the App UI with an **independent ASR API key** (e.g. `FunAudioLLM/SenseVoiceSmall` on [SiliconFlow](https://cloud.siliconflow.cn)).
+> **Model &amp; Protocol Support:**
+> - **HTTP Vision Reasoning LLM (`dialect: "deepseek"`)**: Supports any OpenAI-compatible `/v1/chat/completions` vision model (`image_url`).
+> - **Realtime Full-Duplex Streaming (`openai_realtime` / `gemini_live`)**: Native bidirectional WebSocket streaming for **OpenAI Realtime API** (`/v1/realtime`) and **Google Gemini Live API** (`BidiGenerateContent`, e.g. `gemini-2.0-flash-live-001`, with automatic `contextWindowCompression` and `sessionResumption`), compatible out of the box with Windows System Proxy (Clash / v2rayN).
+> - **Speech Recognition (ASR)**: Ships with **built-in on-device streaming ASR (`SenseVoice-Small int8`)** enabled by default (~20 ms partial latency, zero ASR API key required), or switch to **Remote API** anytime (and bypassed automatically when using native Realtime voice streaming).
 
 <br />
 
@@ -97,14 +109,14 @@ curl -X POST http://127.0.0.1:8790/v1/config \
     <td align="center" width="20%">
       <img src="assets/platforms/windows.svg" width="38" height="38" alt="Windows" /><br />
       <strong>Windows</strong><br />
-      <sub>✓ Preview available</sub><br />
+      <sub>✓ Available</sub><br />
       <a href="https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-Windows-x64-Setup.exe">Windows 10/11 (.exe)</a> · <a href="docs/windows.md">Guide</a>
     </td>
     <td align="center" width="20%">
       <img src="assets/platforms/linux.svg" width="38" height="38" alt="Linux" /><br />
       <strong>Linux</strong><br />
-      <sub>✓ Preview available</sub><br />
-      <a href="https://github.com/MiG-NJU/MiniSkydive/releases/download/v0.1.1-preview/MiniSkydive-Linux-x86_64.run">Linux x86_64 (.run)</a> · <a href="docs/linux.md">Guide</a>
+      <sub>✓ Available</sub><br />
+      <a href="https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-Linux-x86_64.run">Linux x86_64 (.run)</a> · <a href="docs/linux.md">Guide</a>
     </td>
     <td align="center" width="20%">
       <img src="assets/platforms/android.svg" width="38" height="38" alt="Phone" /><br />
@@ -124,7 +136,9 @@ curl -X POST http://127.0.0.1:8790/v1/config \
 
 **Option 1 · Native App Installers (macOS `.dmg`, Windows `.exe`, Linux `.run`)**
 
-Download [**`MiniSkydive-macOS-arm64.dmg`**](https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-macOS-arm64.dmg) from [GitHub Releases](https://github.com/MiG-NJU/MiniSkydive/releases/latest) (or [**`MiniSkydive-Linux-x86_64.run`**](https://github.com/MiG-NJU/MiniSkydive/releases/download/v0.1.1-preview/MiniSkydive-Linux-x86_64.run) for Linux x86_64 — see [Linux Guide](docs/linux.md)), drag `MiniSkydive.app` into **Applications**, launch it, and enter your OpenAI-compatible **Vision LLM** URL, Model, and API Key in the menu bar UI (speech recognition runs locally out of the box via built-in `SenseVoice-Small int8`).
+- **macOS 14+ (Apple Silicon)**: Download [**`MiniSkydive-macOS-arm64.dmg`**](https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-macOS-arm64.dmg), drag `MiniSkydive.app` into **Applications**, launch it, and configure your model in **Settings → API &amp; Model** (local `SenseVoice-Small int8` ASR runs out of the box).
+- **Windows 10/11 (x64)**: Download [**`MiniSkydive-Windows-x64-Setup.exe`**](https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-Windows-x64-Setup.exe) (or portable [`.zip`](https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-Windows-x64.zip)), double-click to install &amp; launch, then click **`⚙`** on the Floating Bar to pick **HTTP VLM / OpenAI Realtime / Gemini Live**, enter your API Key, and toggle **Virtual AI Cursor** (see [Windows Guide](docs/windows.md)).
+- **Linux (x86_64)**: Download [**`MiniSkydive-Linux-x86_64.run`**](https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-Linux-x86_64.run) (or portable [`.tar.gz`](https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-Linux-x86_64.tar.gz)) and run `chmod +x MiniSkydive-Linux-x86_64.run && ./MiniSkydive-Linux-x86_64.run` (see [Linux Guide](docs/linux.md)).
 
 **Option 2 · Build &amp; Run from Source**
 

@@ -177,6 +177,16 @@ public final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelega
         super.init()
     }
 
+    /// Update capture max-edge resolution (`640...3840`) and JPEG quality (`30...95`) from backend config.
+    public func updateCaptureQuality(maxEdge: Int, jpegQuality: Int) {
+        let clampedEdge = max(640, min(3840, maxEdge))
+        let clampedQ = CGFloat(max(30, min(95, jpegQuality))) / 100.0
+        sampleQueue.async { [weak self] in
+            self?.maxEdge = clampedEdge
+            self?.jpegQuality = clampedQ
+        }
+    }
+
     public func currentDisplays() -> [DisplayDescriptor] {
         let screens = NSScreen.screens
         if screens.isEmpty {

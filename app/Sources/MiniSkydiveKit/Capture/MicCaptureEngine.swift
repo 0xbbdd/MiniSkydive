@@ -23,7 +23,17 @@ public final class MicCaptureEngine {
     private var consecutiveZeroBuffers: Int = 0
     private var aecDisabledByFallback: Bool = false
     private var configChangeObserver: NSObjectProtocol?
+    private var lastEngineStartAt: TimeInterval = 0
+    private var recentRouteChangeTimestamps: [TimeInterval] = []
+    private var restartGeneration: UInt64 = 0
+    private var isRestartScheduled: Bool = false
     private let lock = NSLock()
+
+    public var isRestarting: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return isRestartScheduled
+    }
 
     public init() {
         self.targetFormat = AVAudioFormat(
@@ -96,12 +106,25 @@ public final class MicCaptureEngine {
             NotificationCenter.default.removeObserver(obs)
             configChangeObserver = nil
         }
-        engine.inputNode.removeTap(onBus: 0)
-        engine.stop()
+        isRestartScheduled = false
+        let inputNode = engine.inputNode
+        inputNode.removeTap(onBus: 0)
+        if engine.isRunning {
+            engine.stop()
+        }
+        // Disable VoiceProcessingIO before reset when switching to raw mic, and REUSE `self.engine`
+        // rather than reallocating a new AVAudioEngine — deallocating a VoiceProcessingIO AVAudioEngine
+        // on macOS with USB/virtual audio devices can throw an uncatchable ObjC NSException in
+        // AUGraphNodeIOV3::DeallocateInputBlock() (Issue #21).
+        if !useAEC && voiceProcessingActive {
+            do {
+                try inputNode.setVoiceProcessingEnabled(false)
+            } catch {
+                NSLog("MiniSkydive: Warning disabling VoiceProcessingIO (%@)", error.localizedDescription)
+            }
+        }
+        engine.reset()
 
-        // Always allocate a fresh AVAudioEngine so stale/broken CoreAudio graphs never persist
-        let freshEngine = AVAudioEngine()
-        self.engine = freshEngine
         self.converter = nil
         self.monoSourceFormat = nil
         self.activeInputFormat = nil
@@ -109,7 +132,6 @@ public final class MicCaptureEngine {
         self.consecutiveZeroBuffers = 0
         self.isDeliveringZeroSilence = false
 
-        let inputNode = freshEngine.inputNode
         if useAEC {
             do {
                 try inputNode.setVoiceProcessingEnabled(true)
@@ -139,12 +161,13 @@ public final class MicCaptureEngine {
         }
 
         do {
-            freshEngine.prepare()
-            try freshEngine.start()
+            engine.prepare()
+            try engine.start()
             isRunning = true
+            lastEngineStartAt = ProcessInfo.processInfo.systemUptime
             configChangeObserver = NotificationCenter.default.addObserver(
                 forName: .AVAudioEngineConfigurationChange,
-                object: freshEngine,
+                object: engine,
                 queue: .main
             ) { [weak self] _ in
                 self?.handleAudioRouteChange()
@@ -152,7 +175,7 @@ public final class MicCaptureEngine {
             return true
         } catch {
             inputNode.removeTap(onBus: 0)
-            freshEngine.stop()
+            engine.stop()
             isRunning = false
             return false
         }
@@ -160,13 +183,50 @@ public final class MicCaptureEngine {
 
     private func handleAudioRouteChange() {
         lock.lock()
-        let wasRunning = isRunning
+        guard isRunning else {
+            lock.unlock()
+            return
+        }
+        let now = ProcessInfo.processInfo.systemUptime
+        // Ignore immediate self-triggered configuration-change notifications fired right as the engine starts
+        if (now - lastEngineStartAt) < 0.75 {
+            lock.unlock()
+            return
+        }
+        recentRouteChangeTimestamps = recentRouteChangeTimestamps.filter { (now - $0) <= 8.0 }
+        recentRouteChangeTimestamps.append(now)
+
+        if voiceProcessingActive && !aecDisabledByFallback && recentRouteChangeTimestamps.count >= 2 {
+            NSLog("MiniSkydive: Repeated audio configuration changes with VoiceProcessingIO; falling back to raw microphone")
+            aecDisabledByFallback = true
+            recentRouteChangeTimestamps.removeAll()
+        }
+
+        let delay: TimeInterval = recentRouteChangeTimestamps.count >= 4 ? 2.0 : 0.40
+        restartGeneration &+= 1
+        let gen = restartGeneration
+        isRestartScheduled = true
+        if let obs = configChangeObserver {
+            NotificationCenter.default.removeObserver(obs)
+            configChangeObserver = nil
+        }
+        engine.inputNode.removeTap(onBus: 0)
+        if engine.isRunning {
+            engine.stop()
+        }
+        isRunning = false
         lock.unlock()
-        guard wasRunning else { return }
-        NSLog("MiniSkydive: Audio hardware configuration changed; restarting microphone stream")
-        stop()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
-            self?.start()
+
+        NSLog("MiniSkydive: Audio hardware configuration changed; restarting microphone stream in %.2fs", delay)
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self else { return }
+            self.lock.lock()
+            let shouldProceed = self.isRestartScheduled && (self.restartGeneration == gen)
+            self.isRestartScheduled = false
+            self.lock.unlock()
+            if shouldProceed {
+                self.start()
+            }
         }
     }
 
@@ -189,6 +249,8 @@ public final class MicCaptureEngine {
     public func stop() {
         lock.lock()
         defer { lock.unlock() }
+        restartGeneration &+= 1
+        isRestartScheduled = false
         if let obs = configChangeObserver {
             NotificationCenter.default.removeObserver(obs)
             configChangeObserver = nil
