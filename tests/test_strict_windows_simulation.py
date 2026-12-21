@@ -708,3 +708,97 @@ def test_ascii_token_position42_sanitization_and_windows_hidpi_layout(monkeypatc
     dlg_w, dlg_h = (int(x) for x in dlg_wh.split("x"))
     assert dlg_w >= 880 and dlg_h >= 710, f"High-DPI settings dialog still clipped at 500x430: {geometries['dlg']}"
 
+
+def test_windows_uipi_integrity_precheck_and_admin_relaunch(monkeypatch: Any) -> None:
+    """Issue #19: Medium-integrity MiniSkydive must detect High-integrity windows (e.g. QQGame.exe) BEFORE SendInput."""
+    fake = _FakeWin32Env(1280, 800)
+    monkeypatch.setattr(win_mod, "sys", SimpleNamespace(platform="win32", executable="C:\\MiniSkydive\\MiniSkydive.exe", argv=[]))
+    monkeypatch.setattr(ctypes, "windll", fake.windll, raising=False)
+    win_mod._DPI_INITIALIZED = False
+
+    # Wire WindowFromPoint, GetAncestor, GetWindowThreadProcessId, GetWindowTextW, GetForegroundWindow
+    win_state: dict[str, Any] = {
+        "self_rid": win_mod.SECURITY_MANDATORY_MEDIUM_RID,
+        "self_uiaccess": False,
+        "hit_hwnd": 1001,
+        "root_hwnd": 1000,
+        "pids": {1001: 4242, 1000: 4242},
+        "rids": {4242: (win_mod.SECURITY_MANDATORY_HIGH_RID, False, 0, "QQGame.exe")},
+        "titles": {1001: "QQ游戏大厅", 1000: "QQ游戏大厅"},
+        "shell_calls": [],
+    }
+
+    def _wfp(_pt: Any) -> int:
+        return int(win_state["hit_hwnd"])
+
+    def _anc(_hwnd: int, _flags: int) -> int:
+        return int(win_state["root_hwnd"])
+
+    def _fg() -> int:
+        return int(win_state["root_hwnd"])
+
+    def _wtpid(hwnd: int, pid_ptr: Any) -> int:
+        p = ctypes.cast(pid_ptr, ctypes.POINTER(ctypes.c_uint32))
+        p[0] = int(win_state["pids"].get(hwnd, 0))
+        return 1
+
+    def _wtext(hwnd: int, buf: Any, _n: int) -> int:
+        t = str(win_state["titles"].get(hwnd, ""))
+        buf.value = t
+        return len(t)
+
+    fake.windll.user32.WindowFromPoint = _wfp
+    fake.windll.user32.GetAncestor = _anc
+    fake.windll.user32.GetForegroundWindow = _fg
+    fake.windll.user32.GetWindowThreadProcessId = _wtpid
+    fake.windll.user32.GetWindowTextW = _wtext
+
+    class _Shell32:
+        def ShellExecuteW(self, hwnd: Any, op: str, file: str, params: str, directory: Any, show: int) -> int:
+            win_state["shell_calls"].append((op, file, params, show))
+            return 42
+
+    fake.windll.shell32 = _Shell32()
+
+    def _fake_integrity(pid: int | None = None) -> tuple[int | None, bool, int, str]:
+        if pid is None:
+            return (win_state["self_rid"], win_state["self_uiaccess"], 0, "MiniSkydive.exe")
+        return win_state["rids"].get(pid, (win_mod.SECURITY_MANDATORY_MEDIUM_RID, False, 0, "calc.exe"))
+
+    monkeypatch.setattr(win_mod, "get_process_integrity_info", _fake_integrity)
+
+    ex = WindowsExecutor(app_open_wait_ms=0, coord_space="pixel")
+    frame = ScreenFrame(jpeg_bytes=b"x", width=1280, height=800, seq=1)
+
+    # 1. Medium (8192) -> High (12288) QQGame.exe: MUST block BEFORE SendInput (0 inputs sent!)
+    fake.sent_inputs.clear()
+    res_blocked = asyncio.run(ex.execute(parse_action_line("click 640 527 left"), frame))  # type: ignore[arg-type]
+    assert res_blocked.ok is False
+    assert res_blocked.error and "Windows UIPI blocked" in res_blocked.error
+    assert "QQGame.exe" in res_blocked.error and "12288" in res_blocked.error
+    assert len(fake.sent_inputs) == 0, "SendInput must NOT be called when UIPI pre-check blocks!"
+
+    # 2. ACCESS_DENIED (5) when opening elevated process token: MUST also block cleanly!
+    win_state["rids"][4242] = (None, False, win_mod.ERROR_ACCESS_DENIED, "QQGame.exe")
+    res_denied = asyncio.run(ex.execute(parse_action_line('type "hello"'), frame))  # type: ignore[arg-type]
+    assert res_denied.ok is False and res_denied.error and "Windows UIPI blocked" in res_denied.error
+    assert len(fake.sent_inputs) == 0
+
+    # 3. Medium (8192) -> Medium (8192) Calculator: MUST allow and call SendInput!
+    win_state["rids"][4242] = (win_mod.SECURITY_MANDATORY_MEDIUM_RID, False, 0, "CalculatorApp.exe")
+    res_ok = asyncio.run(ex.execute(parse_action_line("click 640 527 left"), frame))  # type: ignore[arg-type]
+    assert res_ok.ok is True and len(fake.sent_inputs) > 0
+
+    # 4. Elevated MiniSkydive (High / 12288) -> High (12288) QQGame.exe: MUST allow!
+    fake.sent_inputs.clear()
+    win_state["self_rid"] = win_mod.SECURITY_MANDATORY_HIGH_RID
+    win_state["rids"][4242] = (win_mod.SECURITY_MANDATORY_HIGH_RID, False, 0, "QQGame.exe")
+    assert win_mod.is_windows_admin_or_high_integrity() is True
+    res_elev = asyncio.run(ex.execute(parse_action_line("click 640 527 left"), frame))  # type: ignore[arg-type]
+    assert res_elev.ok is True and len(fake.sent_inputs) > 0
+
+    # 5. Optional UAC elevation helper invokes ShellExecuteW(..., "runas", ...)
+    assert win_mod.relaunch_windows_as_admin() is True
+    assert win_state["shell_calls"] and win_state["shell_calls"][0][0] == "runas"
+
+

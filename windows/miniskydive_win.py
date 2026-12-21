@@ -35,6 +35,8 @@ from skydive_agent.actions.windows_executor import (
     capture_windows_screen,
     enable_windows_dpi_awareness,
     get_windows_primary_bounds,
+    is_windows_admin_or_high_integrity,
+    relaunch_windows_as_admin,
 )
 from skydive_agent.api.skydive_session import resample_pcm16
 from skydive_agent.types import ScreenFrame
@@ -764,7 +766,16 @@ class MiniSkydiveWindowsClient:
             else:
                 status_notice_lbl.configure(text=f"⚠ {err_msg}")
 
+        def _restart_as_admin() -> None:
+            if relaunch_windows_as_admin():
+                win.destroy()
+                self._quit_app()
+            else:
+                status_notice_lbl.configure(text="⚠ UAC elevation was cancelled or unavailable.")
+
         tk.Button(btn_row, text="Open Web Mirror", command=lambda: webbrowser.open(f"{http_base}/console"), bg="#1E293B", fg="#E2E8F0", relief="flat", padx=sp(10), pady=sp(5)).pack(side="left")
+        if sys.platform == "win32" and not is_windows_admin_or_high_integrity():
+            tk.Button(btn_row, text="🛡 Restart as Admin", command=_restart_as_admin, bg="#334155", fg="#FDE047", relief="flat", padx=sp(10), pady=sp(5)).pack(side="left", padx=(sp(8), 0))
         tk.Button(btn_row, text="Save & Apply", command=save_all, bg="#0284C7", fg="#FFFFFF", relief="flat", font=("Segoe UI", 9, "bold"), padx=sp(14), pady=sp(5)).pack(side="right")
         tk.Button(btn_row, text="Close", command=win.destroy, bg="#1E293B", fg="#CBD5E1", relief="flat", padx=sp(10), pady=sp(5)).pack(side="right", padx=(0, sp(8)))
 
@@ -1321,6 +1332,8 @@ class MiniSkydiveWindowsClient:
                                                 self.ui_queue.put(("ripple", (rx, ry)))
                                         res = await self.executor.execute(parsed, latest_sent_frame["frame"])
                                         ok, err = res.ok, res.error
+                                        if not ok and err and "Windows UIPI" in str(err):
+                                            self.ui_queue.put(("say", "⚠ 目标窗口为管理员权限（Windows UIPI 拦截），请人工接管或在 ⚙ 设置中点击「Restart as Admin」。"))
                                     exec_ms = round((time.perf_counter() - t_exec0) * 1000.0, 1)
                                     results.append({"cmd_id": cid, "ok": ok, "error": err, "exec_ms": exec_ms, "at": time.time()})
                                 await ws.send(json.dumps({"type": "computer.command.results", "data": {"results": results}}))
