@@ -193,7 +193,19 @@ def test_realtime_provider_detection_and_official_http_payload_cleanliness(monke
 
     c_ds = UnifiedDualModeLLM(LLMConfig(dialect="deepseek", base_url="http://127.0.0.1:8000/v1", model="ds"))
     assert "chat_template_kwargs" in c_ds.build_fast_action_payload([{"role": "user", "content": "hi"}])
+    assert "x-opencode-session" not in c_ds._headers()
     asyncio.run(c_ds.aclose())
+
+    # OpenCode Go (`opencode.ai` or `oc_sk_...` key) auto-injects `x-opencode-session` and omits `chat_template_kwargs`
+    c_oc = UnifiedDualModeLLM(
+        LLMConfig(base_url="https://opencode.ai/inference/go/v1", model="kimi-k2.5", api_key_value="oc_sk_demo123"),
+        session_id="sess42",
+    )
+    oc_h = c_oc._headers()
+    assert oc_h["x-opencode-session"] == "ses_sess42"
+    assert oc_h["Authorization"] == "Bearer oc_sk_demo123"
+    assert "chat_template_kwargs" not in c_oc.build_fast_action_payload([{"role": "user", "content": "hi"}])
+    asyncio.run(c_oc.aclose())
 
 
 # ---------------------------------------------------------------------------
