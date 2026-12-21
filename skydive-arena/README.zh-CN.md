@@ -16,7 +16,7 @@
 
 ## 快速开始
 
-### 1. 浏览器直接打开体验（100% 离线运行，零依赖）
+### 1. 浏览器直接运行与评测（100% 离线运行，零依赖）
 
 全部 13 款交互任务（含 `E4` WebGL 2 + MuJoCo 三维物理机械臂、`E2` 本地 Univer 电子表格以及预合成中英双语语音）均可在现代桌面浏览器中直接离线运行，无需联网、无需 API Key 或启动后端：
 
@@ -28,39 +28,14 @@ python3 -m http.server 8765 -d skydive-arena
 # 浏览器访问 http://127.0.0.1:8765/
 ```
 
-- 体验音视频同步与语音协作任务前请**开启系统声音**。
-- 点击任意任务卡片可查看操作说明、在「关卡设置」中切换**连续测试 / 单局练习 / 生存挑战**、一键复制标准化**模型评测提示词**，并在结算页导出包含逐帧事件时间戳的 JSON 记录。
+- 运行音视频同步与语音协作任务前请**开启系统声音**。
+- 点击任意任务卡片可查看操作说明、在「关卡设置」中切换**连续测试 / 单局练习 / 生存挑战**，点击「Skydive 提示词 → 复制并切换为模型」即可获取标准化**模型评测提示词**供任意桌面智能体在黑盒浏览器界面直接操作评测，并在结算页导出客观程序化计分报告。
 
-### 2. 智能体自动化闭环评测（`eval/run_skydive_arena.py`）
-
-使用 Playwright 运行标准闭环评测（`1280×800` 分辨率、因果 WebAudio 音频采集 + 流式 VAD/ASR、85 ms 连续视觉轮询）：
-
-```bash
-export SKYDIVE_API_BASE_URL="https://api.example.com/v1"
-export SKYDIVE_API_TOKEN="sk-your-api-key"
-
-# 在英文标准评测音轨上运行全部 13 个任务（可通过 --lang zh 切换中文音轨）
-python3 skydive-arena/eval/run_skydive_arena.py \
-  --method miniskydive_ours \
-  --lang en \
-  --out-dir runs/skydive-arena
-
-# 指定子任务或自定义任意 OpenAI 兼容多模态大模型接口
-python3 skydive-arena/eval/run_skydive_arena.py \
-  --method miniskydive_ours \
-  --games cups studio courier desk robot \
-  --backbone-url "https://api.example.com/v1" \
-  --backbone-model "your-vision-model" \
-  --backbone-key "$SKYDIVE_API_TOKEN"
-```
-
-离线构建与完整性自检：
+### 2. 离线打包与完整性校验
 
 ```bash
 python3 skydive-arena/build.py          # 生成单文件便携版 HTML 并校验全部音频 SHA-256 清单
-python3 skydive-arena/check.py          # 运行全部 13 项任务的中英文离线 Playwright 冒烟测试
-node skydive-arena/games/test-chorus.cjs
-node skydive-arena/desk/test.cjs
+python3 skydive-arena/check.py          # 运行全部 13 项任务的中英文离线冒烟校验
 ```
 
 ---
@@ -115,4 +90,3 @@ node skydive-arena/desk/test.cjs
 - `desk/`：离线打包的 Univer Sheets 表格引擎（许可证见 `desk/notices.txt`）。
 - `robot/`：离线打包的 Three.js + MuJoCo WebAssembly 三维机械臂物理引擎（许可证见 `robot/THREE-LICENSE.txt`、`robot/MUJOCO-LICENSE.txt`）。
 - `voice/`：预合成 Kokoro 中英文语音数据包（`zh.js`、`en.js`、`manifest.json`）。
-- `eval/`：基于 Playwright 与流式 VAD/ASR 的自动化评测脚本（`run_skydive_arena.py`、`methods.py`）。

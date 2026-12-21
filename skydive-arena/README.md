@@ -16,7 +16,7 @@
 
 ## Quick Start
 
-### 1. Play or Inspect in Browser (100% Offline, Zero Setup)
+### 1. Run in Browser (100% Offline, Zero Setup)
 
 All 13 interactive tasks—including WebGL 2 + MuJoCo 3D physics (`E4 Robot`), embedded Univer Sheets (`E2 Desk`), and pre-synthesized English/Chinese speech—run completely offline in any modern desktop browser without an API key, account, or backend server:
 
@@ -29,38 +29,13 @@ python3 -m http.server 8765 -d skydive-arena
 ```
 
 - Turn **sound ON** before starting audio-visual or spoken-collaboration tasks.
-- Click any card to view step-by-step controls, toggle **Ladder / Single-Level / Survival** modes under **Level Settings**, copy the standardized **Agent Prompt**, and export structured per-round JSON logs on completion.
+- Click any task card to inspect step-by-step controls, toggle **Ladder / Single-Level / Survival** modes under **Level Settings**, copy the standardized **Agent Prompt** (`Copy & switch to Agent`) for evaluating any desktop agent through the black-box browser UI, and export structured programmatic score reports on completion.
 
-### 2. Automated Agent Evaluation (`eval/run_skydive_arena.py`)
-
-To run automated closed-loop evaluation via Playwright (`1280×800` viewport, causal WebAudio capture + streaming VAD/ASR, 85 ms live visual polling):
+### 2. Build & Integrity Checks
 
 ```bash
-export SKYDIVE_API_BASE_URL="https://api.example.com/v1"
-export SKYDIVE_API_TOKEN="sk-your-api-key"
-
-# Evaluate MiniSkydive across all 13 tasks on the English audio track
-python3 skydive-arena/eval/run_skydive_arena.py \
-  --method miniskydive_ours \
-  --lang en \
-  --out-dir runs/skydive-arena
-
-# Or evaluate specific tasks / custom OpenAI-compatible VLM backbones
-python3 skydive-arena/eval/run_skydive_arena.py \
-  --method miniskydive_ours \
-  --games cups studio courier desk robot \
-  --backbone-url "https://api.example.com/v1" \
-  --backbone-model "your-vision-model" \
-  --backbone-key "$SKYDIVE_API_TOKEN"
-```
-
-Offline integrity and smoke checks:
-
-```bash
-python3 skydive-arena/build.py          # Rebuild standalone single-file HTML & verify audio SHA-256 manifest
-python3 skydive-arena/check.py          # Offline Playwright smoke test across all 13 tasks (en & zh)
-node skydive-arena/games/test-chorus.cjs
-node skydive-arena/desk/test.cjs
+python3 skydive-arena/build.py          # Build standalone single-file HTML & verify audio SHA-256 manifest
+python3 skydive-arena/check.py          # Offline smoke test across all 13 tasks (en & zh)
 ```
 
 ---
@@ -115,4 +90,3 @@ Bold indicates the best score among open-source methods.
 - `desk/`: Embedded offline Univer Sheets bundle (`desk/notices.txt`).
 - `robot/`: Offline Three.js + MuJoCo WebAssembly 3D conveyor physics simulator (`robot/THREE-LICENSE.txt`, `robot/MUJOCO-LICENSE.txt`).
 - `voice/`: Pre-synthesized bilingual Kokoro speech tracks (`en.js`, `zh.js`, `manifest.json`).
-- `eval/`: Closed-loop Playwright + streaming VAD/ASR evaluation runner (`run_skydive_arena.py`, `methods.py`).

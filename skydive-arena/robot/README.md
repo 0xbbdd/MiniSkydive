@@ -1,8 +1,8 @@
-# E5 机械臂流水线分拣 · Conveyor Robot
+# E4 机械臂流水线分拣 · Conveyor Robot
 
 ## 直接游玩
 
-双击 `SkyDive-Arena.html` 或解压后打开 `index.html`，选择 E5。建议使用支持 WebGL 2、WebAssembly 和 Web Worker 的桌面浏览器。下载单文件后无需网络、Python、服务进程或其他文件。若部署为网页，使用 HTTPS 或 localhost 以便浏览器提供出题所需的 Web Crypto。
+双击 `SkyDive-Arena.html` 或解压后打开 `index.html`，选择 E4。建议使用支持 WebGL 2、WebAssembly 和 Web Worker 的桌面浏览器。下载单文件后无需网络、Python、服务进程或其他文件。若部署为网页，使用 HTTPS 或 localhost 以便浏览器提供出题所需的 Web Crypto。
 
 浏览器在独立线程中运行 MuJoCo 4.2.0，主线程渲染并播放语音。关卡在首帧渲染后开始计时，退出时释放仿真。导出记录用 `control` 标记 assist、semi 或 manual，`edition` 加上 shift-1 版本前缀。引擎版本记录在 `robot-init` 事件里。
 
