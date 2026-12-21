@@ -159,6 +159,11 @@ class UnifiedDualModeLLM:
             out_msgs.append({**msg, "content": new_parts} if changed else msg)
         return out_msgs, newly_sent
 
+    def _is_opencode_endpoint(self) -> bool:
+        u = (self.cfg.base_url or "").strip().lower()
+        key = sanitize_api_token(self.cfg.api_key())
+        return ("opencode.ai" in u) or key.startswith("oc_sk_")
+
     def _headers(self) -> dict[str, str]:
         safe_sid = sanitize_ascii_field(self.session_id) or "default"
         headers = {
@@ -167,6 +172,8 @@ class UnifiedDualModeLLM:
         }
         if key := sanitize_api_token(self.cfg.api_key()):
             headers["Authorization"] = f"Bearer {key}"
+        if self._is_opencode_endpoint():
+            headers["x-opencode-session"] = safe_sid if safe_sid.startswith("ses_") else f"ses_{safe_sid}"
         return headers
 
     def _endpoint(self) -> str:
@@ -178,7 +185,7 @@ class UnifiedDualModeLLM:
         u = (self.cfg.base_url or "").strip().lower()
         if d in ("openai", "gemini", "openai_realtime", "gemini_live"):
             return False
-        if "api.openai.com" in u or "generativelanguage.googleapis.com" in u:
+        if "api.openai.com" in u or "generativelanguage.googleapis.com" in u or self._is_opencode_endpoint():
             return False
         return True
 
