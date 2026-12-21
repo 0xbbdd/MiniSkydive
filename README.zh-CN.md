@@ -3,7 +3,7 @@
   <p><strong>You Speak, I Act</strong> — 开源的 Skydive 风格桌面 Agent</p>
   <p><strong>macOS · Windows · Linux · Android Phone · MCP/Skill</strong></p>
   <p>
-    <a href="https://github.com/MiG-NJU/MiniSkydive/releases/download/v0.1.1-preview/MiniSkydive-macOS-arm64.dmg"><img src="https://img.shields.io/badge/macOS-14%2B%20(.dmg)-0ea5e9?style=flat-square&logo=apple&logoColor=white" alt="macOS App (.dmg)" /></a>
+    <a href="https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-macOS-arm64.dmg"><img src="https://img.shields.io/badge/macOS-14%2B%20(.dmg)-0ea5e9?style=flat-square&logo=apple&logoColor=white" alt="macOS App (.dmg)" /></a>
     <a href="docs/windows.zh-CN.md"><img src="https://img.shields.io/badge/Windows-10%2F11%20x64%20(.exe)-0078d4?style=flat-square&logo=windows11&logoColor=white" alt="Windows App (.exe)" /></a>
     <a href="docs/linux.zh-CN.md"><img src="https://img.shields.io/badge/Linux-x86__64%20(.run)-f59e0b?style=flat-square&logo=linux&logoColor=white" alt="Linux App (.run)" /></a>
     <a href="https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-Android.apk"><img src="https://img.shields.io/badge/Phone-Android%20(.apk%20%2F%20ADB)-65a30d?style=flat-square&logo=android&logoColor=white" alt="Android Phone" /></a>
@@ -97,28 +97,26 @@ curl -X POST http://127.0.0.1:8790/v1/config \
 
 ## 快速开始
 
-> **特性预览分支（`feat/linux-realtime-cursor` · [`v0.1.1-preview`](https://github.com/MiG-NJU/MiniSkydive/releases/tag/v0.1.1-preview)）**：包含 **Linux 一键自解压安装包**、**OpenAI Realtime 与 Google Gemini Live 原生实时接口**，以及跨 Windows / macOS / Linux 的**虚拟 AI 鼠标光标（Virtual AI Cursor）**。
-
 <div align="center">
 <table>
   <tr>
     <td align="center" width="20%">
       <img src="assets/platforms/macos.svg" width="38" height="38" alt="macOS" /><br />
       <strong>macOS</strong><br />
-      <sub>✓ v0.1.1-preview</sub><br />
-      <a href="https://github.com/MiG-NJU/MiniSkydive/releases/download/v0.1.1-preview/MiniSkydive-macOS-arm64.dmg">Apple 芯片 (.dmg)</a>
+      <sub>✓ 已发布</sub><br />
+      <a href="https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-macOS-arm64.dmg">Apple 芯片 (.dmg)</a>
     </td>
     <td align="center" width="20%">
       <img src="assets/platforms/windows.svg" width="38" height="38" alt="Windows" /><br />
       <strong>Windows</strong><br />
-      <sub>✓ Realtime 与虚拟鼠标</sub><br />
-      <a href="https://github.com/MiG-NJU/MiniSkydive/releases/download/v0.1.1-preview/MiniSkydive-Windows-x64-Setup.exe">Windows 10/11 (.exe)</a> · <a href="docs/windows.zh-CN.md">指南</a>
+      <sub>✓ 已发布</sub><br />
+      <a href="https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-Windows-x64-Setup.exe">Windows 10/11 (.exe)</a> · <a href="docs/windows.zh-CN.md">指南</a>
     </td>
     <td align="center" width="20%">
       <img src="assets/platforms/linux.svg" width="38" height="38" alt="Linux" /><br />
       <strong>Linux</strong><br />
-      <sub>✓ 预览版可用</sub><br />
-      <a href="https://github.com/MiG-NJU/MiniSkydive/releases/download/v0.1.1-preview/MiniSkydive-Linux-x86_64.run">Linux x86_64 (.run)</a> · <a href="docs/linux.zh-CN.md">指南</a>
+      <sub>✓ 已发布</sub><br />
+      <a href="https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-Linux-x86_64.run">Linux x86_64 (.run)</a> · <a href="docs/linux.zh-CN.md">指南</a>
     </td>
     <td align="center" width="20%">
       <img src="assets/platforms/android.svg" width="38" height="38" alt="Phone" /><br />
@@ -136,11 +134,11 @@ curl -X POST http://127.0.0.1:8790/v1/config \
 </table>
 </div>
 
-**方式一 · 直接下载桌面端安装包（Windows `.exe` / Linux `.run` / macOS `.dmg`）**
+**方式一 · 直接下载桌面端安装包（macOS `.dmg` / Windows `.exe` / Linux `.run`）**
 
-- **Windows 10/11 (x64)**：下载 [**`MiniSkydive-Windows-x64-Setup.exe`**](https://github.com/MiG-NJU/MiniSkydive/releases/download/v0.1.1-preview/MiniSkydive-Windows-x64-Setup.exe)（或免安装绿色包 [`.zip`](https://github.com/MiG-NJU/MiniSkydive/releases/download/v0.1.1-preview/MiniSkydive-Windows-x64.zip)）双击安装启动，点击底部悬浮栏 **`⚙`** 即可一键切换 **HTTP VLM / OpenAI Realtime / Gemini Live**、填入 API Key 并开关**虚拟 AI 鼠标**（详见 [Windows 指南](docs/windows.zh-CN.md)）。
-- **Linux (x86_64)**：下载 [**`MiniSkydive-Linux-x86_64.run`**](https://github.com/MiG-NJU/MiniSkydive/releases/download/v0.1.1-preview/MiniSkydive-Linux-x86_64.run)（或便携包 [`.tar.gz`](https://github.com/MiG-NJU/MiniSkydive/releases/download/v0.1.1-preview/MiniSkydive-Linux-x86_64.tar.gz)），执行 `chmod +x MiniSkydive-Linux-x86_64.run && ./MiniSkydive-Linux-x86_64.run` 即可一键安装（详见 [Linux 指南](docs/linux.zh-CN.md)）。
-- **macOS 14+（Apple Silicon）**：下载 [**`MiniSkydive-macOS-arm64.dmg`**](https://github.com/MiG-NJU/MiniSkydive/releases/download/v0.1.1-preview/MiniSkydive-macOS-arm64.dmg)，将 `MiniSkydive.app` 拖入 **应用程序（Applications）** 打开，在 **Settings → API &amp; Model** 中配置模型即可（语音识别默认内置本地 `SenseVoice-Small int8`）。
+- **macOS 14+（Apple Silicon）**：下载 [**`MiniSkydive-macOS-arm64.dmg`**](https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-macOS-arm64.dmg)，将 `MiniSkydive.app` 拖入 **应用程序（Applications）** 打开，在 **Settings → API &amp; Model** 中配置模型即可（语音识别默认内置本地 `SenseVoice-Small int8`）。
+- **Windows 10/11 (x64)**：下载 [**`MiniSkydive-Windows-x64-Setup.exe`**](https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-Windows-x64-Setup.exe)（或免安装绿色包 [`.zip`](https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-Windows-x64.zip)）双击安装启动，点击底部悬浮栏 **`⚙`** 即可一键切换 **HTTP VLM / OpenAI Realtime / Gemini Live**、填入 API Key 并开关**虚拟 AI 鼠标**（详见 [Windows 指南](docs/windows.zh-CN.md)）。
+- **Linux (x86_64)**：下载 [**`MiniSkydive-Linux-x86_64.run`**](https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-Linux-x86_64.run)（或便携包 [`.tar.gz`](https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-Linux-x86_64.tar.gz)），执行 `chmod +x MiniSkydive-Linux-x86_64.run && ./MiniSkydive-Linux-x86_64.run` 即可一键安装（详见 [Linux 指南](docs/linux.zh-CN.md)）。
 
 **方式二 · 从源码编译运行**
 

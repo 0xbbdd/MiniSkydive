@@ -277,6 +277,7 @@ final class MiniSkydiveViewModel: ObservableObject {
         asrEndpoint = cfg.asrEndpoint
         asrModel = cfg.asrModel
         hasSavedASRToken = cfg.asrHasToken || (KeychainStore.load(account: asrKeyAccount) != nil)
+        session.screenCapture.updateCaptureQuality(maxEdge: cfg.captureMaxEdge, jpegQuality: cfg.captureJpegQuality)
     }
 
     private var backendHTTPBase: URL {
@@ -506,7 +507,7 @@ final class MiniSkydiveViewModel: ObservableObject {
                 await MainActor.run { self.refreshPermissions() }
             }
         }
-        if liveEnabled && hasMicPermission && !session.micCapture.isRunning {
+        if liveEnabled && hasMicPermission && !session.micCapture.isRunning && !session.micCapture.isRestarting {
             session.micCapture.start()
         }
     }

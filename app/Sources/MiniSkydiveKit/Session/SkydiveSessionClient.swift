@@ -140,6 +140,7 @@ public final class SkydiveSessionClient: NSObject, URLSessionWebSocketDelegate {
             }
             let llm = obj["llm"] as? [String: Any] ?? [:]
             let asr = obj["asr"] as? [String: Any] ?? [:]
+            let cap = obj["capture"] as? [String: Any] ?? [:]
             return BackendRuntimeConfig(
                 llmDialect: (llm["dialect"] as? String) ?? "deepseek",
                 llmBaseURL: (llm["base_url"] as? String) ?? (obj["url"] as? String) ?? "",
@@ -149,7 +150,9 @@ public final class SkydiveSessionClient: NSObject, URLSessionWebSocketDelegate {
                 asrMode: (asr["mode"] as? String) ?? "local",
                 asrEndpoint: (asr["endpoint"] as? String) ?? "https://api.siliconflow.cn/v1/audio/transcriptions",
                 asrModel: (asr["model"] as? String) ?? "FunAudioLLM/SenseVoiceSmall",
-                asrHasToken: (asr["has_api_key"] as? Bool) ?? (obj["asr_has_token"] as? Bool) ?? false
+                asrHasToken: (asr["has_api_key"] as? Bool) ?? (obj["asr_has_token"] as? Bool) ?? false,
+                captureMaxEdge: (cap["max_edge"] as? Int) ?? 1280,
+                captureJpegQuality: (cap["jpeg_quality"] as? Int) ?? 58
             )
         } catch {
             return nil

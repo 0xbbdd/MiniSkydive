@@ -207,6 +207,10 @@ def create_app(cfg: AppConfig | None = None, *, runtime: SkyDiveRuntime | None =
                     "model": rt.cfg.asr.model,
                     "has_api_key": bool(rt.cfg.asr.api_key()),
                 },
+                "capture": {
+                    "max_edge": int(rt.cfg.agent.watch_max_edge),
+                    "jpeg_quality": int(rt.cfg.agent.jpeg_quality),
+                },
             }
         )
 
@@ -250,10 +254,26 @@ def create_app(cfg: AppConfig | None = None, *, runtime: SkyDiveRuntime | None =
         if vcur_in is None and isinstance(body.get("agent"), dict):
             vcur_in = body["agent"].get("virtual_cursor")
 
+        cap_in = dict(body.get("capture")) if isinstance(body.get("capture"), dict) else {}
+        if "max_edge" not in cap_in and body.get("watch_max_edge") is not None:
+            cap_in["max_edge"] = body.get("watch_max_edge")
+        if "jpeg_quality" not in cap_in and body.get("jpeg_quality") is not None:
+            cap_in["jpeg_quality"] = body.get("jpeg_quality")
+
         all_rts = [rt, *sessions._sessions.values(), *(s.runtime for s in sessions._app_sessions.values())]
         for r in all_rts:
             if isinstance(vcur_in, bool):
                 r.cfg.agent.virtual_cursor = vcur_in
+            if cap_in.get("max_edge") is not None:
+                try:
+                    r.cfg.agent.watch_max_edge = max(640, min(3840, int(cap_in["max_edge"])))
+                except (TypeError, ValueError):
+                    pass
+            if cap_in.get("jpeg_quality") is not None:
+                try:
+                    r.cfg.agent.jpeg_quality = max(30, min(95, int(cap_in["jpeg_quality"])))
+                except (TypeError, ValueError):
+                    pass
             if isinstance(llm_in.get("dialect"), str) and llm_in["dialect"].strip():
                 r.cfg.llm.dialect = llm_in["dialect"].strip()
             if isinstance(llm_in.get("base_url"), str) and _clean_ascii_field(llm_in["base_url"]):

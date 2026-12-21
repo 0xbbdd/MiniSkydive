@@ -242,6 +242,8 @@ public struct BackendRuntimeConfig: Equatable, Sendable {
     public var asrEndpoint: String
     public var asrModel: String
     public var asrHasToken: Bool
+    public var captureMaxEdge: Int
+    public var captureJpegQuality: Int
 
     public init(
         llmDialect: String = "deepseek",
@@ -252,7 +254,9 @@ public struct BackendRuntimeConfig: Equatable, Sendable {
         asrMode: String = "local",
         asrEndpoint: String = "https://api.siliconflow.cn/v1/audio/transcriptions",
         asrModel: String = "FunAudioLLM/SenseVoiceSmall",
-        asrHasToken: Bool = false
+        asrHasToken: Bool = false,
+        captureMaxEdge: Int = 1280,
+        captureJpegQuality: Int = 58
     ) {
         self.llmDialect = llmDialect
         self.llmBaseURL = llmBaseURL
@@ -263,6 +267,8 @@ public struct BackendRuntimeConfig: Equatable, Sendable {
         self.asrEndpoint = asrEndpoint
         self.asrModel = asrModel
         self.asrHasToken = asrHasToken
+        self.captureMaxEdge = captureMaxEdge
+        self.captureJpegQuality = captureJpegQuality
     }
 }
 

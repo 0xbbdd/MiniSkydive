@@ -1,10 +1,10 @@
-# MiniSkydive Linux (x86_64) 使用指南 — `v0.1.1-preview`
+# MiniSkydive Linux (x86_64) 使用指南
 
 MiniSkydive 原生支持 Linux 桌面（`x86_64` — Ubuntu / Debian / Fedora / Arch，兼容 X11 / Wayland / Xvfb），提供轻量原生底部悬浮条、鼠标穿透的屏幕字幕与**虚拟 AI 鼠标光标（Virtual AI Cursor）**、原生全双工 **OpenAI Realtime** 与 **Google Gemini Live** 实时音视频流接口，并内置离线 `SenseVoice-Small int8` 与 `silero_vad.onnx` 语音模型。
 
 ## 方式一 · 单文件自解压安装包（`.run`）
 
-1. 前往独立预览版 [`v0.1.1-preview`](https://github.com/MiG-NJU/MiniSkydive/releases/tag/v0.1.1-preview) 下载 [**`MiniSkydive-Linux-x86_64.run`**](https://github.com/MiG-NJU/MiniSkydive/releases/download/v0.1.1-preview/MiniSkydive-Linux-x86_64.run)（或便携压缩包 [**`MiniSkydive-Linux-x86_64.tar.gz`**](https://github.com/MiG-NJU/MiniSkydive/releases/download/v0.1.1-preview/MiniSkydive-Linux-x86_64.tar.gz)）。
+1. 前往 [GitHub Releases](https://github.com/MiG-NJU/MiniSkydive/releases/latest) 下载 [**`MiniSkydive-Linux-x86_64.run`**](https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-Linux-x86_64.run)（或便携压缩包 [**`MiniSkydive-Linux-x86_64.tar.gz`**](https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-Linux-x86_64.tar.gz)）。
 2. 在终端执行一键安装：
    ```bash
    chmod +x MiniSkydive-Linux-x86_64.run
@@ -21,7 +21,7 @@ MiniSkydive 原生支持 Linux 桌面（`x86_64` — Ubuntu / Debian / Fedora / 
 ## 方式二 · 从源码在 Linux 上运行
 
 ```bash
-git clone -b feat/linux-realtime-cursor https://github.com/MiG-NJU/MiniSkydive.git
+git clone https://github.com/MiG-NJU/MiniSkydive.git
 cd MiniSkydive
 ./linux/install_linux.sh
 ./linux/start_linux.sh
