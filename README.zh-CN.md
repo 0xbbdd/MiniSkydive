@@ -9,6 +9,7 @@
     <a href="https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-Android.apk"><img src="https://img.shields.io/badge/Phone-Android%20(.apk%20%2F%20ADB)-65a30d?style=flat-square&logo=android&logoColor=white" alt="Android Phone" /></a>
     <br />
     <a href="plugin/skydive-computer-use"><img src="https://img.shields.io/badge/Plugin%20%26%20Skill-MCP%20%2F%20SKILL.md-7c3aed?style=flat-square" alt="MCP Plugin & Skill" /></a>
+    <a href="skydive-arena/README.zh-CN.md"><img src="https://img.shields.io/badge/Benchmark-Skydive--Arena%20(13%20Tasks)-ea580c?style=flat-square" alt="Skydive-Arena 评测基准" /></a>
     <a href="#开放模型配置url--model--token"><img src="https://img.shields.io/badge/API-HTTP%20VLM%20%C2%B7%20OpenAI%20Realtime%20%C2%B7%20Gemini%20Live-334155?style=flat-square" alt="HTTP VLM & Realtime API" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-475569?style=flat-square" alt="Apache-2.0 License" /></a>
     <a href="#交流群"><img src="https://img.shields.io/badge/WeChat-%E4%BA%A4%E6%B5%81%E7%BE%A4-07c160?style=flat-square&logo=wechat&logoColor=white" alt="加入 MiniSkydive 微信交流群" /></a>
@@ -20,7 +21,7 @@
 </div>
 
 <p align="center">
-  [<a href="https://miniskydive.github.io">🌐 项目主页</a>] &nbsp;|&nbsp; [<a href="https://youtu.be/d3icdHYXgNI">📽️ 演示视频（中文）</a>] &nbsp;|&nbsp; [<a href="https://youtu.be/8TUHeB0NAtU">📽️ Demo Video (English)</a>]
+  [<a href="https://miniskydive.github.io">🌐 项目主页</a>] &nbsp;|&nbsp; [<a href="skydive-arena/README.zh-CN.md">🏟️ Skydive-Arena 评测基准</a>] &nbsp;|&nbsp; [<a href="https://youtu.be/d3icdHYXgNI">📽️ 演示视频（中文）</a>] &nbsp;|&nbsp; [<a href="https://youtu.be/8TUHeB0NAtU">📽️ Demo Video (English)</a>]
 </p>
 <p align="center">
   
@@ -49,6 +50,69 @@ https://github.com/user-attachments/assets/1f8a1316-9ca6-4552-9b19-08eb231611d2
 - **实时流式交互（话未说完先动手）**：持续监听语音与屏幕变化——话没说完即可提前开始动作，屏幕出现新状态自动触发响应，随时开口就能打断。
 - **快执行 + 慢思考**：快模式跳过思维链，直接执行桌面操作与实时回复；慢思考模式负责检查任务是否真正完成、回溯历史画面与调用命令行工具，且思考期间后台持续记录屏幕变化，不漏掉动态画面。
 - **Computer Memory（跨软件长程记忆）**：**记忆的边界，在于电脑的边界**——打破软件壁垒，电脑上访问过的网页、本地文件、文档、聊天、终端与 IDE 内容都能按时间段随时回溯。
+
+<br />
+
+## Skydive-Arena 实时交互基准
+
+<p align="center">
+  <a href="skydive-arena/README.zh-CN.md"><img src="assets/skydive-arena-overview.png" alt="Skydive-Arena 概览图" width="100%" /></a>
+</p>
+
+传统离线桌面基准在模型思考时冻结环境状态，而流式语音基准则不包含鼠标键盘 GUI 操控。为填补这一评测空白，我们构建了 [**Skydive-Arena**](skydive-arena/README.zh-CN.md) —— 涵盖 **5 大诊断能力维度**（**A: 动态视觉**、**B: 音视频协同**、**C: 实时协作**、**D: 长程记忆**、**E: 综合挑战**）、共 **13 项实时交互任务** 的受控桌面评测基准。每项任务均由**非阻塞世界时钟（Non-Blocking World Clock）**驱动连续视觉物理运动与预合成中英双语音频流，采用统一黑盒「屏幕+音频输入 / 鼠标+键盘输出」接口、人工校准多级难度阶梯与**千分制客观程序化判分**。
+
+- **本地体验与一键评测**：全部 13 款交互环境（含 WebGL 2 + MuJoCo 三维物理引擎与 Univer 电子表格）支持浏览器 **100% 离线直接打开体验**（`open skydive-arena/index.html`），并在 [**`skydive-arena/`**](skydive-arena/README.zh-CN.md) 目录提供完整的 Playwright + 流式 VAD/ASR 自动化评测脚本。
+
+<br />
+
+## 实验定量对比
+
+我们围绕实时人机桌面协作所需的三大核心能力对 **MiniSkydive** 进行了系统评测：复杂桌面任务执行（**OSWorld-Verified**）、实时交互控制（[**Skydive-Arena**](skydive-arena/README.zh-CN.md)）与主动流式交互（**OmniInteract**）。为公平隔离系统架构与基座模型能力，MiniSkydive、Baseline CUA（标准多轮动作前慢思考基线）、Freefall 与 Open-Skydive 统一共享 **DeepSeek-V4.1-Flash** 基座。
+
+### 1. 复杂桌面任务执行（`OSWorld-Verified`）
+
+| 方法 | 类型 | Avg (%) ↑ | SR (%) ↑ | Avg Steps ↓ |
+| :--- | :--- | :---: | :---: | :---: |
+| Baseline CUA | System-2 慢思考 CUA | 47.2 | 46.7 | 20.6 |
+| GUI-Owl-1.5-32B | System-2 慢思考 CUA | 39.2 | 38.6 | 28.2 |
+| OpenCUA-72B | System-2 慢思考 CUA | 30.1 | 29.4 | **16.8** |
+| Freefall | 实时 CUA | 19.4 | 19.2 | 26.4 |
+| Open-Skydive | 实时 CUA | 14.4 | 14.2 | 27.3 |
+| Qwen3-Omni-30B | 全双工 / 全模态模型 | 5.0 | 5.0 | 28.7 |
+| MiniCPM-o 4.5 | 全双工 / 全模态模型 | 0.3 | 0.3 | 29.8 |
+| **MiniSkydive (Ours)** | **免训练全双工桌面智能体** | **47.5** | **47.2** | **16.8** |
+
+### 2. 实时交互控制（[`Skydive-Arena`](skydive-arena/README.zh-CN.md)）
+
+*每项任务千分制程序化判分；加粗表示开源方法最优成绩（全部 13 项逐题得分详见 [`skydive-arena/README.zh-CN.md`](skydive-arena/README.zh-CN.md)）。*
+
+| 方法 | 平均分 ↑ | A: 动态视觉 | B: 音视频协同 | C: 实时协作 | D: 长程记忆 | E: 综合挑战 |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| *Skydive（闭源专有系统）* | *814.7* | *742.0* | *787.3* | *955.0* | *991.0* | *713.2* |
+| Baseline CUA | 342.8 | 316.5 | 47.7 | 594.0 | 589.5 | 328.2 |
+| GUI-Owl-1.5-32B | 61.9 | 97.5 | 61.3 | 28.5 | 85.0 | 49.8 |
+| OpenCUA-72B | 33.2 | 65.5 | 42.3 | 34.0 | 16.0 | 18.2 |
+| Freefall | 200.4 | 202.0 | 3.3 | 538.5 | 208.5 | 174.2 |
+| Open-Skydive | 226.8 | 214.0 | 95.3 | 524.0 | 173.5 | 209.8 |
+| Qwen3-Omni-30B | 45.8 | 57.5 | 43.3 | 111.0 | 29.5 | 17.5 |
+| MiniCPM-o 4.5 | 12.3 | 19.5 | 0.0 | 35.5 | 0.0 | 12.5 |
+| **MiniSkydive (Ours)** | **453.0** | **335.5** | **158.3** | **784.5** | **740.0** | **423.5** |
+
+### 3. 主动流式多模态交互（`OmniInteract`）
+
+*`†` 表示 OmniInteract 论文公布的官方参考指标。*
+
+| 方法 | Global ↑ | 1Q1A | Proactive | Nested | Multi-Turn | Realtime | NCCS | Latency (ms) ↓ |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| Baseline CUA | 0.4158 | 0.5187 | 0.3450 | 0.5191 | 0.5186 | **0.5733** | 0.0790 | 1,786 |
+| Freefall | 0.4023 | 0.5025 | 0.3238 | 0.5254 | 0.4953 | 0.5450 | 0.0802 | 977 |
+| Open-Skydive | 0.4911 | 0.6129 | 0.7894 | 0.5736 | 0.6252 | 0.5706 | 0.1107 | 1,001 |
+| Qwen3.5-Omni Flash Realtime† | 0.3230 | 0.4010 | 0.1080 | 0.3790 | – | 0.5240 | 0.0120 | – |
+| Gemini 2.5 Flash Live† | 0.3440 | 0.4280 | 0.1210 | 0.3980 | – | 0.5530 | 0.0010 | – |
+| AURA† | 0.3630 | 0.4670 | 0.5490 | 0.5960 | – | 0.3760 | 0.2700 | – |
+| Qwen3-Omni-30B | 0.3649 | 0.4845 | 0.6331 | 0.4678 | 0.4890 | 0.4397 | 0.0739 | 1,875 |
+| MiniCPM-o 4.5 | 0.3445 | 0.4209 | 0.6662 | 0.5753 | 0.3695 | 0.2700 | 0.2869 | 897 |
+| **MiniSkydive (Ours)** | **0.4940** | **0.6755** | **0.8284** | **0.8072** | **0.6307** | 0.5620 | **0.5309** | **865** |
 
 <br />
 
@@ -188,6 +252,20 @@ cp .env.example .env.local
 </p>
 
 <br />
+
+## 引用
+
+如果 **MiniSkydive** 或 **Skydive-Arena** 对你的研究与应用有所帮助，欢迎引用我们的技术报告：
+
+```bibtex
+@article{nie2026miniskydive,
+  title   = {MiniSkydive: Exploring Open-Source Full-Duplex Agents for Real-Time Computer Use and Interaction},
+  author  = {Nie, Chang and Liu, Xiaoyu and Ji, Yuhao and Dong, Shaoqi and Du, Yuxuan and Fu, Chaoyou},
+  journal = {Technical Report},
+  year    = {2026},
+  url     = {https://github.com/MiG-NJU/MiniSkydive}
+}
+```
 
 ## 致谢
 
