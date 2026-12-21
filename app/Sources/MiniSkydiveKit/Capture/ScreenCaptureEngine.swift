@@ -181,10 +181,10 @@ public final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelega
     public func updateCaptureQuality(maxEdge: Int, jpegQuality: Int) {
         let clampedEdge = max(640, min(3840, maxEdge))
         let clampedQ = CGFloat(max(30, min(95, jpegQuality))) / 100.0
-        sampleQueue.async { [weak self] in
-            self?.maxEdge = clampedEdge
-            self?.jpegQuality = clampedQ
-        }
+        sequenceLock.lock()
+        self.maxEdge = clampedEdge
+        self.jpegQuality = clampedQ
+        sequenceLock.unlock()
     }
 
     public func currentDisplays() -> [DisplayDescriptor] {
