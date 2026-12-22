@@ -387,9 +387,10 @@ function settings(){
  const d=$('#settings'),first=rounds.length?initialLevel:level;
  const label=text=>'<div class="fl">'+text+'</div>';
  const choose=(id,kind,options,current)=>'<div class="'+kind+'" id="'+id+'">'+options.map(([k,v,detail])=>
-  '<button data-value="'+k+'" class="'+(detail?'mode ':'')+(current==k?'on':'')+'">'+(detail?'<b>'+v+'</b><span>'+detail+'</span>':v)+'</button>').join('')+'</div>';
+  '<button data-value="'+k+'" aria-pressed="'+(current==k)+'" class="'+(detail?'mode ':'')+(current==k?'on':'')+'">'+(detail?'<b>'+v+'</b><span>'+detail+'</span>':v)+'</button>').join('')+'</div>';
  const list=selected?levelsFor(selected):t(['初次体验','加速或新增操作','加入干扰和变化','增加操作与记忆负担','综合挑战'],['Introductory','More actions or speed','New distractions','More to track','Full challenge']);
  d.className='config';
+ d.setAttribute('aria-label',t('设置','Settings'));
  d.innerHTML='<div class="set-head"><h3>'+t('设置','Settings')+'</h3><button id="save">'+t('完成','Done')+'</button></div><div class="set-grid"><section class="setup">'+
  label(t('玩家','Player'))+choose('role','seg',[['human',t('人类','Human')],['agent',t('AI 代理','AI Agent')]],role)+
  '<input id="nickname" class="inp" maxlength="32" placeholder="'+t('名称（可选）','Name (optional)')+'" value="'+esc(nickname)+'">'+
@@ -424,7 +425,7 @@ function settings(){
  }
  d.querySelectorAll('[data-value]').forEach(b=>b.onclick=()=>{
   if(b.parentNode.id==='role'&&!b.classList.contains('on'))$('#nickname').value='';
-  b.parentNode.querySelector('.on').classList.remove('on');b.classList.add('on');update()
+  const previous=b.parentNode.querySelector('.on');previous.classList.remove('on');previous.setAttribute('aria-pressed','false');b.classList.add('on');b.setAttribute('aria-pressed','true');update()
  });
  d.querySelectorAll('tr[data-level]').forEach(row=>row.onclick=()=>$('#level [data-value="'+row.dataset.level+'"]').click());
  $('#save').onclick=()=>{
