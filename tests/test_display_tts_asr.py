@@ -583,3 +583,103 @@ def test_asr_models_api_endpoints_and_qwen3_preset(tmp_path, monkeypatch):
         assert res_local["ok"] is True
         assert rt.cfg.asr.mode == "local"
         assert rt.cfg.asr.local_profile == "paraformer-zh"
+
+
+def test_windows_and_linux_modern_capsule_tts_toggle_and_card_settings(tmp_path, monkeypatch):
+    """Verify Windows & Linux upgraded capsule UI: zero hardcoded URLs, 1-click TTS toggle, DWM polish, and Remote ASR/TTS save."""
+    import windows.miniskydive_win as win_mod
+    import linux.miniskydive_linux as lin_mod
+    from tests.test_strict_windows_simulation import _RecordingTk
+
+    monkeypatch.setattr(win_mod, "_win_settings_path", lambda: tmp_path / "win_settings.json")
+    monkeypatch.setattr(lin_mod, "_linux_settings_path", lambda: tmp_path / "lin_settings.json")
+    monkeypatch.setattr(win_mod, "get_windows_primary_bounds", lambda: (0, 0, 1920, 1080))
+    monkeypatch.setattr(win_mod, "list_windows_displays", lambda: [
+        {"id": "1", "index": 1, "left": 0, "top": 0, "width": 1920, "height": 1080, "is_primary": True},
+        {"id": "2", "index": 2, "left": 1920, "top": 0, "width": 1920, "height": 1080, "is_primary": False},
+    ])
+
+    tk_rec = _RecordingTk()
+    wc = win_mod.MiniSkydiveWindowsClient("ws://127.0.0.1:59999/v1/session", tk_module=tk_rec)
+    try:
+        # 1. Floating capsule initializes empty input (no placeholder polluting `.get()`) & quick TTS toggle button
+        assert wc.entry.get() == ""
+        assert wc.tts_enabled is False
+        assert wc.tts_btn.kw["text"] == "× TTS"
+
+        wc._toggle_tts()
+        assert wc.tts_enabled is True
+        assert wc.tts_btn.kw["text"] == "♪ TTS"
+
+        # 2. Preferences dialog has zero hardcoded localhost default URLs when unconfigured, and saves Remote ASR + Custom TTS
+        pushed: dict[str, Any] = {}
+
+        def _fake_push(payload: dict[str, Any], target: str) -> tuple[bool, str]:
+            pushed["payload"] = payload
+            pushed["target"] = target
+            return True, ""
+
+        monkeypatch.setattr(wc, "_push_settings_to_backend", _fake_push)
+        wc._open_settings_dialog()
+        # entries[0] = floating bar entry; entries[1] = url_e; entries[2] = mod_e; entries[3] = key_e;
+        # entries[4] = asr_url_e; entries[5] = asr_mod_e; entries[6] = asr_key_e; entries[7] = tts_url_e; ...
+        assert tk_rec.entries[1].get() == "", f"Unexpected hardcoded default URL: {tk_rec.entries[1].get()!r}"
+        tk_rec.entries[1].insert(0, "http://127.0.0.1:18102/v1")
+        tk_rec.entries[2].insert(0, "Qwen4-35B-A3B")
+        tk_rec.entries[4].insert(0, "http://127.0.0.1:8001/v1/audio/transcriptions")
+        tk_rec.entries[5].insert(0, "Qwen/Qwen3-ASR-1.7B")
+        tk_rec.entries[7].insert(0, "http://127.0.0.1:9001/v1/audio/speech")
+        tk_rec.entries[8].insert(0, "cosyvoice-v2")
+        tk_rec.entries[9].insert(0, "zh-female")
+
+        # Click "Custom / Remote API" ASR pill and "Display 2 (1920×1080)" monitor pill
+        for rb in tk_rec.radiobuttons:
+            if rb.kw.get("text") == "Custom / Remote API":
+                rb.kw["variable"].set(rb.kw["value"])
+                rb.kw["command"]()
+            elif rb.kw.get("text") == "Custom HTTP":
+                rb.kw["variable"].set(rb.kw["value"])
+                rb.kw["command"]()
+            elif str(rb.kw.get("text", "")).startswith("Display 2"):
+                rb.kw["variable"].set(rb.kw["value"])
+
+        tk_rec.buttons_by_text["Save & Apply"].kw["command"]()
+        assert pushed["payload"]["url"] == "http://127.0.0.1:18102/v1"
+        assert pushed["payload"]["model"] == "Qwen4-35B-A3B"
+        assert pushed["payload"]["display_target"] == "2"
+        assert pushed["payload"]["asr"]["mode"] == "http"
+        assert pushed["payload"]["asr"]["endpoint"] == "http://127.0.0.1:8001/v1/audio/transcriptions"
+        assert pushed["payload"]["asr"]["model"] == "Qwen/Qwen3-ASR-1.7B"
+        assert pushed["payload"]["tts"]["mode"] == "http"
+        assert pushed["payload"]["tts"]["endpoint"] == "http://127.0.0.1:9001/v1/audio/speech"
+        assert pushed["payload"]["tts"]["voice"] == "zh-female"
+
+        # Background thread `_hydrate_saved_settings_to_backend()` must NEVER call `root.after` off the main thread!
+        main_tid = threading.get_ident()
+        def _strict_main_thread_after(_ms: int, _fn: Any) -> None:
+            if threading.get_ident() != main_tid:
+                raise RuntimeError("main thread is not in main loop")
+        monkeypatch.setattr(wc.root, "after", _strict_main_thread_after)
+        err_holder: list[Exception] = []
+        def _bg_hydrate() -> None:
+            try:
+                wc._hydrate_saved_settings_to_backend()
+            except Exception as exc:
+                err_holder.append(exc)
+        bg_t = threading.Thread(target=_bg_hydrate)
+        bg_t.start()
+        bg_t.join(timeout=3.0)
+        assert not err_holder, f"Background hydrate touched Tk off main thread: {err_holder}"
+    finally:
+        wc.stop_flag.set()
+
+    # 3. Verify Linux companion TTS toggle & status pill works cleanly too
+    lc = lin_mod.MiniSkydiveLinuxClient("ws://127.0.0.1:59999/v1/session", tk_module=lin_mod._HeadlessLinuxTkStub)
+    try:
+        assert lc.tts_btn.get() == "× TTS"
+        lc._toggle_tts()
+        assert lc.tts_enabled is True
+        assert lc.tts_btn.get() == "♪ TTS"
+    finally:
+        lc._quit_app()
+

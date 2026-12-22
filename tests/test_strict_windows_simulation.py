@@ -696,8 +696,8 @@ def test_ascii_token_position42_sanitization_and_windows_hidpi_layout(monkeypatc
     hidpi_tk = HiDpiTk()
     wc = miniskydive_win.MiniSkydiveWindowsClient("ws://127.0.0.1:8790/v1/session", tk_module=hidpi_tk)
     assert wc.dpi_scale == 1.75
-    # Outside-in right-pack order MUST put '✕' at far right, then '⚙', then '🎙 Mic ON'
-    assert right_packed_order[:3] == ["✕", "⚙", "🎙 Mic ON"]
+    # Outside-in right-pack order MUST put '✕' at far right, then '⚙', then '● Mic ON'
+    assert right_packed_order[:3] == ["✕", "⚙", "● Mic ON"]
 
     bar_wh = geometries["bar"].split("+")[0]
     bar_w, bar_h = (int(x) for x in bar_wh.split("x"))

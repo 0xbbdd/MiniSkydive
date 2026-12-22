@@ -15,6 +15,7 @@ import asyncio
 import ctypes
 import io
 import json
+import math
 import os
 import queue
 import re
@@ -255,6 +256,90 @@ def _try_make_x11_window_click_through(xid: int) -> None:
         pass
 
 
+class _XRectangle(ctypes.Structure):
+    _fields_ = [
+        ("x", ctypes.c_short),
+        ("y", ctypes.c_short),
+        ("width", ctypes.c_ushort),
+        ("height", ctypes.c_ushort),
+    ]
+
+
+def _apply_x11_rounded_shape(xid: int, width: int, height: int, radius: int = 16, *, click_through: bool = False) -> None:
+    """Apply smooth circular-arc corner clipping (`ShapeBounding = 0`) and optional `ShapeInput = 2` click-through on X11."""
+    if not sys.platform.startswith("linux") or not xid or not os.environ.get("DISPLAY") or width <= 4 or height <= 4:
+        return
+    try:
+        x11 = ctypes.cdll.LoadLibrary("libX11.so.6")
+        xext = ctypes.cdll.LoadLibrary("libXext.so.6")
+        x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
+        x11.XOpenDisplay.restype = ctypes.c_void_p
+        x11.XCloseDisplay.argtypes = [ctypes.c_void_p]
+        x11.XFlush.argtypes = [ctypes.c_void_p]
+        x11.XQueryTree.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_ulong,
+            ctypes.POINTER(ctypes.c_ulong),
+            ctypes.POINTER(ctypes.c_ulong),
+            ctypes.POINTER(ctypes.POINTER(ctypes.c_ulong)),
+            ctypes.POINTER(ctypes.c_uint),
+        ]
+        x11.XQueryTree.restype = ctypes.c_int
+        x11.XFree.argtypes = [ctypes.c_void_p]
+        xext.XShapeCombineRectangles.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_ulong,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.POINTER(_XRectangle),
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+        ]
+        dpy = x11.XOpenDisplay(None)
+        if not dpy:
+            return
+        try:
+            chain = [int(xid)]
+            cur = int(xid)
+            for _ in range(6):
+                rw = ctypes.c_ulong(0)
+                pw = ctypes.c_ulong(0)
+                ch = ctypes.POINTER(ctypes.c_ulong)()
+                nc = ctypes.c_uint(0)
+                if not x11.XQueryTree(dpy, cur, ctypes.byref(rw), ctypes.byref(pw), ctypes.byref(ch), ctypes.byref(nc)):
+                    break
+                if ch:
+                    x11.XFree(ch)
+                pval = int(pw.value)
+                if not pval or pval == int(rw.value) or pval in chain:
+                    break
+                chain.append(pval)
+                cur = pval
+            r = max(2, min(int(radius), width // 2, height // 2))
+            rects: list[_XRectangle] = []
+            for y in range(height):
+                inset = 0
+                if y < r:
+                    dy = r - y - 0.5
+                    inset = max(0, int(round(r - math.sqrt(max(0.0, r * r - dy * dy)))))
+                elif y >= height - r:
+                    dy = y - (height - r) + 0.5
+                    inset = max(0, int(round(r - math.sqrt(max(0.0, r * r - dy * dy)))))
+                rects.append(_XRectangle(inset, y, max(1, width - 2 * inset), 1))
+            arr = (_XRectangle * len(rects))(*rects)
+            for target_xid in chain:
+                xext.XShapeCombineRectangles(dpy, target_xid, 0, 0, 0, arr, len(rects), 0, 0)
+                if click_through:
+                    xext.XShapeCombineRectangles(dpy, target_xid, 2, 0, 0, None, 0, 0, 0)
+            x11.XFlush(dpy)
+        finally:
+            x11.XCloseDisplay(dpy)
+    except Exception:
+        pass
+
+
 class MiniSkydiveLinuxClient:
     def __init__(
         self,
@@ -309,10 +394,11 @@ class MiniSkydiveLinuxClient:
         self.root.attributes("-topmost", True)
         if callable(getattr(self.root, "resizable", None)):
             self.root.resizable(False, False)
-        self.root.configure(bg="#111622")
+        self.root.configure(bg="#0B1120")
         self.dpi_scale = _detect_dpi_scale(self.root)
 
         self._drag_origin = (0, 0)
+        self._tick_after_id: Any = None
         self._build_floating_bar()
         self._layout_floating_bar()
         self.root.update_idletasks()
@@ -336,96 +422,167 @@ class MiniSkydiveLinuxClient:
         req_w = int(getattr(self.bar_frame, "winfo_reqwidth", lambda: 0)() or 0)
         req_h = int(getattr(self.bar_frame, "winfo_reqheight", lambda: 0)() or 0)
         max_w = max(360, self.screen_w - self._sp(32))
-        bar_w = min(max_w, max(self._sp(660), req_w + self._sp(180)))
-        bar_h = max(self._sp(54), req_h + self._sp(8))
+        bar_w = min(max_w, max(self._sp(680), req_w + self._sp(180)))
+        bar_h = max(self._sp(56), req_h + self._sp(8))
         bx = self.origin_x + max(16, (self.screen_w - bar_w) // 2)
         by = self.origin_y + max(32, self.screen_h - bar_h - self._sp(64))
         self.root.geometry(f"{bar_w}x{bar_h}{int(bx):+d}{int(by):+d}")
+        self.root.update_idletasks()
+        if self.root.winfo_id():
+            _apply_x11_rounded_shape(int(self.root.winfo_id()), bar_w, bar_h, radius=self._sp(16))
+            if callable(getattr(self.root, "after", None)):
+                self.root.after(
+                    130,
+                    lambda: _apply_x11_rounded_shape(int(self.root.winfo_id()), bar_w, bar_h, radius=self._sp(16)),
+                )
 
     def _build_floating_bar(self) -> None:
         tk = self.tk
         sp = self._sp
-        bar = tk.Frame(self.root, bg="#111622", highlightthickness=1, highlightbackground="#2A3548")
+        bar = tk.Frame(self.root, bg="#0B1120", bd=0, highlightthickness=1, highlightbackground="#293856")
         bar.pack(fill="both", expand=True)
         bar.bind("<ButtonPress-1>", self._on_drag_start)
         bar.bind("<B1-Motion>", self._on_drag_move)
         self.bar_frame = bar
 
-        self.dot_lbl = tk.Label(bar, text="●", fg="#34D399", bg="#111622", font=("Sans", 12, "bold"))
-        self.dot_lbl.pack(side="left", padx=(sp(12), sp(4)))
+        accent = tk.Frame(bar, bg="#6366F1", height=max(2, sp(2)), bd=0, highlightthickness=0)
+        accent.pack(side="top", fill="x")
+        accent.bind("<ButtonPress-1>", self._on_drag_start)
+        accent.bind("<B1-Motion>", self._on_drag_move)
+
+        self.status_pill = tk.Frame(bar, bg="#0D2E26", bd=0, highlightthickness=1, highlightbackground="#10B981")
+        self.status_pill.pack(side="left", padx=(sp(14), sp(8)), pady=sp(10))
+        self.status_pill.bind("<ButtonPress-1>", self._on_drag_start)
+        self.status_pill.bind("<B1-Motion>", self._on_drag_move)
+
+        self.dot_lbl = tk.Label(self.status_pill, text="●", fg="#34D399", bg="#0D2E26", font=("Sans", 10, "bold"))
+        self.dot_lbl.pack(side="left", padx=(sp(9), sp(4)), pady=sp(3))
         self.dot_lbl.bind("<ButtonPress-1>", self._on_drag_start)
         self.dot_lbl.bind("<B1-Motion>", self._on_drag_move)
 
-        self.state_lbl = tk.Label(bar, text="LISTENING", fg="#E2E8F0", bg="#111622", font=("Sans", 9, "bold"), width=11, anchor="w")
-        self.state_lbl.pack(side="left", padx=(0, sp(6)))
+        self.state_lbl = tk.Label(self.status_pill, text="LISTENING", fg="#A7F3D0", bg="#0D2E26", font=("Sans", 8, "bold"), width=10, anchor="w")
+        self.state_lbl.pack(side="left", padx=(0, sp(9)), pady=sp(3))
         self.state_lbl.bind("<ButtonPress-1>", self._on_drag_start)
         self.state_lbl.bind("<B1-Motion>", self._on_drag_move)
 
-        # Outside-in right-pack order: [● LISTENING] [entry] [■ Stop] [🎙 Mic ON] [⚙] [✕]
+        # Outside-in right-pack order: [● LISTENING] [❯ entry ↵] [■ Stop] [♪ TTS] [● Mic ON] [⚙] [✕]
         self.clear_btn = tk.Button(
             bar,
             text="✕",
             command=self._quit_app,
-            bg="#1E293B",
+            bg="#182238",
             fg="#FDA4AF",
-            activebackground="#334155",
+            activebackground="#311320",
+            activeforeground="#FFE4E6",
             relief="flat",
+            bd=0,
+            highlightthickness=0,
+            cursor="hand2",
             font=("Sans", 9, "bold"),
-            padx=sp(8),
+            padx=sp(9),
+            pady=sp(4),
         )
-        self.clear_btn.pack(side="right", padx=(sp(4), sp(12)), pady=sp(9))
+        self.clear_btn.pack(side="right", padx=(sp(3), sp(14)), pady=sp(10))
 
         self.settings_btn = tk.Button(
             bar,
             text="⚙",
             command=self._open_settings_dialog,
-            bg="#1E293B",
-            fg="#E2E8F0",
-            activebackground="#334155",
+            bg="#182238",
+            fg="#CBD5E1",
+            activebackground="#263554",
+            activeforeground="#FFFFFF",
             relief="flat",
+            bd=0,
+            highlightthickness=0,
+            cursor="hand2",
             font=("Sans", 10),
-            padx=sp(8),
+            padx=sp(9),
+            pady=sp(4),
         )
-        self.settings_btn.pack(side="right", padx=(sp(4), sp(2)), pady=sp(9))
+        self.settings_btn.pack(side="right", padx=sp(3), pady=sp(10))
 
         self.mic_btn = tk.Button(
             bar,
             text="● Mic ON",
             command=self._toggle_mic,
-            bg="#1D4ED8",
+            bg="#4F46E5",
             fg="#FFFFFF",
-            activebackground="#2563EB",
+            activebackground="#6366F1",
+            activeforeground="#FFFFFF",
             relief="flat",
+            bd=0,
+            highlightthickness=0,
+            cursor="hand2",
+            font=("Sans", 9, "bold"),
+            padx=sp(10),
+            pady=sp(4),
+        )
+        self.mic_btn.pack(side="right", padx=sp(3), pady=sp(10))
+
+        self.tts_btn = tk.Button(
+            bar,
+            text="♪ TTS" if self.tts_enabled else "× TTS",
+            command=self._toggle_tts,
+            bg="#0F2E28" if self.tts_enabled else "#182238",
+            fg="#34D399" if self.tts_enabled else "#94A3B8",
+            activebackground="#164239" if self.tts_enabled else "#263554",
+            activeforeground="#A7F3D0" if self.tts_enabled else "#E2E8F0",
+            relief="flat",
+            bd=0,
+            highlightthickness=0,
+            cursor="hand2",
             font=("Sans", 9, "bold"),
             padx=sp(9),
+            pady=sp(4),
         )
-        self.mic_btn.pack(side="right", padx=(sp(6), sp(2)), pady=sp(9))
+        self.tts_btn.pack(side="right", padx=sp(3), pady=sp(10))
 
         self.stop_btn = tk.Button(
             bar,
             text="■ Stop",
             command=self._on_stop_clicked,
-            bg="#EF4444",
+            bg="#E11D48",
             fg="#FFFFFF",
-            activebackground="#DC2626",
+            activebackground="#F43F5E",
+            activeforeground="#FFFFFF",
             relief="flat",
+            bd=0,
+            highlightthickness=0,
+            cursor="hand2",
             font=("Sans", 9, "bold"),
-            padx=sp(8),
+            padx=sp(9),
+            pady=sp(4),
         )
 
+        self.entry_wrap = tk.Frame(bar, bg="#141E33", bd=0, highlightthickness=1, highlightbackground="#283959")
+        self.entry_wrap.pack(side="left", fill="x", expand=True, padx=sp(6), pady=sp(9))
+
+        prompt_lbl = tk.Label(self.entry_wrap, text="❯", fg="#818CF8", bg="#141E33", font=("Sans", 9, "bold"))
+        prompt_lbl.pack(side="left", padx=(sp(10), sp(4)))
+
+        keycap_lbl = tk.Label(self.entry_wrap, text="↵", fg="#475569", bg="#141E33", font=("Sans", 9, "bold"))
+        keycap_lbl.pack(side="right", padx=(sp(4), sp(10)))
+
         self.entry = tk.Entry(
-            bar,
-            bg="#1B2335",
+            self.entry_wrap,
+            bg="#141E33",
             fg="#F8FAFC",
-            insertbackground="#38BDF8",
+            insertbackground="#818CF8",
             relief="flat",
+            bd=0,
+            highlightthickness=0,
             font=("Sans", 10),
         )
-        self.entry.pack(side="left", fill="x", expand=True, padx=sp(6), pady=sp(10), ipady=sp(4))
+        self.entry.pack(side="left", fill="x", expand=True, pady=sp(5), ipady=sp(2))
         self.entry.bind("<Button-1>", self._focus_entry)
         self._bind_entry_shortcuts(self.entry)
         self.entry.bind("<Return>", self._on_submit_text)
         self.entry.bind("<Escape>", lambda _e: self._on_stop_clicked())
+        self.entry.bind("<FocusIn>", lambda _e: self.entry_wrap.configure(highlightbackground="#6366F1"))
+        self.entry.bind("<FocusOut>", lambda _e: self.entry_wrap.configure(highlightbackground="#283959"))
+        prompt_lbl.bind("<Button-1>", self._focus_entry)
+        keycap_lbl.bind("<Button-1>", self._on_submit_text)
 
     @staticmethod
     def _bind_entry_shortcuts(ent: Any) -> None:
@@ -476,19 +633,29 @@ class MiniSkydiveLinuxClient:
         cap_win = tk.Toplevel(self.root)
         cap_win.overrideredirect(True)
         cap_win.attributes("-topmost", True)
-        cap_win.configure(bg="#0F172A", highlightthickness=1, highlightbackground="#38BDF8")
+        cap_win.configure(bg="#0D1424", highlightthickness=2, highlightbackground="#6366F1")
+        tk.Label(
+            cap_win,
+            text="● MINISKYDIVE",
+            fg="#818CF8",
+            bg="#0D1424",
+            font=("Sans", 8, "bold"),
+            anchor="w",
+            padx=sp(18),
+        ).pack(fill="x", pady=(sp(8), 0))
         self.caption_lbl = tk.Label(
             cap_win,
             text="",
             fg="#F8FAFC",
-            bg="#0F172A",
+            bg="#0D1424",
             font=("Sans", 11, "bold"),
             wraplength=min(sp(720), max(300, self.screen_w - sp(120))),
-            justify="center",
+            justify="left",
+            anchor="w",
             padx=sp(18),
-            pady=sp(10),
+            pady=sp(8),
         )
-        self.caption_lbl.pack()
+        self.caption_lbl.pack(fill="x")
         cap_win.update_idletasks()
         _try_make_x11_window_click_through(cap_win.winfo_id())
         if callable(getattr(cap_win, "withdraw", None)):
@@ -499,14 +666,14 @@ class MiniSkydiveLinuxClient:
         cur_win = tk.Toplevel(self.root)
         cur_win.overrideredirect(True)
         cur_win.attributes("-topmost", True)
-        cur_win.configure(bg="#0284C7", highlightthickness=1, highlightbackground="#38BDF8")
+        cur_win.configure(bg="#312E81", highlightthickness=1, highlightbackground="#818CF8")
         self.cursor_lbl = tk.Label(
             cur_win,
             text="↖ AI",
             fg="#FFFFFF",
-            bg="#0284C7",
+            bg="#312E81",
             font=("Sans", 8, "bold"),
-            padx=sp(5),
+            padx=sp(6),
             pady=sp(2),
         )
         self.cursor_lbl.pack()
@@ -552,30 +719,70 @@ class MiniSkydiveLinuxClient:
 
     def _apply_status_badge(self, lbl: str) -> None:
         self.status_label = lbl
-        self.state_lbl.configure(text=lbl.upper()[:12])
         low = lbl.lower()
         is_work = low in ("working", "action", "thinking", "planning", "search", "tool")
         if is_work:
-            dot_col = "#38BDF8"
+            pill_bg, pill_bd, dot_col, txt_col = "#0C2A42", "#0EA5E9", "#38BDF8", "#BAE6FD"
+        elif low == "hearing":
+            pill_bg, pill_bd, dot_col, txt_col = "#1E1B4B", "#818CF8", "#A5B4FC", "#E0E7FF"
         elif low in ("offline", "reconnecting"):
-            dot_col = "#EF4444"
+            pill_bg, pill_bd, dot_col, txt_col = "#311320", "#F43F5E", "#FB7185", "#FECDD3"
         elif low in ("paused", "idle"):
-            dot_col = "#94A3B8"
+            pill_bg, pill_bd, dot_col, txt_col = "#182238", "#334155", "#94A3B8", "#CBD5E1"
         else:
-            dot_col = "#34D399"
-        self.dot_lbl.configure(fg=dot_col)
+            pill_bg, pill_bd, dot_col, txt_col = "#0D2E26", "#10B981", "#34D399", "#A7F3D0"
+        self.status_pill.configure(bg=pill_bg, highlightbackground=pill_bd)
+        self.dot_lbl.configure(fg=dot_col, bg=pill_bg)
+        self.state_lbl.configure(text=lbl.upper()[:12], fg=txt_col, bg=pill_bg)
         if is_work and not self.task_active:
             self.task_active = True
-            self.stop_btn.pack(side="right", before=self.entry, padx=(self._sp(4), self._sp(2)), pady=self._sp(9))
+            self.stop_btn.pack(side="right", before=self.entry_wrap, padx=self._sp(3), pady=self._sp(10))
         elif not is_work and self.task_active:
             self.task_active = False
             self.stop_btn.pack_forget()
+
+    def _apply_tts_btn_style(self) -> None:
+        btn = getattr(self, "tts_btn", None)
+        if btn is None:
+            return
+        btn.configure(
+            text="♪ TTS" if self.tts_enabled else "× TTS",
+            bg="#0F2E28" if self.tts_enabled else "#182238",
+            fg="#34D399" if self.tts_enabled else "#94A3B8",
+            activebackground="#164239" if self.tts_enabled else "#263554",
+            activeforeground="#A7F3D0" if self.tts_enabled else "#E2E8F0",
+        )
+
+    def _toggle_tts(self) -> None:
+        self.tts_enabled = not self.tts_enabled
+        if not self.tts_enabled:
+            self.tts_player.stop()
+            self._post_net("json", {"type": "tts.state", "data": {"speaking": False}})
+        self._apply_tts_btn_style()
+        _save_linux_settings({"tts_enabled": self.tts_enabled})
+        http_base = self._http_base()
+        enabled_val = self.tts_enabled
+
+        def _sync_tts() -> None:
+            try:
+                req = urllib.request.Request(
+                    f"{http_base}/v1/config",
+                    data=json.dumps({"tts": {"enabled": enabled_val}}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                _NO_PROXY_OPENER.open(req, timeout=2.0).read()
+            except Exception:
+                pass
+
+        threading.Thread(target=_sync_tts, daemon=True).start()
 
     def _apply_live_state(self, on: bool, *, status_hint: str | None = None) -> None:
         self.live_on = bool(on)
         self.mic_btn.configure(
             text="● Mic ON" if self.live_on else "○ Mic OFF",
-            bg="#1D4ED8" if self.live_on else "#334155",
+            bg="#4F46E5" if self.live_on else "#26334D",
+            activebackground="#6366F1" if self.live_on else "#334155",
         )
         if status_hint and not self.task_active:
             self._apply_status_badge(status_hint)
@@ -608,6 +815,12 @@ class MiniSkydiveLinuxClient:
 
     def _quit_app(self) -> None:
         self.stop_flag.set()
+        if self._tick_after_id is not None and callable(getattr(self.root, "after_cancel", None)):
+            try:
+                self.root.after_cancel(self._tick_after_id)
+            except Exception:
+                pass
+            self._tick_after_id = None
         self.tts_player.stop()
         self._wake_live_event()
         self._request_owned_backend_shutdown()
@@ -701,6 +914,7 @@ class MiniSkydiveLinuxClient:
         cfg_data: dict[str, Any] = {}
         dev_data: dict[str, Any] = {}
         backend_reachable = False
+        saved_fallback = _load_saved_linux_settings()
         try:
             with _NO_PROXY_OPENER.open(f"{http_base}/v1/config", timeout=2.0) as r:
                 cfg_data = json.loads(r.read())
@@ -708,41 +922,130 @@ class MiniSkydiveLinuxClient:
                 dev_data = json.loads(r.read())
             backend_reachable = True
         except Exception:
-            saved_fallback = _load_saved_linux_settings()
             cfg_data = {
                 "url": saved_fallback.get("url", ""),
                 "model": saved_fallback.get("model", ""),
                 "llm": {"dialect": saved_fallback.get("dialect", "deepseek")},
-                "asr": {"mode": saved_fallback.get("asr_mode", "local")},
+                "asr": {
+                    "mode": saved_fallback.get("asr_mode", "local"),
+                    "local_profile": saved_fallback.get("asr_profile", "sensevoice-small"),
+                    "endpoint": saved_fallback.get("asr_endpoint", ""),
+                    "model": saved_fallback.get("asr_model", ""),
+                },
+                "tts": {
+                    "enabled": saved_fallback.get("tts_enabled", self.tts_enabled),
+                    "mode": saved_fallback.get("tts_mode", "native"),
+                    "endpoint": saved_fallback.get("tts_endpoint", ""),
+                    "model": saved_fallback.get("tts_model", ""),
+                    "voice": saved_fallback.get("tts_voice", ""),
+                },
             }
             dev_data = {"configured_target": saved_fallback.get("device_target", "linux")}
 
         win = tk.Toplevel(self.root)
-        win.title("MiniSkydive Settings (Linux)")
-        win.configure(bg="#111622")
+        win.title("MiniSkydive Preferences (Linux)")
+        win.configure(bg="#0B1120")
         win.attributes("-topmost", True)
 
-        def add_field(label_txt: str, initial: str, *, secret: bool = False) -> Any:
-            tk.Label(win, text=label_txt, fg="#94A3B8", bg="#111622", font=("Sans", 9, "bold"), anchor="w").pack(fill="x", padx=sp(18), pady=(sp(10), sp(2)))
-            ent = tk.Entry(win, bg="#1B2335", fg="#F8FAFC", insertbackground="#38BDF8", relief="flat", font=("Sans", 10), show="•" if secret else "")
-            ent.pack(fill="x", padx=sp(18), ipady=sp(4))
+        tk.Frame(win, bg="#6366F1", height=max(2, sp(2)), bd=0, highlightthickness=0).pack(fill="x")
+        hdr = tk.Frame(win, bg="#0B1120", bd=0, highlightthickness=0)
+        hdr.pack(fill="x", padx=sp(18), pady=(sp(12), sp(6)))
+        tk.Label(hdr, text="MiniSkydive Preferences", fg="#F8FAFC", bg="#0B1120", font=("Sans", 12, "bold"), anchor="w").pack(fill="x")
+        tk.Label(
+            hdr,
+            text="Configure Vision / Realtime model, multi-profile ASR, voice output, and active monitor",
+            fg="#64748B",
+            bg="#0B1120",
+            font=("Sans", 8),
+            anchor="w",
+        ).pack(fill="x", pady=(sp(1), 0))
+
+        def make_card(section_title: str) -> Any:
+            card = tk.Frame(win, bg="#121B2E", bd=0, highlightthickness=1, highlightbackground="#23324F")
+            card.pack(fill="x", padx=sp(16), pady=sp(5))
+            tk.Label(card, text=section_title, fg="#818CF8", bg="#121B2E", font=("Sans", 8, "bold"), anchor="w").pack(
+                fill="x", padx=sp(14), pady=(sp(9), sp(4))
+            )
+            return card
+
+        def make_pill_radio(parent: Any, text: str, var: Any, val: str, cmd: Any = None, *, select_bg: str = "#4F46E5") -> Any:
+            kw: dict[str, Any] = {
+                "text": text,
+                "variable": var,
+                "value": val,
+                "indicatoron": 0,
+                "relief": "flat",
+                "bd": 0,
+                "highlightthickness": 0,
+                "bg": "#1B2742",
+                "fg": "#F1F5F9",
+                "selectcolor": select_bg,
+                "activebackground": "#28395E",
+                "activeforeground": "#FFFFFF",
+                "font": ("Sans", 8, "bold"),
+                "padx": sp(10),
+                "pady": sp(4),
+                "cursor": "hand2",
+            }
+            if cmd is not None:
+                kw["command"] = cmd
+            rb = tk.Radiobutton(parent, **kw)
+            rb.pack(side="left", padx=(0, sp(6)))
+            return rb
+
+        def add_field(parent: Any, label_txt: str, initial: str, *, secret: bool = False) -> Any:
+            tk.Label(parent, text=label_txt, fg="#94A3B8", bg="#121B2E", font=("Sans", 8, "bold"), anchor="w").pack(
+                fill="x", pady=(sp(5), sp(2))
+            )
+            wrap = tk.Frame(parent, bg="#0B1120", bd=0, highlightthickness=1, highlightbackground="#283959")
+            wrap.pack(fill="x")
+            ent = tk.Entry(
+                wrap,
+                bg="#0B1120",
+                fg="#F8FAFC",
+                insertbackground="#818CF8",
+                relief="flat",
+                bd=0,
+                highlightthickness=0,
+                font=("Sans", 9),
+                show="•" if secret else "",
+            )
+            ent.pack(fill="x", padx=sp(8), pady=sp(4), ipady=sp(1))
             self._bind_entry_shortcuts(ent)
+            ent.bind("<FocusIn>", lambda _e, w=wrap: w.configure(highlightbackground="#6366F1"))
+            ent.bind("<FocusOut>", lambda _e, w=wrap: w.configure(highlightbackground="#283959"))
             if initial:
                 ent.insert(0, initial)
             return ent
 
+        def _fit_dialog_geometry() -> None:
+            win.update_idletasks()
+            req_w = int(getattr(win, "winfo_reqwidth", lambda: 0)() or 0)
+            req_h = int(getattr(win, "winfo_reqheight", lambda: 0)() or 0)
+            dlg_w = min(max(400, self.screen_w - sp(40)), max(sp(560), req_w + sp(24)))
+            dlg_h = min(max(400, self.screen_h - sp(40)), max(sp(480), req_h + sp(20)))
+            dx = self.origin_x + max(20, (self.screen_w - dlg_w) // 2)
+            dy = self.origin_y + max(20, (self.screen_h - dlg_h) // 2)
+            win.geometry(f"{dlg_w}x{dlg_h}{int(dx):+d}{int(dy):+d}")
+
         llm_sec = cfg_data.get("llm") or {}
         asr_sec = cfg_data.get("asr") or {}
-        dialect_var = tk.StringVar(value=str(llm_sec.get("dialect") or "deepseek"))
-        tk.Label(win, text="Protocol / API Mode", fg="#94A3B8", bg="#111622", font=("Sans", 9, "bold"), anchor="w").pack(fill="x", padx=sp(18), pady=(sp(10), sp(2)))
-        dial_row = tk.Frame(win, bg="#111622")
-        dial_row.pack(fill="x", padx=sp(18))
-        _known_default_urls = {
-            "",
-            "http://127.0.0.1:8000/v1",
+        tts_sec = cfg_data.get("tts") or {}
+
+        c_model = make_card("VISION & REALTIME MODEL")
+        c_model_body = tk.Frame(c_model, bg="#121B2E", bd=0, highlightthickness=0)
+        c_model_body.pack(fill="x", padx=sp(14), pady=(0, sp(10)))
+
+        raw_dialect = str(llm_sec.get("dialect") or "deepseek").strip() or "deepseek"
+        http_dialect_val = raw_dialect if raw_dialect not in ("openai_realtime", "gemini_live") else "deepseek"
+        dialect_var = tk.StringVar(value=raw_dialect)
+        dial_row = tk.Frame(c_model_body, bg="#121B2E", bd=0, highlightthickness=0)
+        dial_row.pack(fill="x", pady=(0, sp(2)))
+        _realtime_default_urls = {
             "wss://api.openai.com/v1/realtime",
             "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent",
         }
+        _known_default_urls = {"", "http://127.0.0.1:8000/v1"} | _realtime_default_urls
         _known_default_models = {"", "your-vision-model", "gpt-4o-realtime-preview", "gemini-2.0-flash-live-001"}
         url_e: Any = None
         mod_e: Any = None
@@ -768,110 +1071,219 @@ class MiniSkydiveLinuxClient:
                     mod_e.delete(0, "end")
                     mod_e.insert(0, "gemini-2.0-flash-live-001")
             else:
-                if cur_u in _known_default_urls:
+                if cur_u in _realtime_default_urls:
                     url_e.delete(0, "end")
-                    url_e.insert(0, "http://127.0.0.1:8000/v1")
+                if cur_m in {"gpt-4o-realtime-preview", "gemini-2.0-flash-live-001"}:
+                    mod_e.delete(0, "end")
 
-        for lbl_d, val_d in (("HTTP VLM", "deepseek"), ("OpenAI Realtime", "openai_realtime"), ("Gemini Live", "gemini_live")):
-            tk.Radiobutton(dial_row, text=lbl_d, variable=dialect_var, value=val_d, command=_on_dialect_selected, bg="#111622", fg="#F8FAFC", selectcolor="#1E293B").pack(side="left", padx=(0, sp(10)))
+        for lbl_d, val_d in (("HTTP Vision LLM", http_dialect_val), ("OpenAI Realtime", "openai_realtime"), ("Gemini Live", "gemini_live")):
+            make_pill_radio(dial_row, lbl_d, dialect_var, val_d, _on_dialect_selected)
 
-        url_e = add_field("API Base URL / Realtime WS URL", str(llm_sec.get("base_url") or cfg_data.get("url") or "http://127.0.0.1:8000/v1"))
-        mod_e = add_field("Model ID (e.g. VLM, gpt-4o-realtime-preview, gemini-2.0-flash-live)", str(llm_sec.get("model") or cfg_data.get("model") or ""))
-        key_e = add_field("API Key (leave blank to keep existing)", "", secret=True)
+        has_llm_key = bool(cfg_data.get("has_token") or llm_sec.get("has_api_key"))
+        url_e = add_field(c_model_body, "Base URL / Realtime WebSocket URL", str(llm_sec.get("base_url") or cfg_data.get("url") or ""))
+        row_mk = tk.Frame(c_model_body, bg="#121B2E", bd=0, highlightthickness=0)
+        row_mk.pack(fill="x")
+        col_mod = tk.Frame(row_mk, bg="#121B2E", bd=0, highlightthickness=0)
+        col_mod.pack(side="left", fill="x", expand=True, padx=(0, sp(6)))
+        col_key = tk.Frame(row_mk, bg="#121B2E", bd=0, highlightthickness=0)
+        col_key.pack(side="left", fill="x", expand=True, padx=(sp(6), 0))
+        mod_e = add_field(col_mod, "Model ID", str(llm_sec.get("model") or cfg_data.get("model") or ""))
+        key_e = add_field(col_key, "API Key (Saved — enter to replace)" if has_llm_key else "API Key", "", secret=True)
+
+        c_voice = make_card("SPEECH RECOGNITION (ASR) & VOICE OUTPUT (TTS)")
+        c_voice_body = tk.Frame(c_voice, bg="#121B2E", bd=0, highlightthickness=0)
+        c_voice_body.pack(fill="x", padx=sp(14), pady=(0, sp(10)))
 
         asr_mode_var = tk.StringVar(value=str(asr_sec.get("mode") or "local"))
         asr_prof_var = tk.StringVar(value=str(asr_sec.get("local_profile") or "sensevoice-small"))
-        tk.Label(win, text="Speech Recognition (ASR)", fg="#94A3B8", bg="#111622", font=("Sans", 9, "bold"), anchor="w").pack(fill="x", padx=sp(18), pady=(sp(10), sp(2)))
-        asr_row = tk.Frame(win, bg="#111622")
-        asr_row.pack(fill="x", padx=sp(18))
-        tk.Radiobutton(asr_row, text="Local On-Device", variable=asr_mode_var, value="local", bg="#111622", fg="#F8FAFC", selectcolor="#1E293B").pack(side="left")
-        tk.Radiobutton(asr_row, text="Remote / Self-Hosted ASR", variable=asr_mode_var, value="http", bg="#111622", fg="#F8FAFC", selectcolor="#1E293B").pack(side="left", padx=12)
+        asr_top_row = tk.Frame(c_voice_body, bg="#121B2E", bd=0, highlightthickness=0)
+        asr_top_row.pack(fill="x")
+        tk.Label(asr_top_row, text="ASR Mode", fg="#94A3B8", bg="#121B2E", font=("Sans", 8, "bold"), width=11, anchor="w").pack(side="left")
 
-        prof_row = tk.Frame(win, bg="#111622")
-        prof_row.pack(fill="x", padx=sp(18), pady=(sp(4), 0))
-        for p_lbl, p_id in (("SenseVoice (Bundled)", "sensevoice-small"), ("Paraformer-zh (High-Acc)", "paraformer-zh"), ("Whisper-Small", "whisper-small")):
-            tk.Radiobutton(prof_row, text=p_lbl, variable=asr_prof_var, value=p_id, bg="#111622", fg="#CBD5E1", selectcolor="#1E293B").pack(side="left", padx=(0, 8))
-        asr_key_e = add_field("Remote ASR API Key (optional)", "", secret=True)
+        asr_sub_wrap = tk.Frame(c_voice_body, bg="#121B2E", bd=0, highlightthickness=0)
+        asr_sub_wrap.pack(fill="x", pady=(sp(5), 0))
 
-        tts_sec = cfg_data.get("tts") or {}
+        local_asr_frame = tk.Frame(asr_sub_wrap, bg="#121B2E", bd=0, highlightthickness=0)
+        tk.Label(local_asr_frame, text="Local Model", fg="#94A3B8", bg="#121B2E", font=("Sans", 8, "bold"), width=11, anchor="w").pack(side="left")
+        for p_lbl, p_id in (
+            ("SenseVoice (Bundled)", "sensevoice-small"),
+            ("Paraformer-zh (High-Acc)", "paraformer-zh"),
+            ("Whisper-Small (99-Lang)", "whisper-small"),
+        ):
+            make_pill_radio(local_asr_frame, p_lbl, asr_prof_var, p_id, select_bg="#0284C7")
+
+        remote_asr_frame = tk.Frame(asr_sub_wrap, bg="#121B2E", bd=0, highlightthickness=0)
+        asr_url_e = add_field(
+            remote_asr_frame,
+            "Custom ASR Endpoint (/v1/audio/transcriptions)",
+            str(asr_sec.get("endpoint") or saved_fallback.get("asr_endpoint") or ""),
+        )
+        asr_mk_row = tk.Frame(remote_asr_frame, bg="#121B2E", bd=0, highlightthickness=0)
+        asr_mk_row.pack(fill="x")
+        asr_col_m = tk.Frame(asr_mk_row, bg="#121B2E", bd=0, highlightthickness=0)
+        asr_col_m.pack(side="left", fill="x", expand=True, padx=(0, sp(6)))
+        asr_col_k = tk.Frame(asr_mk_row, bg="#121B2E", bd=0, highlightthickness=0)
+        asr_col_k.pack(side="left", fill="x", expand=True, padx=(sp(6), 0))
+        asr_mod_e = add_field(asr_col_m, "ASR Model ID", str(asr_sec.get("model") or saved_fallback.get("asr_model") or ""))
+        has_asr_key = bool(cfg_data.get("asr_has_token") or asr_sec.get("has_api_key"))
+        asr_key_e = add_field(asr_col_k, "ASR API Key (Saved)" if has_asr_key else "ASR API Key (optional)", "", secret=True)
+
+        def _sync_asr_panel(*, resize: bool = True) -> None:
+            if asr_mode_var.get() == "http":
+                local_asr_frame.pack_forget()
+                remote_asr_frame.pack(fill="x")
+            else:
+                remote_asr_frame.pack_forget()
+                local_asr_frame.pack(fill="x")
+            if resize:
+                _fit_dialog_geometry()
+
+        make_pill_radio(asr_top_row, "Local On-Device", asr_mode_var, "local", _sync_asr_panel)
+        make_pill_radio(asr_top_row, "Custom / Remote API", asr_mode_var, "http", _sync_asr_panel)
+        _sync_asr_panel(resize=False)
+
         tts_var = tk.StringVar(value="1" if tts_sec.get("enabled", self.tts_enabled) else "0")
-        tts_row = tk.Frame(win, bg="#111622")
-        tts_row.pack(fill="x", padx=sp(18), pady=(sp(8), 0))
-        tk.Radiobutton(tts_row, text="🔊 Voice Output (TTS) ON", variable=tts_var, value="1", bg="#111622", fg="#34D399", selectcolor="#1E293B").pack(side="left")
-        tk.Radiobutton(tts_row, text="🔇 Voice Output OFF", variable=tts_var, value="0", bg="#111622", fg="#94A3B8", selectcolor="#1E293B").pack(side="left", padx=12)
+        tts_mode_var = tk.StringVar(value=str(tts_sec.get("mode") or saved_fallback.get("tts_mode") or "native"))
+        tts_row = tk.Frame(c_voice_body, bg="#121B2E", bd=0, highlightthickness=0)
+        tts_row.pack(fill="x", pady=(sp(8), 0))
+        tk.Label(tts_row, text="Voice Output", fg="#94A3B8", bg="#121B2E", font=("Sans", 8, "bold"), width=11, anchor="w").pack(side="left")
+
+        tts_http_frame = tk.Frame(c_voice_body, bg="#121B2E", bd=0, highlightthickness=0)
+        tts_url_e = add_field(
+            tts_http_frame,
+            "Custom TTS Endpoint (/v1/audio/speech)",
+            str(tts_sec.get("endpoint") or saved_fallback.get("tts_endpoint") or ""),
+        )
+        tts_mv_row = tk.Frame(tts_http_frame, bg="#121B2E", bd=0, highlightthickness=0)
+        tts_mv_row.pack(fill="x")
+        tts_col_m = tk.Frame(tts_mv_row, bg="#121B2E", bd=0, highlightthickness=0)
+        tts_col_m.pack(side="left", fill="x", expand=True, padx=(0, sp(6)))
+        tts_col_v = tk.Frame(tts_mv_row, bg="#121B2E", bd=0, highlightthickness=0)
+        tts_col_v.pack(side="left", fill="x", expand=True, padx=(sp(6), 0))
+        tts_mod_e = add_field(tts_col_m, "TTS Model", str(tts_sec.get("model") or saved_fallback.get("tts_model") or ""))
+        tts_voice_e = add_field(tts_col_v, "Voice ID", str(tts_sec.get("voice") or saved_fallback.get("tts_voice") or ""))
+
+        def _sync_tts_panel(*, resize: bool = True) -> None:
+            if tts_mode_var.get() == "http":
+                tts_http_frame.pack(fill="x", pady=(sp(4), 0))
+            else:
+                tts_http_frame.pack_forget()
+            if resize:
+                _fit_dialog_geometry()
+
+        make_pill_radio(tts_row, "♪ Speak Replies ON", tts_var, "1", select_bg="#059669")
+        make_pill_radio(tts_row, "Mute", tts_var, "0", select_bg="#334155")
+        tk.Label(tts_row, text="  Engine:", fg="#64748B", bg="#121B2E", font=("Sans", 8, "bold")).pack(side="left", padx=(sp(6), sp(4)))
+        make_pill_radio(tts_row, "System Native", tts_mode_var, "native", _sync_tts_panel, select_bg="#0284C7")
+        make_pill_radio(tts_row, "Custom HTTP", tts_mode_var, "http", _sync_tts_panel, select_bg="#0284C7")
+        _sync_tts_panel(resize=False)
+
+        c_disp = make_card("MULTI-MONITOR & CONTROL TARGET")
+        c_disp_body = tk.Frame(c_disp, bg="#121B2E", bd=0, highlightthickness=0)
+        c_disp_body.pack(fill="x", padx=sp(14), pady=(0, sp(10)))
 
         disp_var = tk.StringVar(value=str(cfg_data.get("display_target") or self.display_target or "auto"))
-        tk.Label(win, text="Target Display (Multi-Monitor)", fg="#94A3B8", bg="#111622", font=("Sans", 9, "bold"), anchor="w").pack(fill="x", padx=sp(18), pady=(sp(10), sp(2)))
-        disp_row = tk.Frame(win, bg="#111622")
-        disp_row.pack(fill="x", padx=sp(18))
-        tk.Radiobutton(disp_row, text="Auto (Active Cursor)", variable=disp_var, value="auto", bg="#111622", fg="#F8FAFC", selectcolor="#1E293B").pack(side="left")
+        disp_row = tk.Frame(c_disp_body, bg="#121B2E", bd=0, highlightthickness=0)
+        disp_row.pack(fill="x")
+        tk.Label(disp_row, text="Monitor", fg="#94A3B8", bg="#121B2E", font=("Sans", 8, "bold"), width=11, anchor="w").pack(side="left")
+        make_pill_radio(disp_row, "Auto (Follow Cursor)", disp_var, "auto")
         for d_info in list_linux_displays()[:4]:
             d_id = str(d_info["id"])
-            tk.Radiobutton(disp_row, text=f"Display {d_info['index']} ({d_info['width']}×{d_info['height']})", variable=disp_var, value=d_id, bg="#111622", fg="#CBD5E1", selectcolor="#1E293B").pack(side="left", padx=(8, 0))
+            make_pill_radio(disp_row, f"Display {d_info['index']} ({d_info['width']}×{d_info['height']})", disp_var, d_id)
 
         tgt_var = tk.StringVar(value="android" if dev_data.get("configured_target") == "android" else "linux")
-        tk.Label(win, text="Control Target & Virtual Cursor", fg="#94A3B8", bg="#111622", font=("Sans", 9, "bold"), anchor="w").pack(fill="x", padx=sp(18), pady=(sp(10), sp(2)))
-        tgt_row = tk.Frame(win, bg="#111622")
-        tgt_row.pack(fill="x", padx=sp(18))
-        tk.Radiobutton(tgt_row, text="■ Linux Desktop", variable=tgt_var, value="linux", bg="#111622", fg="#F8FAFC", selectcolor="#1E293B").pack(side="left")
-        tk.Radiobutton(tgt_row, text="◆ Android Phone (ADB)", variable=tgt_var, value="android", bg="#111622", fg="#F8FAFC", selectcolor="#1E293B").pack(side="left", padx=12)
-
         vcur_var = tk.StringVar(value="1" if self.virtual_cursor_enabled else "0")
-        vcur_row = tk.Frame(win, bg="#111622")
-        vcur_row.pack(fill="x", padx=sp(18), pady=(sp(6), 0))
-        tk.Radiobutton(vcur_row, text="↖ Virtual AI Cursor ON", variable=vcur_var, value="1", bg="#111622", fg="#38BDF8", selectcolor="#1E293B").pack(side="left")
-        tk.Radiobutton(vcur_row, text="Virtual Cursor OFF", variable=vcur_var, value="0", bg="#111622", fg="#94A3B8", selectcolor="#1E293B").pack(side="left", padx=12)
+        tgt_row = tk.Frame(c_disp_body, bg="#121B2E", bd=0, highlightthickness=0)
+        tgt_row.pack(fill="x", pady=(sp(7), 0))
+        tk.Label(tgt_row, text="Target", fg="#94A3B8", bg="#121B2E", font=("Sans", 8, "bold"), width=11, anchor="w").pack(side="left")
+        make_pill_radio(tgt_row, "■ Linux Desktop", tgt_var, "linux")
+        make_pill_radio(tgt_row, "◆ Android (ADB)", tgt_var, "android")
+        tk.Label(tgt_row, text="  Cursor:", fg="#64748B", bg="#121B2E", font=("Sans", 8, "bold")).pack(side="left", padx=(sp(6), sp(4)))
+        make_pill_radio(tgt_row, "↖ AI Cursor ON", vcur_var, "1", select_bg="#0284C7")
+        make_pill_radio(tgt_row, "OFF", vcur_var, "0", select_bg="#334155")
 
         status_notice_lbl = tk.Label(
             win,
             text="" if backend_reachable else f"⚠ Local runtime is offline ({http_base}). Settings will be saved locally.",
             fg="#FCA5A5",
-            bg="#111622",
+            bg="#0B1120",
             font=("Sans", 8, "bold"),
             anchor="w",
             justify="left",
-            wraplength=sp(460),
+            wraplength=sp(520),
         )
-        status_notice_lbl.pack(fill="x", padx=sp(18), pady=(sp(8), 0))
+        status_notice_lbl.pack(fill="x", padx=sp(18), pady=(sp(4), 0))
 
-        btn_row = tk.Frame(win, bg="#111622")
-        btn_row.pack(fill="x", padx=sp(18), pady=sp(14))
+        btn_row = tk.Frame(win, bg="#0B1120", bd=0, highlightthickness=0)
+        btn_row.pack(fill="x", padx=sp(16), pady=(sp(8), sp(14)))
 
         def save_all() -> None:
             clean_url = _clean_ascii_field(url_e.get())
             clean_model = _clean_ascii_field(mod_e.get())
             clean_key = _clean_ascii_field(key_e.get())
+            clean_asr_url = _clean_ascii_field(asr_url_e.get())
+            clean_asr_model = _clean_ascii_field(asr_mod_e.get())
             clean_asr_key = _clean_ascii_field(asr_key_e.get())
+            clean_tts_url = _clean_ascii_field(tts_url_e.get())
+            clean_tts_model = _clean_ascii_field(tts_mod_e.get())
+            clean_tts_voice = (tts_voice_e.get() or "").strip()
+
             self.virtual_cursor_enabled = vcur_var.get() == "1"
             self.display_target = disp_var.get() or "auto"
             self.executor.display_target = self.display_target
             self.tts_enabled = tts_var.get() == "1"
+            self._apply_tts_btn_style()
             if not self.tts_enabled:
                 self.tts_player.stop()
             if not self.virtual_cursor_enabled and self._cursor_visible:
                 self._cursor_visible = False
                 if callable(getattr(self.cursor_win, "withdraw", None)):
                     self.cursor_win.withdraw()
+
+            sel_asr_mode = asr_mode_var.get()
+            sel_asr_prof = asr_prof_var.get()
+            sel_tts_mode = tts_mode_var.get()
+
+            asr_payload: dict[str, Any] = {"mode": sel_asr_mode, "local_profile": sel_asr_prof}
+            if clean_asr_url:
+                asr_payload["endpoint"] = clean_asr_url
+            if clean_asr_model:
+                asr_payload["model"] = clean_asr_model
+            if clean_asr_key:
+                asr_payload["api_key"] = clean_asr_key
+
+            tts_payload: dict[str, Any] = {"enabled": self.tts_enabled, "mode": sel_tts_mode}
+            if clean_tts_url:
+                tts_payload["endpoint"] = clean_tts_url
+            if clean_tts_model:
+                tts_payload["model"] = clean_tts_model
+            if clean_tts_voice:
+                tts_payload["voice"] = clean_tts_voice
+
             payload: dict[str, Any] = {
                 "dialect": dialect_var.get(),
                 "url": clean_url,
                 "model": clean_model,
                 "virtual_cursor": self.virtual_cursor_enabled,
                 "display_target": self.display_target,
-                "asr": {"mode": asr_mode_var.get(), "local_profile": asr_prof_var.get()},
-                "tts": {"enabled": self.tts_enabled},
+                "asr": asr_payload,
+                "tts": tts_payload,
             }
             if clean_key:
                 payload["token"] = clean_key
-            if clean_asr_key:
-                payload["asr"]["api_key"] = clean_asr_key
             persist_rec: dict[str, Any] = {
                 "dialect": dialect_var.get(),
                 "url": clean_url,
                 "model": clean_model,
-                "asr_mode": asr_mode_var.get(),
-                "asr_profile": asr_prof_var.get(),
+                "asr_mode": sel_asr_mode,
+                "asr_profile": sel_asr_prof,
+                "asr_endpoint": clean_asr_url,
+                "asr_model": clean_asr_model,
                 "tts_enabled": self.tts_enabled,
+                "tts_mode": sel_tts_mode,
+                "tts_endpoint": clean_tts_url,
+                "tts_model": clean_tts_model,
+                "tts_voice": clean_tts_voice,
                 "display_target": self.display_target,
                 "device_target": tgt_var.get(),
                 "virtual_cursor": self.virtual_cursor_enabled,
@@ -883,22 +1295,74 @@ class MiniSkydiveLinuxClient:
             _save_linux_settings(persist_rec)
             ok, err_msg = self._push_settings_to_backend(payload, tgt_var.get())
             if ok:
+                if sel_asr_mode == "local" and sel_asr_prof != "sensevoice-small":
+                    def _trigger_asr_download() -> None:
+                        try:
+                            req_sel = urllib.request.Request(
+                                f"{http_base}/v1/asr/models/select",
+                                data=json.dumps({"profile": sel_asr_prof, "download_async": True}).encode("utf-8"),
+                                headers={"Content-Type": "application/json"},
+                                method="POST",
+                            )
+                            _NO_PROXY_OPENER.open(req_sel, timeout=2.5).read()
+                        except Exception:
+                            pass
+
+                    threading.Thread(target=_trigger_asr_download, daemon=True).start()
                 win.destroy()
             else:
                 status_notice_lbl.configure(text=f"⚠ {err_msg}")
 
-        tk.Button(btn_row, text="Open Web Mirror", command=lambda: webbrowser.open(f"{http_base}/console"), bg="#1E293B", fg="#E2E8F0", relief="flat", padx=sp(10), pady=sp(5)).pack(side="left")
-        tk.Button(btn_row, text="Save & Apply", command=save_all, bg="#0284C7", fg="#FFFFFF", relief="flat", font=("Sans", 9, "bold"), padx=sp(14), pady=sp(5)).pack(side="right")
-        tk.Button(btn_row, text="Close", command=win.destroy, bg="#1E293B", fg="#CBD5E1", relief="flat", padx=sp(10), pady=sp(5)).pack(side="right", padx=(0, sp(8)))
+        tk.Button(
+            btn_row,
+            text="Open Web Mirror",
+            command=lambda: webbrowser.open(f"{http_base}/console"),
+            bg="#182238",
+            fg="#CBD5E1",
+            activebackground="#263554",
+            activeforeground="#FFFFFF",
+            relief="flat",
+            bd=0,
+            highlightthickness=0,
+            cursor="hand2",
+            font=("Sans", 8, "bold"),
+            padx=sp(12),
+            pady=sp(6),
+        ).pack(side="left")
+        tk.Button(
+            btn_row,
+            text="Save & Apply",
+            command=save_all,
+            bg="#4F46E5",
+            fg="#FFFFFF",
+            activebackground="#6366F1",
+            activeforeground="#FFFFFF",
+            relief="flat",
+            bd=0,
+            highlightthickness=0,
+            cursor="hand2",
+            font=("Sans", 9, "bold"),
+            padx=sp(16),
+            pady=sp(6),
+        ).pack(side="right")
+        tk.Button(
+            btn_row,
+            text="Close",
+            command=win.destroy,
+            bg="#182238",
+            fg="#CBD5E1",
+            activebackground="#263554",
+            activeforeground="#FFFFFF",
+            relief="flat",
+            bd=0,
+            highlightthickness=0,
+            cursor="hand2",
+            font=("Sans", 8, "bold"),
+            padx=sp(12),
+            pady=sp(6),
+        ).pack(side="right", padx=(0, sp(8)))
 
-        win.update_idletasks()
-        req_w = int(getattr(win, "winfo_reqwidth", lambda: 0)() or 0)
-        req_h = int(getattr(win, "winfo_reqheight", lambda: 0)() or 0)
-        dlg_w = min(max(400, self.screen_w - sp(40)), max(sp(540), req_w + sp(24)))
-        dlg_h = min(max(400, self.screen_h - sp(40)), max(sp(480), req_h + sp(20)))
-        dx = self.origin_x + max(20, (self.screen_w - dlg_w) // 2)
-        dy = self.origin_y + max(20, (self.screen_h - dlg_h) // 2)
-        win.geometry(f"{dlg_w}x{dlg_h}{int(dx):+d}{int(dy):+d}")
+        _fit_dialog_geometry()
         if callable(getattr(win, "lift", None)):
             win.lift()
 
@@ -936,6 +1400,9 @@ class MiniSkydiveLinuxClient:
                         max(1, int(payload[2])),
                         max(1, int(payload[3])),
                     )
+            elif kind == "tts_enabled":
+                self.tts_enabled = bool(payload)
+                self._apply_tts_btn_style()
 
         if self._caption_expiry > 0 and now >= self._caption_expiry:
             self._hide_caption()
@@ -949,7 +1416,7 @@ class MiniSkydiveLinuxClient:
                 self._render_virtual_cursor_step()
 
         if not self.stop_flag.is_set():
-            self.root.after(35, self._ui_tick)
+            self._tick_after_id = self.root.after(35, self._ui_tick)
 
     def _hydrate_saved_settings_to_backend(self) -> None:
         saved = _load_saved_linux_settings()
@@ -971,14 +1438,30 @@ class MiniSkydiveLinuxClient:
             cfg_payload["display_target"] = str(saved["display_target"])
             self.display_target = str(saved["display_target"])
             self.executor.display_target = self.display_target
+        tts_sec_h: dict[str, Any] = {}
         if "tts_enabled" in saved:
-            cfg_payload["tts"] = {"enabled": bool(saved["tts_enabled"])}
+            tts_sec_h["enabled"] = bool(saved["tts_enabled"])
             self.tts_enabled = bool(saved["tts_enabled"])
+            self.ui_queue.put(("tts_enabled", self.tts_enabled))
+        if saved.get("tts_mode"):
+            tts_sec_h["mode"] = str(saved["tts_mode"])
+        if saved.get("tts_endpoint"):
+            tts_sec_h["endpoint"] = _clean_ascii_field(str(saved["tts_endpoint"]))
+        if saved.get("tts_model"):
+            tts_sec_h["model"] = _clean_ascii_field(str(saved["tts_model"]))
+        if saved.get("tts_voice"):
+            tts_sec_h["voice"] = str(saved["tts_voice"]).strip()
+        if tts_sec_h:
+            cfg_payload["tts"] = tts_sec_h
         asr_sec: dict[str, Any] = {}
         if saved.get("asr_mode"):
             asr_sec["mode"] = str(saved["asr_mode"])
         if saved.get("asr_profile"):
             asr_sec["local_profile"] = str(saved["asr_profile"])
+        if saved.get("asr_endpoint"):
+            asr_sec["endpoint"] = _clean_ascii_field(str(saved["asr_endpoint"]))
+        if saved.get("asr_model"):
+            asr_sec["model"] = _clean_ascii_field(str(saved["asr_model"]))
         if saved.get("asr_api_key"):
             asr_sec["api_key"] = _clean_ascii_field(str(saved["asr_api_key"]))
         if asr_sec:
@@ -1371,7 +1854,7 @@ class MiniSkydiveLinuxClient:
     def run(self) -> None:
         net_thread = threading.Thread(target=lambda: asyncio.run(self._network_main()), daemon=True)
         net_thread.start()
-        self.root.after(35, self._ui_tick)
+        self._tick_after_id = self.root.after(35, self._ui_tick)
         self.root.mainloop()
         self.stop_flag.set()
 
@@ -1409,6 +1892,7 @@ class _HeadlessLinuxTkStub:
                 self._text = str(_a[1])
         def get(self) -> str: return self._text
         def delete(self, *_a: Any) -> None: self._text = ""
+        def destroy(self) -> None: pass
 
     class StringVar:
         def __init__(self, value: str = "") -> None: self._v = value
