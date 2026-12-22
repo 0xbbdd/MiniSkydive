@@ -714,6 +714,16 @@ class MiniSkydiveWindowsClient:
         tk.Radiobutton(vcur_row, text="↖ Virtual AI Cursor ON", variable=vcur_var, value="1", bg="#111622", fg="#38BDF8", selectcolor="#1E293B").pack(side="left")
         tk.Radiobutton(vcur_row, text="Virtual Cursor OFF", variable=vcur_var, value="0", bg="#111622", fg="#94A3B8", selectcolor="#1E293B").pack(side="left", padx=12)
 
+        cap_sec = cfg_data.get("capture") if isinstance(cfg_data.get("capture"), dict) else {}
+        cap_edge_e = add_field(
+            "Capture max edge (640-3840)",
+            str(cap_sec.get("max_edge") if cap_sec.get("max_edge") is not None else self.max_edge),
+        )
+        cap_quality_e = add_field(
+            "Capture JPEG quality (30-95)",
+            str(cap_sec.get("jpeg_quality") if cap_sec.get("jpeg_quality") is not None else self.jpeg_quality),
+        )
+
         status_notice_lbl = tk.Label(
             win,
             text="" if backend_reachable else f"⚠ Local runtime is offline ({http_base}). Settings will be saved locally until backend starts.",
@@ -737,6 +747,17 @@ class MiniSkydiveWindowsClient:
             self.virtual_cursor_enabled = vcur_var.get() == "1"
             if not self.virtual_cursor_enabled:
                 self._clear_virtual_cursor()
+            cap_payload: dict[str, Any] = {}
+            edge_txt = str(cap_edge_e.get()).strip()
+            quality_txt = str(cap_quality_e.get()).strip()
+            try:
+                if edge_txt:
+                    cap_payload["max_edge"] = int(edge_txt)
+                if quality_txt:
+                    cap_payload["jpeg_quality"] = int(quality_txt)
+            except ValueError:
+                status_notice_lbl.configure(text="⚠ Capture values must be integers: max edge 640-3840, JPEG quality 30-95.")
+                return
             payload: dict[str, Any] = {
                 "dialect": dialect_var.get(),
                 "url": clean_url,
@@ -748,6 +769,8 @@ class MiniSkydiveWindowsClient:
                 payload["token"] = clean_key
             if clean_asr_key:
                 payload["asr"]["api_key"] = clean_asr_key
+            if cap_payload:
+                payload["capture"] = cap_payload
             persist_rec: dict[str, Any] = {
                 "dialect": dialect_var.get(),
                 "url": clean_url,
@@ -760,9 +783,14 @@ class MiniSkydiveWindowsClient:
                 persist_rec["token"] = clean_key
             if clean_asr_key:
                 persist_rec["asr_api_key"] = clean_asr_key
+            if "max_edge" in cap_payload:
+                persist_rec["capture_max_edge"] = cap_payload["max_edge"]
+            if "jpeg_quality" in cap_payload:
+                persist_rec["capture_jpeg_quality"] = cap_payload["jpeg_quality"]
             _save_win_settings(persist_rec)
             ok, err_msg = self._push_settings_to_backend(payload, tgt_var.get())
             if ok:
+                self._sync_capture_config_from_backend()
                 win.destroy()
             else:
                 status_notice_lbl.configure(text=f"⚠ {err_msg}")
@@ -1037,6 +1065,13 @@ class MiniSkydiveWindowsClient:
             asr_sec["api_key"] = _clean_ascii_field(str(saved["asr_api_key"]))
         if asr_sec:
             cfg_payload["asr"] = asr_sec
+        cap_sec: dict[str, Any] = {}
+        if saved.get("capture_max_edge") is not None:
+            cap_sec["max_edge"] = saved["capture_max_edge"]
+        if saved.get("capture_jpeg_quality") is not None:
+            cap_sec["jpeg_quality"] = saved["capture_jpeg_quality"]
+        if cap_sec:
+            cfg_payload["capture"] = cap_sec
         try:
             if cfg_payload:
                 req1 = urllib.request.Request(

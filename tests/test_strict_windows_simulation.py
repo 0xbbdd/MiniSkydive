@@ -587,8 +587,15 @@ def test_strict_miniskydive_windows_client_live_websocket_e2e(tmp_path, monkeypa
         win_client._open_settings_dialog()
         # Last 2 entries created in dialog are url_e, mod_e, key_e, asr_key_e => entries[1]=url, entries[2]=model
         tk_rec.entries[2].insert(0, "win11-verified-model")
+        # Capture entries follow the ASR key field: entries[5]=max edge, entries[6]=JPEG quality
+        tk_rec.entries[5].insert(0, "1920")
+        tk_rec.entries[6].insert(0, "90")
         tk_rec.buttons_by_text["Save & Apply"].kw["command"]()
         assert rt.cfg.llm.model == "win11-verified-model"
+        assert rt.cfg.agent.watch_max_edge == 1920
+        assert rt.cfg.agent.jpeg_quality == 90
+        assert win_client.max_edge == 1920
+        assert win_client.jpeg_quality == 90
     finally:
         win_client.stop_flag.set()
         server.should_exit = True
