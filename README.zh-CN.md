@@ -23,7 +23,9 @@
 </div>
 
 <p align="center">
-  [<a href="https://miniskydive.github.io">🌐 项目主页</a>] &nbsp;|&nbsp; [<a href="MiniSkydive_Technical_Report.pdf">📄 技术报告 (PDF)</a>] &nbsp;|&nbsp; [<a href="skydive-arena/README.zh-CN.md">🏟️ Skydive-Arena 评测基准</a>] &nbsp;|&nbsp; [<a href="https://youtu.be/d3icdHYXgNI">📽️ 演示视频（中文）</a>] &nbsp;|&nbsp; [<a href="https://youtu.be/8TUHeB0NAtU">📽️ Demo Video (English)</a>]
+  [<a href="https://miniskydive.github.io">🌐 项目主页</a>] &nbsp;|&nbsp; [<a href="MiniSkydive_Technical_Report.pdf">📄 技术报告 (PDF)</a>] &nbsp;|&nbsp; [<a href="skydive-arena/README.zh-CN.md">🏟️ Skydive-Arena 评测基准</a>]
+  <br />
+  [<a href="https://youtu.be/d3icdHYXgNI">📽️ 演示视频（中文）</a>] &nbsp;|&nbsp; [<a href="https://youtu.be/8TUHeB0NAtU">📽️ Demo Video (English)</a>]
 </p>
 <p align="center">
   
