@@ -71,6 +71,8 @@ https://github.com/user-attachments/assets/1f8a1316-9ca6-4552-9b19-08eb231611d2
 
 ### 1. 复杂桌面任务执行（`OSWorld-Verified`）
 
+*在 1920×1080 分辨率与严格 30 步上限（30-step budget，基于轻量级 DeepSeek-V4.1-Flash 纯视觉截图操控）下评测全部 360 个 Ubuntu 桌面任务，报告平均任务得分（Avg）、严格二值成功率（SR）与平均步数（Avg Steps）。*
+
 | 方法 | 类型 | Avg (%) ↑ | SR (%) ↑ | Avg Steps ↓ |
 | :--- | :--- | :---: | :---: | :---: |
 | Baseline CUA | System-2 慢思考 CUA | 47.2 | 46.7 | 20.6 |

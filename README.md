@@ -71,6 +71,8 @@ We evaluate **MiniSkydive** across three core capabilities required for live hum
 
 ### 1. Complex Desktop Task Execution (`OSWorld-Verified`)
 
+*All 360 Ubuntu desktop tasks evaluated at 1920×1080 resolution within a strict 30-step budget (pure screenshot-only GUI control with lightweight DeepSeek-V4.1-Flash), reporting mean task score (Avg), strict binary success rate (SR), and average steps.*
+
 | Method | Category | Avg (%) ↑ | SR (%) ↑ | Avg Steps ↓ |
 | :--- | :--- | :---: | :---: | :---: |
 | Baseline CUA | System-2-Based CUA | 47.2 | 46.7 | 20.6 |
