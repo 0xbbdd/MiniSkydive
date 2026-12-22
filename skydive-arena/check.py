@@ -75,7 +75,7 @@ def check(page, path):
             page.click('#choose')
             assert page.get_by_label('Name (optional)' if locale == 'en' else '名称（可选）').count() == 1
             page.click('#seedMode [data-value=custom]')
-            assert page.get_by_label('Custom seed' if locale == 'en' else '题组种子').is_visible()
+            assert page.get_by_label('Seed value' if locale == 'en' else '种子值', exact=True).is_visible()
             page.click('#seedMode [data-value=official]')
             assert not page.locator('#seedLabel').is_visible()
             assert page.locator('#settings .lvtable [data-level]').count() == (10 if game == 'robot' else 5)

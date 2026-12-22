@@ -401,7 +401,7 @@ function settings(){
  (shiftActive()?label(t('机械臂操作','Arm controls'))+choose('robotControl','seg',['assist','semi','manual'].map(c=>[c,robotLabel(c)]),robotControl)+'<div id="robotHint" class="explain"></div>':'')+
  label(t('起始难度','Starting level'))+choose('level','chips',list.map((_,i)=>[i+1,'L'+(i+1)]),first)+
  label(t('题目种子','Task set'))+choose('seedMode','seg',[['official',t('官方','Official')],['custom',t('自定义种子','Custom seed')],['random',t('随机新题','Random')]],seedMode)+
- '<label class="fl" id="seedLabel" for="seed">'+t('题组种子','Custom seed')+'</label><input class="inp" id="seed" maxlength="40" placeholder="'+t('输入题组种子','Enter a seed')+'" value="'+esc(customSeed)+'">'+
+ '<label class="fl" id="seedLabel" for="seed">'+t('种子值','Seed value')+'</label><input class="inp" id="seed" maxlength="40" placeholder="'+t('输入题组种子','Enter a seed')+'" value="'+esc(customSeed)+'">'+
  '<p class="explain">'+t('人类和模型分开游玩。选择 AI 代理后，请自行启动桌面代理。','Play separately. Select AI Agent and start your own desktop agent.')+'</p></section>'+
  '<section class="sinfo">'+(variants.includes(selected)?choose('edition','seg',[['classic',t('经典','Classic')],['advanced',t('进阶','Advanced')]],edition(selected)):'')+label(t('关卡一览','Level overview'))+
  '<table class="lvtable"><thead><tr><th>'+t('关','Level')+'</th><th>'+(selected?title()[2]:t('难度变化','Difficulty'))+'</th></tr></thead><tbody>'+
