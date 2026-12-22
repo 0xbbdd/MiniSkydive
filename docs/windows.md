@@ -23,3 +23,12 @@ cd MiniSkydive
 windows\install_windows.bat
 windows\start_windows.bat
 ```
+
+
+### Interpreting local event logs
+
+A persistent desktop history can receive events from more than one session.
+In newly written JSONL, use **event_id** for identity, **writer_id** to group
+records from one active history writer, and **idx** as that writer's local
+counter. Use line order for append order and **ts** for event time; these need
+not be the same. Older logs are not rewritten.
