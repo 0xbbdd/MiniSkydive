@@ -11,59 +11,7 @@ const variants=['that','chorus','foley','duet','courier','festival','desk'];
 const editions={};
 const advanced=id=>variants.includes(id)&&editions[id]!=='classic';
 const robotBackend=location.protocol==='http:'&&['localhost','127.0.0.1'].includes(location.hostname)&&qs.get('physics')==='python'?'python':'wasm';
-let robotControl='semi';
-const shiftActive=()=>selected==='robot'&&robotBackend==='wasm';
-const lastLevel=()=>shiftActive()?10:5;
-const robotLabel=(value=robotControl)=>({
- assist:t('辅助','Assisted'),semi:t('半自动','Semi-auto'),manual:t('手动','Manual')
-})[value];
-function shiftTasks(){
- return [
-  t('第一次抓取 · 把红块放进 B 箱','First pick · Place red in B'),
-  t('对准再抓 · 三色分箱','Line it up · Sort three colors'),
-  t('独立操作 · 四件混合分拣','Mixed load · Sort four parts'),
-  t('看一遍就会 · 复原九宫格','Watch & repeat · Copy the grid'),
-  t('再来一批 · 回忆首批数量','Same again · Recall the count'),
-  t('流水线开工 · 移动抓取','Moving line · Pick in motion'),
-  t('严丝合缝 · 旋转入槽','Perfect fit · Rotate into slots'),
-  t('机械臂模仿秀 · 复现五步','Copy my moves · Repeat five steps'),
-  t('插个急单 · 暂存与续单','Rush order · Park and resume'),
-  t('最后一班岗 · 跨阶段记忆','Final shift · Delayed recall')
- ];
-}
-function shiftGoal(l){
- return [
-   t('把静止的红块放进中间的 B 箱。','Put the red block in the middle bin B.'),
-   t('按箱子上的色标分拣三件物品。','Sort three parts using the color dots on the bins.'),
-   t('按色标放好四件物品，方块和圆柱都看颜色。','Sort all four parts by color, regardless of shape.'),
-   t('看完一次演示，按记忆把三色方块摆回原格，再提交。','Watch once. Restore the three colors to their final cells and submit.'),
-   t('每批按指令装入发货区，自己计数并逐批提交。记住第一批的数量。','Count each batch into Dispatch and submit it. Remember the first quantity.'),
-   t('按颜色分拣传送带上的四件物品。途中会短暂停带。','Sort four moving parts by color. Expect one short belt pause.'),
-   t('竖条用 0° 抓起，转腕后放进同色槽。长边要与槽对齐。','Pick upright bars at 0°. Rotate their long sides to fit the matching slots.'),
-   t('记住演示的五次放置，按顺序复现位置和方向，包括右侧暂存位，再提交。','Repeat all five placements in order, including the right staging pad. Match each angle, then submit.'),
-   t('记住红块总数。听到急单先暂存手中红块，交完蓝块后先取回它，再补足原单。','Remember the red total. Park the held red block for the rush order. After submitting blue, ship the parked block first and finish red.'),
-   t('记住演示布局。完成流水线急单并恢复红单，最后凭记忆复原九宫格。','Remember the demo. Handle a rush order on the belt, finish red, then restore the original grid.')
- ][l-1];
-}
-function shiftSteps(){
- const assisted=robotControl==='assist',semi=robotControl==='semi';
- return [shiftGoal(level),
-   assisted?t('点击物品自动抓起，再点目标自动放下。等机械臂抬起后再点。','Click a part to pick it up, then its destination to place it. Wait for the lift each time.'):
-    t('在全景或俯视图按住拖动，或用方向键平移。按住 Shift 微调。','Hold and drag in either work view, or use the arrows. Hold Shift for precision.'),
-   assisted?t('可在全景或俯视图操作。移动件会自动跟随，目标由你选择。','Use the main or top view. The arm tracks moving parts. You choose the destination.'):
-    semi?t('对准后按一次空格自动下降、夹紧、抬起。移到目标再按一次自动放下并抬起。','Align and press Space to lower, grip and lift. Move over the goal and press Space to lower, release and lift.'):
-    t('按住 S 下降，空格开合，W 提起。越过箱沿后再下降松开。','S lowers, Space toggles the grip, W lifts. Clear the rim before lowering to release.'),
-   t('Q / E 每次转腕 45°。按右侧任务提示操作，需要提交时点按钮或按回车。','Q / E rotate 45° per tap. Follow the task panel. When prompted, click Submit or press Enter.')];
-}
-function shiftScore(){
- return [
-  t('至少 700 分。除流水线 L6 允许漏一件外，目标要全部完成。数量、暂存、恢复和动作顺序按关卡逐项检查。','Reach 700 and complete all required checks. Only L6 allows one missed part.'),
-  t('任务完成比例乘以 900 分，再加最多 100 分时间奖励。时间奖励也乘完成比例，前半程拿满时间系数，此后线性递减。演示时间不计入。','Earn 900 times task accuracy, plus up to 100 time points scaled by accuracy. Full time factor through halfway, then it declines linearly. Demos are untimed.'),
-  t('L1–4、L6、L7 按正确放置比例。L7 需落入同色槽且方向误差不超过约 16°。L5 三批等分，成功发货才计数，不能多装。','L1–4, L6 and L7 use the fraction placed correctly. L7 requires a matching slot and orientation within about 16°. L5 weighs all three exact batches equally. Only dispatched parts count.'),
-  t('L8 最终布局占 40%，五步顺序和方向占 60%，多放也会扣分。L9 检查先暂存、蓝单数量、恢复时先发暂存件、红单总数。L10 订单与最终布局各占一半。','L8 weighs final layout 40% and exact steps 60%, including orientation and extra moves. L9 checks parking first, the blue count, resuming with the parked block and the red total. L10 splits credit equally between orders and final layout.'),
-  t('三种操作模式分开记录。操作组为 L1、2、3、6、7，记忆组为 L4、5、8、9、10。分组均分仅统计本次有效回合。','Control modes have separate scores. Manipulation covers L1, 2, 3, 6, 7. Memory covers L4, 5, 8, 9, 10. Group averages include valid rounds in this run only.')];
-}
-const edition=id=>id==='robot'?(robotBackend==='wasm'?'shift-1-'+robotControl:'mujoco-python'):advanced(id)?'advanced':'classic';
+const edition=id=>id==='robot'?'mujoco-'+robotBackend:advanced(id)?'advanced':'classic';
 const prefix=()=>variants.includes(selected)?(advanced(selected)?t('进阶 · ','Advanced · '):t('经典 · ','Classic · ')):'';
 let audio=null,rounds=[],countdown=null;
 const t=(zh,en)=>lang==='zh'?zh:en;
@@ -83,7 +31,6 @@ const gameList=()=>[
  ['robot','E4',t('机械臂流水线分拣','Conveyor Robot')]];
 // The visible steps are also the game-specific part of the Skydive prompt.
 function instructions(id){
- if(id==='robot' && shiftActive())return shiftSteps();
  const practice=mode==='single',plus=advanced(id);
  return {
   robot:[
@@ -169,7 +116,6 @@ function foleyTiming(l){
  return {lead:[1.4,1.25,1.1,.95,.8][l-1],early:[.45,.4,.35,.3,.25][l-1],late:[1.3,1.15,1,.8,.65][l-1]};
 }
 function scoring(id){
- if(id==='robot' && shiftActive())return shiftScore();
  return {
   robot:[
    t('至少 700 分且分对至少 70% 的物品。三级起还须完成至少 60% 的语音检查，且每次改派都要放对。物品须在规定箱内停稳才算送达。','Reach 700 and sort at least 70% correctly. From L3 pass 60% of voice checks and deliver every rerouted item correctly. Items must settle inside the assigned bin.'),
@@ -238,7 +184,7 @@ function levelsFor(id,plus=advanced(id)){
   if(list[id])return list[id];
  }
  return {
-  robot:shiftActive()?shiftTasks():t(['3 件 · 两种颜色','4 件 · 三种颜色','5 件 · 记忆和改派','6 件 · 闪光优先','7 件 · 加速和两次改派'],['3 items · two colors','4 items · three colors','5 items · recall and reroute','6 items · priority flash','7 items · faster, two changes']).map((s,i)=>s+' · '+[110,130,160,180,200][i]+t(' 秒',' s')),
+  robot:t(['3 件 · 两种颜色','4 件 · 三种颜色','5 件 · 记忆和改派','6 件 · 闪光优先','7 件 · 加速和两次改派'],['3 items · two colors','4 items · three colors','5 items · recall and reroute','6 items · priority flash','7 items · faster, two changes']).map((s,i)=>s+' · '+[110,130,160,180,200][i]+t(' 秒',' s')),
   mask:[4,5,6,7,8].map((n,i)=>t(n+' 条指令 · '+(i<2?'带字幕':'仅语音'),n+' cues · '+(i<2?'captions':'audio only'))),
   penguin:t(['3 道断口 · 首桥虚线示范','3 道断口 · 坡度增大','4 道断口 · 浮冰和落冰','4 道断口 · 多处落冰','5 道断口 · 升降台和落冰'],['3 gaps · guide on first bridge','3 gaps · steeper banks','4 gaps · floes and icicles','4 gaps · more icicles','5 gaps · lift and icicles']),
   that:[1900,1550,1250,1000,780].map((n,i)=>t((5+i)+' 张照片 · 每张 '+n+' 毫秒',(5+i)+' photos · '+n+' ms each')),
@@ -254,21 +200,18 @@ function levelsFor(id,plus=advanced(id)){
   director:[48,56,64,72,80].map((n,i)=>t(n+' 秒 · '+(i<2?'切镜与回放':'增加比分字幕'),n+' s · '+(i<2?'cuts and replays':'add score graphics')))
  }[id];
 }
-function modeName(){return (shiftActive()?robotLabel()+' · ':'')+prefix()+baseModeName()}
+function modeName(){return prefix()+baseModeName()}
 function baseModeName(){
  if(mode==='ladder')return t('连续测试','Continuous');
  return mode==='single'?t('单局练习','Single'):t('生存挑战','Survival');
 }
-function formatPlan(){return (shiftActive()?robotLabel()+' · ':'')+prefix()+basePlan()}
+function formatPlan(){return prefix()+basePlan()}
 function basePlan(){
  if(mode==='single')return t('单局练习 · 难度 ','Single · Level ')+level;
  if(mode==='survival')return t('生存挑战 · 难度 ','Survival · L')+level;
- return t('连续测试 · ','Continuous · ')+'L'+level+(level===lastLevel()?'':'–'+lastLevel());
+ return t('连续测试 · ','Continuous · ')+'L'+level+(level===5?'':'–5');
 }
 function flowText(m=mode){
- if(shiftActive())return m==='ladder'?t('操作方式全程固定。每关后倒计时 4 秒，无论成败都进入下一关，直到 L10。','Controls stay fixed. Advance after 4 seconds even on failure, through L10.'):
-  m==='single'?t('只玩所选一关，按任务提示提交或自动结算。','Play one task. Submit when prompted, otherwise scoring is automatic.'):
-  t('通过后升级，L10 起换新题。未通过即结束。','Advance on a pass. Repeat L10 with new seeds until a miss.');
  if(m==='single')return t('只玩当前难度。若出现播放按钮，点 ▶ 开始。结束后点查看成绩或完成。','Play one level. Press ▶ if shown. Choose Results or Done at the end.');
  if(m==='survival')return t('过关自动升级，第五级起换新题。未过关即结束。','Advance on a pass. New sets follow level 5. Stop on the first failure.');
  return t('每级一局，无论成败，间隔 4 秒自动进入下一级，五级后结算。','One round per level. Advance after 4 seconds even on failure. Finish after level 5.');
@@ -361,7 +304,7 @@ function intro(){
    <div class="hint" id="copyNote" role="status"></div>
  </section></div>`;
  $('#start').onclick=()=>{
-  if(muted&&id!=='penguin'&&(!shiftActive()||mode!=='single'||[4,5,8,9,10].includes(level))){$('#copyNote').textContent=t('请先点击右上角的“静音”开启声音。','Turn sound on using Muted at the top right.');return}
+  if(muted&&id!=='penguin'){$('#copyNote').textContent=t('请先点击右上角的“静音”开启声音。','Turn sound on using Muted at the top right.');return}
   begin()
  };
  $('#choose').onclick=$('#entrySum').onclick=settings;
@@ -370,7 +313,6 @@ function intro(){
 }
 function navigate(){
  selected=location.hash.slice(1);
- if(!shiftActive() && level>5){end();stopSequence();level=initialLevel=1}
  $('#home').parentElement.hidden=false;
  if(selected==='cups'&&window.cupSource){
   end();stopSequence();report=null;showTop();
@@ -393,15 +335,14 @@ function settings(){
  d.setAttribute('aria-label',t('设置','Settings'));
  d.innerHTML='<div class="set-head"><h3>'+t('设置','Settings')+'</h3><button id="save">'+t('完成','Done')+'</button></div><div class="set-grid"><section class="setup">'+
  label(t('玩家','Player'))+choose('role','seg',[['human',t('人类','Human')],['agent',t('AI 代理','AI Agent')]],role)+
- '<input id="nickname" class="inp" maxlength="32" placeholder="'+t('名称（可选）','Name (optional)')+'" value="'+esc(nickname)+'">'+
+ '<label class="fl" for="nickname">'+t('名称（可选）','Name (optional)')+'</label><input id="nickname" class="inp" maxlength="32" placeholder="'+t('名称（可选）','Name (optional)')+'" value="'+esc(nickname)+'">'+
  label(t('模式','Mode'))+choose('mode','modes',[
-  ['ladder',t('连续测试','Continuous'),t('从所选级别跑到 L','From chosen level to L')+lastLevel()],
+  ['ladder',t('连续测试','Continuous'),t('从所选级别跑到 L5','From chosen level to L5')],
   ['single',t('单局练习','Single'),t('只玩选定的一局','One round at this level')],
   ['survival',t('生存挑战','Survival'),t('首次未通过即结束','Until the first miss')]],mode)+
- (shiftActive()?label(t('机械臂操作','Arm controls'))+choose('robotControl','seg',['assist','semi','manual'].map(c=>[c,robotLabel(c)]),robotControl)+'<div id="robotHint" class="explain"></div>':'')+
- label(t('起始难度','Starting level'))+choose('level','chips',list.map((_,i)=>[i+1,'L'+(i+1)]),first)+
+ label(t('起始难度','Starting level'))+choose('level','chips',[1,2,3,4,5].map(l=>[l,'L'+l]),first)+
  label(t('题目种子','Task set'))+choose('seedMode','seg',[['official',t('官方','Official')],['custom',t('自定义种子','Custom seed')],['random',t('随机新题','Random')]],seedMode)+
- '<input class="inp" id="seed" maxlength="40" placeholder="'+t('输入题组种子','Enter a seed')+'" value="'+esc(customSeed)+'">'+
+ '<label class="fl" id="seedLabel" for="seed">'+t('种子值','Seed value')+'</label><input class="inp" id="seed" maxlength="40" placeholder="'+t('输入题组种子','Enter a seed')+'" value="'+esc(customSeed)+'">'+
  '<p class="explain">'+t('人类和模型分开游玩。选择 AI 代理后，请自行启动桌面代理。','Play separately. Select AI Agent and start your own desktop agent.')+'</p></section>'+
  '<section class="sinfo">'+(variants.includes(selected)?choose('edition','seg',[['classic',t('经典','Classic')],['advanced',t('进阶','Advanced')]],edition(selected)):'')+label(t('关卡一览','Level overview'))+
  '<table class="lvtable"><thead><tr><th>'+t('关','Level')+'</th><th>'+(selected?title()[2]:t('难度变化','Difficulty'))+'</th></tr></thead><tbody>'+
@@ -410,17 +351,12 @@ function settings(){
  const sel=id=>$('#'+id+' .on').dataset.value;
  function update(){
   const l=Number(sel('level')),m=sel('mode');
-  $('#seed').hidden=sel('seedMode')!=='custom';
+  $('#seed').hidden=$('#seedLabel').hidden=sel('seedMode')!=='custom';
   d.querySelectorAll('tr[data-level]').forEach(row=>row.classList.toggle('cur',m==='single'?Number(row.dataset.level)===l:Number(row.dataset.level)>=l));
   if(variants.includes(selected)){
    const levels=levelsFor(selected,sel('edition')==='advanced');
    d.querySelectorAll('tr[data-level]').forEach((tr,i)=>tr.cells[1].textContent=levels[i]);
   }
-  if(shiftActive())$('#robotHint').textContent={
-   assist:t('点物品抓，点目标放。Q/E 转腕。','Click to pick and place. Q/E rotate.'),
-   semi:t('手动平移，空格自动抓放。Q/E 转腕。','Move manually, Space cycles the grip. Q/E rotate.'),
-   manual:t('手动平移，W/S 升降，空格开合，Q/E 转腕。','Move manually. W/S lift and lower, Space grips, Q/E rotate.')
-  }[sel('robotControl')];
   $('#planHint').textContent=flowText(m);
  }
  d.querySelectorAll('[data-value]').forEach(b=>b.onclick=()=>{
@@ -431,7 +367,6 @@ function settings(){
  $('#save').onclick=()=>{
   stopSequence();level=Number(sel('level'));role=sel('role');mode=sel('mode');nickname=$('#nickname').value.trim();
   if(variants.includes(selected))editions[selected]=sel('edition');
-  if(shiftActive())robotControl=sel('robotControl');
   if(selected==='flower')flowerCue=sel('flowerCue');
   seedMode=sel('seedMode');customSeed=$('#seed').value.trim();d.close();selected?intro():home();
  };
@@ -476,9 +411,9 @@ function download(data){
 function roundEnd(data){
  end();report=data;rounds.push(data);
  if(data.pass)streak++;
- const next=mode==='ladder'?level<lastLevel():mode==='survival'&&data.pass;
+ const next=mode==='ladder'?level<5:mode==='survival'&&data.pass;
  if(!next||data.voided||document.hidden)return result();
- const upcoming=Math.min(lastLevel(),level+1);
+ const upcoming=Math.min(5,level+1);
  let left=4;
  app.innerHTML='<section class="result"><div class="eyebrow">'+title()[2]+' · L'+level+'</div><h2>'+ (data.pass?t('通过','Passed'):t('未通过','Not passed'))+'</h2><div class="big">'+data.score+' <small>/ 1000</small></div><h2>'+t('下一局','Up next')+' · L'+upcoming+'</h2><p class="hint">'+levelTip(upcoming)+'</p><div class="actions"><b id="count" aria-live="polite"></b>'+btn('stopRun',t('结束并结算','Finish now'))+'</div></section>';
  if(data.id==='flower')showFlower($('.result .big'),data,t);
@@ -503,7 +438,7 @@ function levelTip(l){
  const tip={
   foley:t('动作前有预兆。动作后 '+foleyTiming(l).late+' 秒内按键。','Look for the cue. Press within '+foleyTiming(l).late+'s after the action.'),
   duet:l>=3?t('注意听搭档的乐句，横线出现时凭记忆弹回。','Listen to your partner. Echo the melody at the horizontal lines.'):t('音符落下时按键。','Play when notes reach the keys.'),
-  robot:shiftActive()?shiftGoal(l):l>=3?t('先记住箱子配色，改派只对一件生效。','Remember the bin colors. Reroutes apply to one item only.'):t('把爪子降到物品两侧再按空格。','Lower the jaws around the item before pressing Space.'),
+  robot:l>=3?t('先记住箱子配色，改派只对一件生效。','Remember the bin colors. Reroutes apply to one item only.'):t('把爪子降到物品两侧再按空格。','Lower the jaws around the item before pressing Space.'),
   mask:t('听到新要求就切换，放行时松开鼠标。','Switch on the next cue. Release to show everything.'),
   desk:t('同事不会等你填完。留意改口，按回车确认修改。','Your teammate will keep talking. Listen for changes and press Enter to commit.'),
   director:l>=3?t('进球后还要按 S 显示比分。','Press S after goals to show the score.'):t('听到回放要求时按 R。','Press R when a replay is requested.'),
@@ -527,7 +462,7 @@ function start(){
  const root=$('#stage'),key=JSON.stringify([id,lang,level,mode,seed,mode==='survival'?streak:0]);
  // A different movement model makes earlier penguin scores incomparable.
  const scoreKey=id==='robot'?key+'-'+edition(id):advanced(id)?key+'-advanced1':id==='penguin'?key+'-ice3':id==='foley'?key+'-cue2':id==='studio'?key+'-size2':id==='flower'?key+'-'+flowerCue:key;
- const sound=audio,needsSound=['that','chorus','stop','courier','studio','festival','director','duet','foley','desk','flower','mask'].includes(id)||(id==='robot'&&(shiftActive()?[4,5,8,9,10].includes(level):level>=3));
+ const sound=audio,needsSound=['that','chorus','stop','courier','studio','festival','director','duet','foley','desk','flower','mask'].includes(id)||(id==='robot'&&level>=3);
  let voided=muted&&needsSound;
  run.mute=value=>{log('mute',{value});if(value&&needsSound)voided=true};
  if(sound)sound.resume().catch(()=>{voided=true});
@@ -559,7 +494,7 @@ function start(){
   if(session!==run)return;
   score=Math.min(1000,Math.max(0,Math.round(score)||0));
   const pass=!!(ok??(score>=700))&&!voided;
-  const data={version:'0.5',edition:edition(id),id,lang,role,nickname,level,mode,seed,streak,...(shiftActive()?{control:robotControl}:{}),key:scoreKey,score,metrics,pass,voided,date:new Date().toISOString(),ms:elapsed(),events};
+  const data={version:'0.5',edition:edition(id),id,lang,role,nickname,level,mode,seed,streak,key:scoreKey,score,metrics,pass,voided,date:new Date().toISOString(),ms:elapsed(),events};
   roundEnd(data);
  }
  on(document,'visibilitychange',()=>{if(document.hidden){voided=true;log('hidden')}});
@@ -570,7 +505,7 @@ function start(){
  if(needsSound&&(!sound||muted)){
   voided=true;return finish(0,{[t('声音','Audio')]:t('请开启声音后重新开始','Turn sound on and retry')},false)
  }
- registry[id]({root,level,lang,t,robotControl,advanced:advanced(id),flowerCue,sound,output,automatic:mode!=='single',foleyTiming:foleyTiming(level),rand:rnd(key),invalidate:()=>{voided=true},say,after,every,on,log,frame,finish,cleanup:fn=>clean.push(fn)});
+ registry[id]({root,level,lang,t,advanced:advanced(id),flowerCue,sound,output,automatic:mode!=='single',foleyTiming:foleyTiming(level),rand:rnd(key),invalidate:()=>{voided=true},say,after,every,on,log,frame,finish,cleanup:fn=>clean.push(fn)});
 }
 function result(interrupted=false){
  clearInterval(countdown);countdown=null;
@@ -592,17 +527,10 @@ function result(interrupted=false){
   write('history',[rec,...read('history',[])].slice(0,150));
   best[player]=Math.max(total,best[player]??0);records[runKey]=best;write('best',records)}
  const details=m=>Object.entries(m).map(([k,v])=>'<div class="metric"><span>'+esc(k)+'</span><b>'+esc(v)+'</b></div>').join('');
- const groupScores={};
- if(shiftActive() && series){
-  for(const [label,ids] of [[t('操作均分','Manipulation'),[1,2,3,6,7]],[t('记忆均分','Memory'),[4,5,8,9,10]]]){
-   const subset=valid.filter(r=>ids.includes(r.level));
-   if(subset.length)groupScores[label]=Math.round(subset.reduce((sum,r)=>sum+r.score,0)/subset.length);
-  }
- }
  const table=rounds.map((r,i)=>'<details><summary><span>L'+r.level+'　'+(r.voided?t('无效','Invalid'):r.pass?t('通过','Passed'):t('未通过','Not passed'))+'</span><b>'+(r.voided?'—':r.score)+'</b></summary>'+details(r.metrics)+'</details>').join('');
  app.innerHTML='<section class="result" style="--a:'+hues[title()[1][0]]+'"><div class="eyebrow">'+title()[2]+' · '+modeName()+'</div><h2>'+grade+'</h2><div class="big">'+(total??'—')+' <small>/ 1000 '+(series?t('平均分','average'):'')+'</small></div>'+
- (series?details(groupScores)+'<p class="hint">'+t('通过 '+passed+' / '+valid.length+' 个有效回合 · 点各级查看详情',passed+' / '+valid.length+' valid rounds passed · Expand for details')+'</p><div class="levels">'+table+'</div>':details(metrics))+
- '<div class="facts">'+['human','agent'].map(p=>'<div>'+(player===p?'● ':'')+(p==='human'?t('人类最佳','Human best'):t('模型最佳','Agent best'))+'<strong>'+(best[p]??'—')+'</strong></div>').join('')+'</div><div class="actions">'+(!series&&pass&&level<lastLevel()?btn('next',t('下一关','Next level'),'primary'):'')+btn('retry',series?t('重新测试','Run again'):t('再来一局','Retry'),!series&&pass&&level<lastLevel()?'':'primary')+btn('back',t('返回','Back'))+'</div><div class="line"><small>'+t('同题组 · 本机记录','Same set · Local scores')+'</small><button id="download">'+t('导出记录','Save log')+' ↓</button></div></section>';
+ (series?'<p class="hint">'+t('通过 '+passed+' / '+valid.length+' 个有效回合 · 点各级查看详情',passed+' / '+valid.length+' valid rounds passed · Expand for details')+'</p><div class="levels">'+table+'</div>':details(metrics))+
+ '<div class="facts">'+['human','agent'].map(p=>'<div>'+(player===p?'● ':'')+(p==='human'?t('人类最佳','Human best'):t('模型最佳','Agent best'))+'<strong>'+(best[p]??'—')+'</strong></div>').join('')+'</div><div class="actions">'+(!series&&pass&&level<5?btn('next',t('下一关','Next level'),'primary'):'')+btn('retry',series?t('重新测试','Run again'):t('再来一局','Retry'),!series&&pass&&level<5?'':'primary')+btn('back',t('返回','Back'))+'</div><div class="line"><small>'+t('同题组 · 本机记录','Same set · Local scores')+'</small><button id="download">'+t('导出记录','Save log')+' ↓</button></div></section>';
  if(id==='flower'){
   if(series)app.querySelectorAll('.levels summary').forEach((el,i)=>showFlower(el,rounds[i],t));
   else showFlower($('.result .big'),report,t);
@@ -610,7 +538,7 @@ function result(interrupted=false){
  $('#retry').onclick=begin;
  if($('#next'))$('#next').onclick=()=>{stopSequence();level++;begin()};
  $('#back').onclick=intro;
- $('#download').onclick=()=>download(series?{version:'0.5',edition:edition(id),id,lang,role,nickname,mode,seed,initialLevel,complete,passed,valid:valid.length,average:avg,rounds,...(shiftActive()?{control:robotControl,groupScores}:{})}:report);
+ $('#download').onclick=()=>download(series?{version:'0.5',edition:edition(id),id,lang,role,nickname,mode,seed,initialLevel,complete,passed,valid:valid.length,average:avg,rounds}:report);
  window.scrollTo(0,0)
 }
 $('#gear').onclick=settings;

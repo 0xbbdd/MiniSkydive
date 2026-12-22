@@ -130,7 +130,7 @@ struct FloatingCompanionView: View {
             GeometryReader { geo in
                 Color.clear
                     .onAppear { onHeightChange(geo.size.height) }
-                    .onChange(of: geo.size.height) { _, h in onHeightChange(h) }
+                    .onChange(of: geo.size.height) { h in onHeightChange(h) }
             }
         )
         .animation(.spring(response: 0.24, dampingFraction: 0.86), value: drawer)
@@ -288,8 +288,17 @@ struct FloatingCompanionView: View {
                 barIconButton("list.bullet.rectangle", active: drawer == .activity, help: "Active & Recent Runs") {
                     drawer = (drawer == .activity) ? .none : .activity
                 }
-                barIconButton("gearshape", active: false, help: "Settings", action: openSettings)
+                barIconButton("gearshape", active: false, help: "Settings (⌘,)", action: openSettings)
+                barIconButton("xmark", active: false, help: "Quit MiniSkydive (⌘Q)") {
+                    NSApp.terminate(nil)
+                }
             }
+        }
+        .contextMenu {
+            Button("Settings & API… (⌘,)") { openSettings() }
+            Button("Task History…") { openHistory() }
+            Divider()
+            Button("Quit MiniSkydive (⌘Q)") { NSApp.terminate(nil) }
         }
         .padding(.horizontal, 9)
         .frame(width: barWidth, height: 52)
@@ -667,6 +676,9 @@ struct FloatingCompanionView: View {
             HStack {
                 Button("All Settings...") { drawer = .none; openSettings() }
                     .font(.system(size: 11.5)).foregroundStyle(.secondary).buttonStyle(.plain)
+                Text("·").foregroundStyle(.tertiary)
+                Button("Quit (⌘Q)") { NSApp.terminate(nil) }
+                    .font(.system(size: 11.5, weight: .medium)).foregroundStyle(MSDesign.rose).buttonStyle(.plain)
                 Spacer()
                 Button(vm.isSavingConfig ? "Applying…" : "Save & Apply") {
                     vm.applyConfig()

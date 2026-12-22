@@ -198,13 +198,13 @@ def test_issue16_windows_live_state_sync_mic_close_and_muted_reconnect(tmp_path,
         owns_backend=False,
     )
     assert win_client.live_on is True
-    assert win_client.mic_btn.get() == "🎙 Mic ON"
+    assert win_client.mic_btn.get() == "● Mic ON"
 
     # Server double-Esc emits `live.state(on=False)` -> Windows UI & state sync immediately
     win_client.ui_queue.put(("live_state", {"on": False, "status_hint": "Paused"}))
     win_client._ui_tick()
     assert win_client.live_on is False
-    assert win_client.mic_btn.get() == "🔇 Mic OFF"
+    assert win_client.mic_btn.get() == "○ Mic OFF"
     assert win_client.state_lbl.get() == "PAUSED"
 
     # Verify OS RawInputStream closes immediately when `live_on` turns False and reopens when True

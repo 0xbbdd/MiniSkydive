@@ -119,10 +119,10 @@ final class MiniSkydiveAppDelegate: NSObject, NSApplicationDelegate {
         NSApp.mainMenu = mainMenu
     }
 
-    /// Route Cmd+V/C/X/A/Z directly to the focused text field even inside a `.nonactivatingPanel`
+    /// Route Cmd+V/C/X/A/Z/Q/, directly inside `.nonactivatingPanel`
     /// (where `NSApp.isActive` is false and menu-bar key equivalents would otherwise be ignored).
     private func installEditShortcutMonitor() {
-        editKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+        editKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
             guard flags.contains(.command), !flags.contains(.control), !flags.contains(.option) else {
                 return event
@@ -135,6 +135,14 @@ final class MiniSkydiveAppDelegate: NSObject, NSApplicationDelegate {
                 return event
             }
             guard flags == [.command] else { return event }
+            if key == "q" {
+                NSApp.terminate(nil)
+                return nil
+            }
+            if key == "," {
+                self?.openSettingsWindow()
+                return nil
+            }
             let action: Selector?
             switch key {
             case "v": action = #selector(NSText.paste(_:))
@@ -195,19 +203,12 @@ final class MiniSkydiveAppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(quitItem)
 
         self.statusMenu = menu
+        item.menu = menu
         self.statusItem = item
     }
 
     @objc private func statusItemClicked(_ sender: NSStatusBarButton) {
-        let event = NSApp.currentEvent
-        let isRightClick = (event?.type == .rightMouseUp) || (event?.modifierFlags.contains(.control) == true)
-        if isRightClick, let menu = statusMenu, let item = statusItem {
-            item.menu = menu
-            item.button?.performClick(nil)
-            item.menu = nil
-        } else {
-            toggleFloatingPanel(focus: true)
-        }
+        toggleFloatingPanel(focus: true)
     }
 
     private func loadBrandMenuIcon() -> NSImage? {

@@ -285,7 +285,7 @@ final class MiniSkydiveViewModel: ObservableObject {
                 wsURL: wsURL,
                 extraEnv: env,
                 onProgress: { [weak self] msg in
-                    Task { @MainActor in self?.connectionNote = msg }
+                    Task { @MainActor [weak self] in self?.connectionNote = msg }
                 }
             )
             switch outcome {
@@ -645,7 +645,7 @@ final class MiniSkydiveViewModel: ObservableObject {
     private func startPermissionWatchdog() {
         permissionTimer?.invalidate()
         permissionTimer = Timer.scheduledTimer(withTimeInterval: 2.5, repeats: true) { [weak self] _ in
-            Task { @MainActor in
+            Task { @MainActor [weak self] in
                 self?.pollPermissionsAndRecover()
             }
         }
@@ -731,13 +731,13 @@ final class MiniSkydiveViewModel: ObservableObject {
 
     private func wireHotkeys() {
         hotkeys.onToggleVoiceMute = { [weak self] in
-            Task { @MainActor in self?.toggleLive() }
+            Task { @MainActor [weak self] in self?.toggleLive() }
         }
         hotkeys.onToggleFloatingBar = { [weak self] in
-            Task { @MainActor in self?.onToggleBarRequested?() }
+            Task { @MainActor [weak self] in self?.onToggleBarRequested?() }
         }
         hotkeys.onToggleDrawMode = { [weak self] in
-            Task { @MainActor in self?.overlay.toggleDrawMode() }
+            Task { @MainActor [weak self] in self?.overlay.toggleDrawMode() }
         }
         hotkeys.onEscapePressed = { [weak self] isDouble in
             Task { @MainActor in

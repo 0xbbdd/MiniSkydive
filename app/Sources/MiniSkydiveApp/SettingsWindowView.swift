@@ -39,6 +39,23 @@ struct SettingsWindowView: View {
                 .tag(tab)
             }
             .navigationSplitViewColumnWidth(170)
+            .safeAreaInset(edge: .bottom) {
+                VStack(spacing: 0) {
+                    Divider()
+                    Button(role: .destructive) {
+                        NSApp.terminate(nil)
+                    } label: {
+                        Label("Quit MiniSkydive", systemImage: "power")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(MSDesign.rose)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 10)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
         } detail: {
             Group {
                 switch selectedTab ?? .api {
