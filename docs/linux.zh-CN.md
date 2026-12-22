@@ -16,7 +16,7 @@ MiniSkydive 原生支持 Linux 桌面（`x86_64` — Ubuntu / Debian / Fedora / 
 3. *（推荐系统桌面依赖）* 为获得完整的窗口点击与中文剪贴板输入体验：
    - **Ubuntu / Debian (X11)**：`sudo apt install -y python3-tk xdotool xclip libportaudio2`
    - **Wayland**：`sudo apt install -y python3-tk ydotool wtype wl-clipboard grim libportaudio2`
-4. 点击悬浮栏右侧 **`⚙`** 设置按钮，即可一键切换 **HTTP VLM / OpenAI Realtime / Gemini Live** 协议、填写 API Key，以及开关 **`↖ Virtual AI Cursor`** 虚拟鼠标光标。
+4. 点击悬浮栏右侧 **`⚙`** 设置按钮，即可一键切换 **HTTP VLM / OpenAI Realtime / Gemini Live** 协议、填写 API Key，以及开关 **`↖ Virtual AI Cursor`** 虚拟鼠标光标；同时可设置 **Capture max edge**（640–3840）与 **Capture JPEG quality**（30–95）调整抓帧分辨率 / JPEG 质量（与 `config.toml` 的 `[agent] watch_max_edge` / `jpeg_quality` 同源，每次连接 / 重连从 `/v1/config` 同步）。
 
 ## 方式二 · 从源码在 Linux 上运行
 
