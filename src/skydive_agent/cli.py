@@ -5,6 +5,7 @@ import argparse
 import asyncio
 import io
 import json
+import sys
 import uvicorn
 from PIL import Image, ImageDraw
 
@@ -31,6 +32,12 @@ def _make_synthetic_screen(label: str = "Desktop Ready") -> bytes:
 
 
 def main(argv: list[str] | None = None) -> None:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
     parser = argparse.ArgumentParser(prog="skydive-agent", description="Skydive-Agent 7x24 local streaming agent")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
@@ -38,7 +45,7 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--config", default="config.toml")
     s.add_argument("--host")
     s.add_argument("--port", type=int)
-    s.add_argument("--dialect", choices=["qwen4", "deepseek"])
+    s.add_argument("--dialect", choices=["qwen4", "deepseek", "openai", "openai_realtime", "gemini", "gemini_live"])
     s.add_argument("--llm-base-url")
     s.add_argument("--model")
     s.add_argument("--vad-backend", choices=["auto", "silero", "energy"])
@@ -48,8 +55,8 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--live", action="store_true", help="Force real device executor (macOS / Windows / Android)")
     s.add_argument(
         "--target",
-        choices=["auto", "macos", "windows", "android", "phone"],
-        help="Control target device: auto (host OS), macos, windows, or android/phone (ADB)",
+        choices=["auto", "macos", "windows", "linux", "android", "phone"],
+        help="Control target device: auto (host OS), macos, windows, linux, or android/phone (ADB)",
     )
     s.add_argument("--adb-serial", help="Specific Android ADB serial (e.g. emulator-5554 or 192.168.1.20:5555)")
 

@@ -2,11 +2,36 @@
 from __future__ import annotations
 
 import os
+import re
 import sys
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+_UNICODE_DASH_RE = re.compile(r"[\u2010-\u2015\u2212\ufe58\ufe63\uff0d]")
+_NON_VISIBLE_ASCII_RE = re.compile(r"[^\x21-\x7e]+")
+
+
+def sanitize_ascii_field(raw: str | None) -> str:
+    """Normalize mobile/macOS IME punctuation & strip non-ASCII/control/Option-key chars (e.g. '\\xdf' ß, '\\xa0')."""
+    if not raw:
+        return ""
+    s = _UNICODE_DASH_RE.sub("-", raw).replace("：", ":").replace("／", "/").strip()
+    return _NON_VISIBLE_ASCII_RE.sub("", s)
+
+
+def sanitize_api_token(raw: str | None) -> str:
+    """Strip whitespace and any non-ASCII bytes from HTTP Bearer tokens so httpx never fails ASCII header encoding."""
+    return sanitize_ascii_field(raw)
+
+
+def _safe_cwd() -> Path | None:
+    """Return `Path.cwd()` or `None` if the process working directory was deleted/unmounted."""
+    try:
+        return Path.cwd()
+    except OSError:
+        return None
 
 
 def _default_user_data_dir() -> Path:
@@ -46,7 +71,9 @@ class LLMConfig:
         if self.api_key_cleared:
             return None
         if self.api_key_value:
-            return self.api_key_value
+            cleaned = sanitize_api_token(self.api_key_value)
+            if cleaned:
+                return cleaned
         for env_name in (
             self.api_key_env,
             "SKYDIVE_LLM_API_KEY",
@@ -55,7 +82,8 @@ class LLMConfig:
             "OPENAI_API_KEY",
         ):
             if env_name and (val := os.environ.get(env_name)):
-                return val
+                if cleaned := sanitize_api_token(val):
+                    return cleaned
         return None
 
 
@@ -109,10 +137,13 @@ class ASRConfig:
         if self.api_key_cleared:
             return None
         if self.api_key_value:
-            return self.api_key_value
+            cleaned = sanitize_api_token(self.api_key_value)
+            if cleaned:
+                return cleaned
         for env_name in (self.api_key_env, "SKYDIVE_ASR_API_KEY", "SKYDIVE_ASR_TOKEN", "SKYDIVE_DS_ASR_API_KEY"):
             if env_name and (val := os.environ.get(env_name)):
-                return val
+                if cleaned := sanitize_api_token(val):
+                    return cleaned
         return None
 
 
@@ -122,10 +153,11 @@ class AgentConfig:
     fast_burst_max_steps: int = 12  # Fast closed-loop steps before escalating to slow planner/verifier
     reflect_mode: str = "smart"  # "smart" (skip slow only for pure non-GUI Q&A; ALWAYS verify GUI tasks) | "always"
     coord_space: str = "pixel"  # "pixel" (native WxH screenshot pixels) | "normalized" (0..1000)
-    device_target: str = "auto"  # "auto" (macos/windows host) | "macos" | "windows" | "android" ("phone")
+    device_target: str = "auto"  # "auto" (macos/windows/linux host) | "macos" | "windows" | "linux" | "android" ("phone")
     adb_serial: str = ""  # Optional Android ADB device serial (e.g. "emulator-5554" or "192.168.1.20:5555")
     adb_path: str = "adb"
     dry_run: bool = True
+    virtual_cursor: bool = True  # Show smooth click-through AI virtual pointer overlay on desktop shells
     post_action_settle_ms: int = 250
     post_action_fresh_timeout_ms: int = 400
     auto_capture_screen: bool = False
@@ -209,8 +241,10 @@ def load_config(path: str | Path | None = None) -> AppConfig:
             cfg.context.runs_dir = str((base_dir / runs_p).resolve())
     else:
         runs_p = Path(cfg.context.runs_dir).expanduser()
-        if not runs_p.is_absolute() and not os.access(Path.cwd(), os.W_OK):
-            cfg.context.runs_dir = str((_default_user_data_dir() / runs_p).resolve())
+        if not runs_p.is_absolute():
+            cwd = _safe_cwd()
+            if cwd is None or not os.access(cwd, os.W_OK):
+                cfg.context.runs_dir = str((_default_user_data_dir() / runs_p).resolve())
 
     if v := os.environ.get("SKYDIVE_DS_HOST"):
         cfg.server.host = v

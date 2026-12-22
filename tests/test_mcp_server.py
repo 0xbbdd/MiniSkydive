@@ -118,3 +118,49 @@ def test_plugin_bundle_files_valid() -> None:
     assert "skydive-computer-use" in mcp_cfg["mcpServers"]
     assert (root / "skills" / "skydive-computer-use" / "SKILL.md").is_file()
     assert (root / "rules" / "AGENTS.md").is_file()
+
+
+def test_issue25_windows_stdio_pipe_exits_cleanly_on_eof(monkeypatch) -> None:
+    """Issue #25: Windows _serve_stdio reads stdin via asyncio.to_thread(readline) and exits cleanly on EOF."""
+    import io
+    import skydive_agent.mcp_server as mcp_mod
+
+    payload = (
+        "\n".join(
+            [
+                json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
+                json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+                json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
+                "{not valid json",
+            ]
+        )
+        + "\n"
+    ).encode("utf-8")
+
+    class _FakeStdIn:
+        def __init__(self, data: bytes) -> None:
+            self.buffer = io.BytesIO(data)
+
+    fake_out = io.StringIO()
+    monkeypatch.setenv("SKYDIVE_MCP_DRY_RUN", "1")
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(sys, "stdin", _FakeStdIn(payload))
+    monkeypatch.setattr(sys, "stdout", fake_out)
+
+    async def _run_and_verify() -> None:
+        loop = asyncio.get_running_loop()
+
+        async def _forbid_connect_read_pipe(*_a, **_kw):
+            raise AssertionError("connect_read_pipe must not be called on win32")
+
+        monkeypatch.setattr(loop, "connect_read_pipe", _forbid_connect_read_pipe)
+        await asyncio.wait_for(mcp_mod._serve_stdio(), timeout=3.0)
+
+    asyncio.run(_run_and_verify())
+
+    replies = [json.loads(ln) for ln in fake_out.getvalue().splitlines() if ln.strip()]
+    assert len(replies) == 3
+    assert replies[0]["id"] == 1 and replies[0]["result"]["serverInfo"]["name"] == SERVER_NAME
+    assert replies[1]["id"] == 2 and len(replies[1]["result"]["tools"]) == 4
+    assert replies[2]["id"] is None and replies[2]["error"]["code"] == -32700
+
