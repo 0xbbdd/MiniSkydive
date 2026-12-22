@@ -1448,7 +1448,13 @@ class SkydiveAppSession:
                     ts=compact.ts,
                     mime_type=compact.mime_type,
                 )
-                await asyncio.to_thread(self.runtime.history.save_frame, archived, "background_observe")
+                try:
+                    await asyncio.to_thread(self.runtime.history.save_frame, archived, label="background_observe")
+                except OSError as exc:
+                    # Idle archival is best effort: a full or unavailable history volume
+                    # must not take down voice input and the control connection.
+                    print(f"[WATCH] Could not archive background frame: {type(exc).__name__}", flush=True)
+                    return
                 self.runtime._latest_frame = archived
             return
 
