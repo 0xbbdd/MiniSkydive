@@ -393,7 +393,7 @@ function settings(){
  d.setAttribute('aria-label',t('设置','Settings'));
  d.innerHTML='<div class="set-head"><h3>'+t('设置','Settings')+'</h3><button id="save">'+t('完成','Done')+'</button></div><div class="set-grid"><section class="setup">'+
  label(t('玩家','Player'))+choose('role','seg',[['human',t('人类','Human')],['agent',t('AI 代理','AI Agent')]],role)+
- '<input id="nickname" class="inp" maxlength="32" placeholder="'+t('名称（可选）','Name (optional)')+'" value="'+esc(nickname)+'">'+
+ '<label class="fl" for="nickname">'+t('名称（可选）','Name (optional)')+'</label><input id="nickname" class="inp" maxlength="32" placeholder="'+t('名称（可选）','Name (optional)')+'" value="'+esc(nickname)+'">'+
  label(t('模式','Mode'))+choose('mode','modes',[
   ['ladder',t('连续测试','Continuous'),t('从所选级别跑到 L','From chosen level to L')+lastLevel()],
   ['single',t('单局练习','Single'),t('只玩选定的一局','One round at this level')],
@@ -401,7 +401,7 @@ function settings(){
  (shiftActive()?label(t('机械臂操作','Arm controls'))+choose('robotControl','seg',['assist','semi','manual'].map(c=>[c,robotLabel(c)]),robotControl)+'<div id="robotHint" class="explain"></div>':'')+
  label(t('起始难度','Starting level'))+choose('level','chips',list.map((_,i)=>[i+1,'L'+(i+1)]),first)+
  label(t('题目种子','Task set'))+choose('seedMode','seg',[['official',t('官方','Official')],['custom',t('自定义种子','Custom seed')],['random',t('随机新题','Random')]],seedMode)+
- '<input class="inp" id="seed" maxlength="40" placeholder="'+t('输入题组种子','Enter a seed')+'" value="'+esc(customSeed)+'">'+
+ '<label class="fl" id="seedLabel" for="seed">'+t('题组种子','Custom seed')+'</label><input class="inp" id="seed" maxlength="40" placeholder="'+t('输入题组种子','Enter a seed')+'" value="'+esc(customSeed)+'">'+
  '<p class="explain">'+t('人类和模型分开游玩。选择 AI 代理后，请自行启动桌面代理。','Play separately. Select AI Agent and start your own desktop agent.')+'</p></section>'+
  '<section class="sinfo">'+(variants.includes(selected)?choose('edition','seg',[['classic',t('经典','Classic')],['advanced',t('进阶','Advanced')]],edition(selected)):'')+label(t('关卡一览','Level overview'))+
  '<table class="lvtable"><thead><tr><th>'+t('关','Level')+'</th><th>'+(selected?title()[2]:t('难度变化','Difficulty'))+'</th></tr></thead><tbody>'+
@@ -410,7 +410,7 @@ function settings(){
  const sel=id=>$('#'+id+' .on').dataset.value;
  function update(){
   const l=Number(sel('level')),m=sel('mode');
-  $('#seed').hidden=sel('seedMode')!=='custom';
+  $('#seed').hidden=$('#seedLabel').hidden=sel('seedMode')!=='custom';
   d.querySelectorAll('tr[data-level]').forEach(row=>row.classList.toggle('cur',m==='single'?Number(row.dataset.level)===l:Number(row.dataset.level)>=l));
   if(variants.includes(selected)){
    const levels=levelsFor(selected,sel('edition')==='advanced');
