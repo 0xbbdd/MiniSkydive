@@ -14,6 +14,7 @@ final class MiniSkydiveViewModel: ObservableObject {
     private let defaults = UserDefaults.standard
     private let llmKeyAccount = "vision_llm_api_key"
     private let asrKeyAccount = "remote_asr_api_key"
+    private let ttsKeyAccount = "remote_tts_api_key"
 
     let brainLauncher = BrainLauncher()
     let session: SkydiveSessionClient
@@ -76,10 +77,27 @@ final class MiniSkydiveViewModel: ObservableObject {
     @Published var hasSavedLLMToken: Bool = false
 
     @Published var asrMode: String = "local" // "local" | "http"
+    @Published var asrLocalProfile: String = "sensevoice-small"
+    @Published var asrLocalProfiles: [LocalASRProfileInfo] = []
     @Published var asrEndpoint: String = "https://api.siliconflow.cn/v1/audio/transcriptions"
     @Published var asrModel: String = "FunAudioLLM/SenseVoiceSmall"
     @Published var asrTokenInput: String = ""
     @Published var hasSavedASRToken: Bool = false
+
+    // Voice output (TTS) + Multi-monitor display target
+    @Published var ttsEnabled: Bool = false
+    @Published var ttsMode: String = "native" // "native" | "http"
+    @Published var ttsEndpoint: String = "http://127.0.0.1:8002/v1/audio/speech"
+    @Published var ttsModel: String = "tts-1"
+    @Published var ttsVoice: String = "alloy"
+    @Published var ttsRate: Double = 1.0
+    @Published var ttsTokenInput: String = ""
+    @Published var hasSavedTTSToken: Bool = false
+
+    @Published var displayTarget: String = "auto"
+    @Published var availableDisplays: [DisplayTargetChoice] = [
+        DisplayTargetChoice(id: "auto", name: "Auto (Follow Active Mouse Screen)"),
+    ]
 
     @Published var configBanner: String? = nil
     @Published var isSavingConfig: Bool = false
@@ -117,10 +135,19 @@ final class MiniSkydiveViewModel: ObservableObject {
         self.llmBaseURL = defaults.string(forKey: "ms.saved.llmBaseURL") ?? ""
         self.llmModel = defaults.string(forKey: "ms.saved.llmModel") ?? ""
         self.asrMode = defaults.string(forKey: "ms.saved.asrMode") ?? "local"
+        self.asrLocalProfile = defaults.string(forKey: "ms.saved.asrLocalProfile") ?? "sensevoice-small"
         self.asrEndpoint = defaults.string(forKey: "ms.saved.asrEndpoint") ?? "https://api.siliconflow.cn/v1/audio/transcriptions"
         self.asrModel = defaults.string(forKey: "ms.saved.asrModel") ?? "FunAudioLLM/SenseVoiceSmall"
+        self.ttsEnabled = defaults.bool(forKey: "ms.saved.ttsEnabled")
+        self.ttsMode = defaults.string(forKey: "ms.saved.ttsMode") ?? "native"
+        self.ttsEndpoint = defaults.string(forKey: "ms.saved.ttsEndpoint") ?? "http://127.0.0.1:8002/v1/audio/speech"
+        self.ttsModel = defaults.string(forKey: "ms.saved.ttsModel") ?? "tts-1"
+        self.ttsVoice = defaults.string(forKey: "ms.saved.ttsVoice") ?? "alloy"
+        self.ttsRate = defaults.object(forKey: "ms.saved.ttsRate") == nil ? 1.0 : defaults.double(forKey: "ms.saved.ttsRate")
+        self.displayTarget = defaults.string(forKey: "ms.saved.displayTarget") ?? "auto"
         self.hasSavedLLMToken = KeychainStore.load(account: llmKeyAccount) != nil
         self.hasSavedASRToken = KeychainStore.load(account: asrKeyAccount) != nil
+        self.hasSavedTTSToken = KeychainStore.load(account: ttsKeyAccount) != nil
 
         let url = URL(string: savedWS) ?? URL(string: MiniSkydiveConstants.defaultBrainWSURL)!
         self.session = SkydiveSessionClient(wsURL: url)
@@ -222,6 +249,18 @@ final class MiniSkydiveViewModel: ObservableObject {
         if let savedASRMode = defaults.string(forKey: "ms.saved.asrMode"), !savedASRMode.isEmpty {
             env["SKYDIVE_ASR_MODE"] = savedASRMode
         }
+        if let savedASRProf = defaults.string(forKey: "ms.saved.asrLocalProfile"), !savedASRProf.isEmpty {
+            env["SKYDIVE_ASR_PROFILE"] = savedASRProf
+        }
+        if defaults.bool(forKey: "ms.saved.ttsEnabled") {
+            env["SKYDIVE_TTS_ENABLED"] = "1"
+        }
+        if let savedTTSMode = defaults.string(forKey: "ms.saved.ttsMode"), !savedTTSMode.isEmpty {
+            env["SKYDIVE_TTS_MODE"] = savedTTSMode
+        }
+        if let savedDT = defaults.string(forKey: "ms.saved.displayTarget"), !savedDT.isEmpty {
+            env["SKYDIVE_DISPLAY_TARGET"] = savedDT
+        }
         if let savedASREndpoint = defaults.string(forKey: "ms.saved.asrEndpoint"), !savedASREndpoint.isEmpty {
             env["SKYDIVE_ASR_URL"] = savedASREndpoint
         }
@@ -267,17 +306,94 @@ final class MiniSkydiveViewModel: ObservableObject {
 
     func syncConfigFromBackend() async {
         Task { await syncDeviceFromBackend(scanADB: false) }
+        Task { await refreshAvailableDisplays() }
+        Task { await refreshASRProfiles() }
         guard let cfg = await SkydiveSessionClient.fetchRuntimeConfig(wsURL: parsedWSURL) else { return }
         llmDialect = cfg.llmDialect
         llmBaseURL = cfg.llmBaseURL
         llmModel = cfg.llmModel
         hasSavedLLMToken = cfg.llmHasToken || (KeychainStore.load(account: llmKeyAccount) != nil)
         virtualCursorEnabled = cfg.virtualCursor
+        displayTarget = cfg.displayTarget
         asrMode = cfg.asrMode
+        asrLocalProfile = cfg.asrLocalProfile
         asrEndpoint = cfg.asrEndpoint
         asrModel = cfg.asrModel
         hasSavedASRToken = cfg.asrHasToken || (KeychainStore.load(account: asrKeyAccount) != nil)
+        ttsEnabled = cfg.ttsEnabled
+        ttsMode = cfg.ttsMode
+        ttsEndpoint = cfg.ttsEndpoint
+        ttsModel = cfg.ttsModel
+        ttsVoice = cfg.ttsVoice
+        ttsRate = cfg.ttsRate
+        hasSavedTTSToken = cfg.ttsHasToken || (KeychainStore.load(account: ttsKeyAccount) != nil)
         session.screenCapture.updateCaptureQuality(maxEdge: cfg.captureMaxEdge, jpegQuality: cfg.captureJpegQuality)
+        session.screenCapture.updateDisplayTarget(cfg.displayTarget)
+    }
+
+    func refreshAvailableDisplays() async {
+        var choices: [DisplayTargetChoice] = [
+            DisplayTargetChoice(id: "auto", name: "Auto (Follow Active Mouse Screen)"),
+        ]
+        let url = backendHTTPBase.appendingPathComponent("v1/displays")
+        if let (data, resp) = try? await URLSession.shared.data(from: url),
+           (resp as? HTTPURLResponse)?.statusCode == 200,
+           let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+           let list = obj["displays"] as? [[String: Any]] {
+            for item in list {
+                let idStr = "\(item["id"] ?? "")"
+                let name = (item["name"] as? String) ?? "Display \(idStr)"
+                if !idStr.isEmpty {
+                    choices.append(DisplayTargetChoice(id: idStr, name: name))
+                }
+            }
+        } else {
+            for (i, d) in session.screenCapture.currentDisplays().enumerated() {
+                choices.append(DisplayTargetChoice(id: "\(d.id)", name: "Display \(i + 1) · \(d.width)×\(d.height)"))
+            }
+        }
+        self.availableDisplays = choices
+    }
+
+    func applyDisplayTarget(_ newTarget: String) {
+        displayTarget = newTarget
+        defaults.set(newTarget, forKey: "ms.saved.displayTarget")
+        session.screenCapture.updateDisplayTarget(newTarget)
+        let url = backendHTTPBase.appendingPathComponent("v1/displays")
+        Task {
+            var req = URLRequest(url: url)
+            req.httpMethod = "POST"
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = try? JSONSerialization.data(withJSONObject: ["display_target": newTarget])
+            _ = try? await URLSession.shared.data(for: req)
+        }
+    }
+
+    func refreshASRProfiles() async {
+        let profs = await SkydiveSessionClient.fetchLocalASRProfiles(wsURL: parsedWSURL)
+        if !profs.isEmpty {
+            self.asrLocalProfiles = profs
+        }
+    }
+
+    func selectLocalASRProfile(_ profileId: String) {
+        asrLocalProfile = profileId
+        defaults.set(profileId, forKey: "ms.saved.asrLocalProfile")
+        Task {
+            let profs = await SkydiveSessionClient.selectLocalASRProfile(wsURL: parsedWSURL, profileId: profileId)
+            if !profs.isEmpty {
+                self.asrLocalProfiles = profs
+            }
+        }
+    }
+
+    func toggleTTS() {
+        ttsEnabled.toggle()
+        if !ttsEnabled {
+            session.speechOutput.stop()
+        }
+        defaults.set(ttsEnabled, forKey: "ms.saved.ttsEnabled")
+        applyConfig()
     }
 
     private var backendHTTPBase: URL {
@@ -336,13 +452,16 @@ final class MiniSkydiveViewModel: ObservableObject {
         return String(String.UnicodeScalarView(scalars))
     }
 
-    func applyConfig(clearLLMToken: Bool = false, clearASRToken: Bool = false) {
+    func applyConfig(clearLLMToken: Bool = false, clearASRToken: Bool = false, clearTTSToken: Bool = false) {
         llmBaseURL = Self.sanitizeASCIIIdentifier(llmBaseURL)
         llmModel = Self.sanitizeASCIIIdentifier(llmModel)
         asrEndpoint = Self.sanitizeASCIIIdentifier(asrEndpoint)
         asrModel = Self.sanitizeASCIIIdentifier(asrModel)
+        ttsEndpoint = Self.sanitizeASCIIIdentifier(ttsEndpoint)
+        ttsModel = Self.sanitizeASCIIIdentifier(ttsModel)
         let newLLMTok = Self.sanitizeASCIIIdentifier(llmTokenInput)
         let newASRTok = Self.sanitizeASCIIIdentifier(asrTokenInput)
+        let newTTSTok = Self.sanitizeASCIIIdentifier(ttsTokenInput)
 
         if clearLLMToken {
             KeychainStore.delete(account: llmKeyAccount)
@@ -364,11 +483,22 @@ final class MiniSkydiveViewModel: ObservableObject {
             hasSavedASRToken = true
         }
 
+        if clearTTSToken {
+            KeychainStore.delete(account: ttsKeyAccount)
+            ttsTokenInput = ""
+            hasSavedTTSToken = false
+        } else if !newTTSTok.isEmpty {
+            KeychainStore.save(account: ttsKeyAccount, secret: newTTSTok)
+            ttsTokenInput = ""
+            hasSavedTTSToken = true
+        }
+
         isSavingConfig = true
         configBanner = nil
 
         let effectiveLLMTok: String? = clearLLMToken ? nil : (newLLMTok.isEmpty ? nil : newLLMTok)
         let effectiveASRTok: String? = clearASRToken ? nil : (newASRTok.isEmpty ? nil : newASRTok)
+        let effectiveTTSTok: String? = clearTTSToken ? nil : (newTTSTok.isEmpty ? nil : newTTSTok)
 
         Task {
             let result = await SkydiveSessionClient.postRuntimeConfig(
@@ -379,11 +509,21 @@ final class MiniSkydiveViewModel: ObservableObject {
                 llmToken: effectiveLLMTok,
                 clearLLMToken: clearLLMToken,
                 virtualCursor: virtualCursorEnabled,
+                displayTarget: displayTarget,
                 asrMode: asrMode,
+                asrLocalProfile: asrLocalProfile,
                 asrEndpoint: asrEndpoint,
                 asrModel: asrModel,
                 asrToken: effectiveASRTok,
-                clearASRToken: clearASRToken
+                clearASRToken: clearASRToken,
+                ttsEnabled: ttsEnabled,
+                ttsMode: ttsMode,
+                ttsEndpoint: ttsEndpoint,
+                ttsModel: ttsModel,
+                ttsVoice: ttsVoice,
+                ttsRate: ttsRate,
+                ttsToken: effectiveTTSTok,
+                clearTTSToken: clearTTSToken
             )
             self.isSavingConfig = false
             switch result {
@@ -392,17 +532,35 @@ final class MiniSkydiveViewModel: ObservableObject {
                 self.llmBaseURL = updated.llmBaseURL
                 self.llmModel = updated.llmModel
                 self.virtualCursorEnabled = updated.virtualCursor
+                self.displayTarget = updated.displayTarget
                 self.asrMode = updated.asrMode
+                self.asrLocalProfile = updated.asrLocalProfile
                 self.asrEndpoint = updated.asrEndpoint
                 self.asrModel = updated.asrModel
+                self.ttsEnabled = updated.ttsEnabled
+                self.ttsMode = updated.ttsMode
+                self.ttsEndpoint = updated.ttsEndpoint
+                self.ttsModel = updated.ttsModel
+                self.ttsVoice = updated.ttsVoice
+                self.ttsRate = updated.ttsRate
                 self.hasSavedLLMToken = updated.llmHasToken
                 self.hasSavedASRToken = updated.asrHasToken
+                self.hasSavedTTSToken = updated.ttsHasToken
                 self.defaults.set(updated.llmDialect, forKey: "ms.saved.llmDialect")
                 self.defaults.set(updated.llmBaseURL, forKey: "ms.saved.llmBaseURL")
                 self.defaults.set(updated.llmModel, forKey: "ms.saved.llmModel")
+                self.defaults.set(updated.displayTarget, forKey: "ms.saved.displayTarget")
                 self.defaults.set(updated.asrMode, forKey: "ms.saved.asrMode")
+                self.defaults.set(updated.asrLocalProfile, forKey: "ms.saved.asrLocalProfile")
                 self.defaults.set(updated.asrEndpoint, forKey: "ms.saved.asrEndpoint")
                 self.defaults.set(updated.asrModel, forKey: "ms.saved.asrModel")
+                self.defaults.set(updated.ttsEnabled, forKey: "ms.saved.ttsEnabled")
+                self.defaults.set(updated.ttsMode, forKey: "ms.saved.ttsMode")
+                self.defaults.set(updated.ttsEndpoint, forKey: "ms.saved.ttsEndpoint")
+                self.defaults.set(updated.ttsModel, forKey: "ms.saved.ttsModel")
+                self.defaults.set(updated.ttsVoice, forKey: "ms.saved.ttsVoice")
+                self.defaults.set(updated.ttsRate, forKey: "ms.saved.ttsRate")
+                self.session.screenCapture.updateDisplayTarget(updated.displayTarget)
                 self.configBanner = "Saved & applied"
             case .failure(let err):
                 self.configBanner = "Save failed: \(err.localizedDescription)"
@@ -705,6 +863,12 @@ extension MiniSkydiveViewModel: SkydiveSessionDelegate {
     nonisolated func sessionDidMoveVirtualCursor(atDisplayPoint point: CGPoint, verb: String) {
         Task { @MainActor in
             self.overlay.showVirtualCursor(atDisplayPoint: point, verb: verb)
+        }
+    }
+
+    nonisolated func sessionDidChangeActiveDisplay(_ displayId: CGDirectDisplayID) {
+        Task { @MainActor in
+            self.overlay.moveToDisplay(displayId)
         }
     }
 

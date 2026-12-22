@@ -213,4 +213,41 @@ struct MiniSkydiveKitTests {
         engine.stop()
         #expect(engine.isRunning == false)
     }
+
+    @Test("Secondary display coordinate mapping handles right-side and negative left/top multi-monitor origins")
+    func secondaryDisplayCoordinateMapping() {
+        // Right-side 4K Retina secondary monitor at Quartz origin (1920, 0), 2560x1440 pt, captured at 3840x2160 px
+        let rightMonitor = CGRect(x: 1920, y: 0, width: 2560, height: 1440)
+        let ptRight = QuartzActionExecutor.mapToDisplayPoint(
+            x: 1920, y: 1080,
+            frameSize: CGSize(width: 3840, height: 2160),
+            displayBounds: rightMonitor
+        )
+        #expect(abs(ptRight.x - (1920.0 + 1280.0)) < 0.01)
+        #expect(abs(ptRight.y - 720.0) < 0.01)
+
+        // Left/top negative-origin secondary monitor at (-1920, -1080), 1920x1080 pt, captured at 1920x1080 px
+        let negMonitor = CGRect(x: -1920, y: -1080, width: 1920, height: 1080)
+        let ptNeg = QuartzActionExecutor.mapToDisplayPoint(
+            x: 480, y: 270,
+            frameSize: CGSize(width: 1920, height: 1080),
+            displayBounds: negMonitor
+        )
+        #expect(abs(ptNeg.x - (-1440.0)) < 0.01)
+        #expect(abs(ptNeg.y - (-810.0)) < 0.01)
+    }
+
+    @Test("SpeechOutputEngine detects Chinese vs English language tags and supports safe silent stop")
+    func speechOutputLanguageDetectionAndStop() {
+        #expect(SpeechOutputEngine.detectBCP47Language(for: "你好，副屏现在显示的是终端窗口") == "zh-CN")
+        #expect(SpeechOutputEngine.detectBCP47Language(for: "Opened the terminal window on your secondary monitor.") == "en-US")
+
+        let tts = SpeechOutputEngine()
+        #expect(tts.isSpeaking == false)
+        // Whitespace-only input must never trigger audio output
+        tts.speakNative(text: "   \n  ")
+        #expect(tts.isSpeaking == false)
+        tts.stop()
+        #expect(tts.isSpeaking == false)
+    }
 }

@@ -266,6 +266,13 @@ struct FloatingCompanionView: View {
             // Right: Compact drawer toggles
             HStack(spacing: 4) {
                 barIconButton(
+                    vm.ttsEnabled ? "speaker.wave.2.fill" : "speaker.slash",
+                    active: vm.ttsEnabled,
+                    help: vm.ttsEnabled ? "Voice Output (TTS) ON — click to mute" : "Voice Output (TTS) OFF — click to speak replies"
+                ) {
+                    vm.toggleTTS()
+                }
+                barIconButton(
                     "paintbrush.pointed",
                     active: drawer == .ink || vm.overlay.model.drawModeActive || vm.overlay.model.hasActiveInk,
                     help: "Screen ink and captions (⌥D to draw)"

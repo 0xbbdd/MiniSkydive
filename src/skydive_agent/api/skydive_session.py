@@ -305,15 +305,19 @@ class _SkydiveWireExecutor:
 
     def __init__(self, session: "SkydiveAppSession") -> None:
         self._session = session
-        self._local_macos = MacOSExecutor(coord_space=session.base_runtime.cfg.agent.coord_space)
-        self._alt_executors: dict[tuple[str, str], ActionExecutor] = {}
+        self._local_macos = MacOSExecutor(
+            coord_space=session.base_runtime.cfg.agent.coord_space,
+            display_target=session.base_runtime.cfg.agent.display_target,
+        )
+        self._alt_executors: dict[tuple[str, str, str], ActionExecutor] = {}
 
     def _local_executor(self) -> ActionExecutor:
         target = self._session._resolved_target()
-        if target == "macos":
-            return self._local_macos
         cfg_a = self._session.runtime.cfg.agent
-        key = (target, cfg_a.adb_serial)
+        if target == "macos":
+            self._local_macos.display_target = cfg_a.display_target
+            return self._local_macos
+        key = (target, cfg_a.adb_serial, cfg_a.display_target)
         ex = self._alt_executors.get(key)
         if ex is None:
             ex = make_platform_executor(
@@ -322,6 +326,7 @@ class _SkydiveWireExecutor:
                 coord_space=cfg_a.coord_space,
                 adb_serial=cfg_a.adb_serial,
                 adb_path=cfg_a.adb_path,
+                display_target=cfg_a.display_target,
             )
             self._alt_executors[key] = ex
         return ex
@@ -349,6 +354,7 @@ class _SkydiveWireExecutor:
                 print(f"[SAY] {text}", flush=True)
                 self._session.mark_fast_said()
                 await self._session.emit("say", text=text)
+                await self._session.maybe_speak_reply(text)
                 self._session.append_task_note(text)
             return ActionResult(command=cmd, ok=True, elapsed_ms=(time.perf_counter() - t0) * 1000.0, simulated=False)
 
@@ -598,6 +604,10 @@ class SkydiveAppSession:
         self._utterance_emitted_ink: bool = False
         self._esc_monitor: GlobalEscMonitor | None = None
         self._realtime: RealtimeSessionBridge | None = None
+        self._tts_utterance_id: int = 0
+        self._tts_speaking_until: float = 0.0
+        self._tts_client_speaking: bool = False
+        self._tts_synth_task: asyncio.Task[Any] | None = None
 
         # Build a session-scoped SkyDiveRuntime with isolated KV memory, history, VAD,
         # and per-session LLM headers/image-dedup tracking (reusing the HTTP pool + ASR client).
@@ -642,6 +652,87 @@ class SkydiveAppSession:
     async def notify_config_updated(self) -> None:
         if self._realtime is not None:
             await self._realtime.on_config_updated()
+        if not self.runtime.cfg.tts.enabled:
+            await self.interrupt_tts("tts_disabled")
+        await self.emit(
+            "display.target.updated",
+            display_target=self.runtime.cfg.agent.display_target,
+        )
+
+    def _is_tts_speaking(self) -> bool:
+        return self._tts_client_speaking or (time.monotonic() < self._tts_speaking_until)
+
+    async def interrupt_tts(self, reason: str = "barge_in") -> None:
+        had_task = self._tts_synth_task is not None and not self._tts_synth_task.done()
+        if self._tts_synth_task is not None:
+            self._tts_synth_task.cancel()
+            self._tts_synth_task = None
+        was_speaking = self._is_tts_speaking() or had_task
+        self._tts_speaking_until = 0.0
+        self._tts_client_speaking = False
+        self._tts_utterance_id += 1
+        if was_speaking:
+            await self.emit("tts.stop", reason=reason)
+
+    async def maybe_speak_reply(self, text: str) -> None:
+        cfg_tts = self.runtime.cfg.tts
+        if not cfg_tts.enabled or self._realtime_active():
+            return
+        from ..audio.tts import clean_tts_text, synthesize_http_speech
+
+        cleaned = clean_tts_text(text)
+        if not cleaned:
+            return
+        if self._tts_synth_task is not None and not self._tts_synth_task.done():
+            self._tts_synth_task.cancel()
+        self._tts_utterance_id += 1
+        uid = self._tts_utterance_id
+        est_dur = min(14.0, max(1.5, len(cleaned) * 0.22 / max(0.5, float(cfg_tts.rate or 1.0))))
+        self._tts_speaking_until = time.monotonic() + est_dur
+
+        if cfg_tts.mode.strip().lower() == "http":
+            async def _run_http_tts() -> None:
+                try:
+                    audio_bytes, mime = await synthesize_http_speech(cleaned, cfg_tts)
+                    if uid != self._tts_utterance_id or not audio_bytes:
+                        return
+                    import base64 as _b64
+
+                    await self.emit(
+                        "tts.speak",
+                        utterance_id=uid,
+                        mode="http",
+                        text=cleaned,
+                        audio_base64=_b64.b64encode(audio_bytes).decode("ascii"),
+                        mime_type=mime,
+                        rate=float(cfg_tts.rate),
+                        voice=cfg_tts.voice,
+                    )
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    print(f"[TTS] HTTP synthesis failed ({exc}); falling back to native OS TTS", flush=True)
+                    if uid == self._tts_utterance_id:
+                        await self.emit(
+                            "tts.speak",
+                            utterance_id=uid,
+                            mode="native",
+                            text=cleaned,
+                            rate=float(cfg_tts.rate),
+                            voice=cfg_tts.voice,
+                        )
+
+            self._tts_synth_task = asyncio.create_task(_run_http_tts())
+            return
+
+        await self.emit(
+            "tts.speak",
+            utterance_id=uid,
+            mode="native",
+            text=cleaned,
+            rate=float(cfg_tts.rate),
+            voice=cfg_tts.voice,
+        )
 
     def _ensure_realtime_bridge(self) -> RealtimeSessionBridge:
         if self._realtime is None:
@@ -681,9 +772,14 @@ class SkydiveAppSession:
 
     def _capture_local_target(self, *, max_edge: int, jpeg_quality: int, seq: int) -> ScreenFrame:
         target = self._resolved_target()
-        if target == "macos":
-            return capture_macos_screen(max_edge=max_edge, jpeg_quality=jpeg_quality, seq=seq)
         cfg_a = self.runtime.cfg.agent
+        if target == "macos":
+            return capture_macos_screen(
+                max_edge=max_edge,
+                jpeg_quality=jpeg_quality,
+                seq=seq,
+                display_target=cfg_a.display_target,
+            )
         return capture_platform_screen(
             target=target,
             max_edge=max_edge,
@@ -691,6 +787,7 @@ class SkydiveAppSession:
             seq=seq,
             adb_serial=cfg_a.adb_serial,
             adb_path=cfg_a.adb_path,
+            display_target=cfg_a.display_target,
         )
 
     def _provide_latest_frame(self, seq: int) -> ScreenFrame:
@@ -699,14 +796,16 @@ class SkydiveAppSession:
         target = self._resolved_target()
         if target != "android" and self.latest_app_frame is not None:
             f = self.latest_app_frame
-            f = SkyDiveRuntime._downscale_frame(f, max_edge)
+            f_scaled = SkyDiveRuntime._downscale_frame(f, max_edge)
             return ScreenFrame(
-                jpeg_bytes=f.jpeg_bytes,
-                width=f.width,
-                height=f.height,
+                jpeg_bytes=f_scaled.jpeg_bytes,
+                width=f_scaled.width,
+                height=f_scaled.height,
                 seq=seq,
                 ts=f.ts,
-                mime_type=f.mime_type,
+                mime_type=f_scaled.mime_type,
+                display_bounds=f.display_bounds,
+                display_id=f.display_id,
             )
         can_local = (
             (target == "android")
@@ -993,6 +1092,7 @@ class SkydiveAppSession:
         goal = text.strip()
         if not goal:
             return
+        await self.interrupt_tts("new_input")
         self._watch_paused_by_escape = False
         self._consecutive_watch_noops = 0
         # If an early-action preparatory step from THIS utterance is nearly done, let it land cleanly
@@ -1181,14 +1281,23 @@ class SkydiveAppSession:
                     await self._ensure_realtime_bridge().push_audio_24k(payload)
                     return
                 pcm16k = resample_pcm16(payload, 24000, self.runtime.cfg.vad.sample_rate)
-                if not self._audio_logged_nonzero:
-                    from ..audio.vad import rms_dbfs
-                    db = rms_dbfs(pcm16k)
-                    if db > -90.0:
-                        self._audio_logged_nonzero = True
-                        print(f"[AUDIO] Live mic stream active (rms={db:.1f} dBFS)", flush=True)
+                from ..audio.vad import rms_dbfs
+                chunk_db = rms_dbfs(pcm16k)
+                if not self._audio_logged_nonzero and chunk_db > -90.0:
+                    self._audio_logged_nonzero = True
+                    print(f"[AUDIO] Live mic stream active (rms={chunk_db:.1f} dBFS)", flush=True)
+                # Anti-echo gate: while TTS is speaking on a client without hardware AEC, ignore faint speaker bleed
+                # below the elevated barge-in dBFS threshold before feeding Silero VAD.
+                if (
+                    self._is_tts_speaking()
+                    and "hardware_aec" not in self.client_capabilities
+                    and not self.runtime.vad.in_speech
+                    and chunk_db < max(float(self.runtime.cfg.vad.speech_dbfs) + 9.0, -26.0)
+                ):
+                    return
                 for ev in self.runtime.vad.feed(pcm16k):
                     if ev.kind == "speech_start":
+                        await self.interrupt_tts("voice_barge_in")
                         self._utterance_gen += 1
                         self._last_partial_text = ""
                         self._early_acted_count = 0
@@ -1262,6 +1371,30 @@ class SkydiveAppSession:
                 return
             if isinstance(d.get("display"), int):
                 self.display_id = d["display"]
+            raw_bounds = d.get("display_bounds")
+            if (
+                isinstance(raw_bounds, list)
+                and len(raw_bounds) == 4
+                and self.latest_app_frame is not None
+                and d.get("seq") == self.latest_app_seq
+            ):
+                try:
+                    b_tup = (int(raw_bounds[0]), int(raw_bounds[1]), int(raw_bounds[2]), int(raw_bounds[3]))
+                    f = self.latest_app_frame
+                    self.latest_app_frame = ScreenFrame(
+                        jpeg_bytes=f.jpeg_bytes,
+                        width=f.width,
+                        height=f.height,
+                        seq=f.seq,
+                        ts=f.ts,
+                        mime_type=f.mime_type,
+                        saved_path=f.saved_path,
+                        display_bounds=b_tup,
+                        display_id=self.display_id or f.display_id,
+                    )
+                    self._app_frames_by_seq[f.seq] = self.latest_app_frame
+                except (TypeError, ValueError):
+                    pass
             if self._realtime_active():
                 if self.live_on and self.latest_app_frame is not None:
                     await self._ensure_realtime_bridge().push_frame(
@@ -1327,7 +1460,15 @@ class SkydiveAppSession:
             await self.set_label("Listening")
             return
 
+        if etype == "tts.state":
+            speaking = bool(d.get("speaking", False))
+            self._tts_client_speaking = speaking
+            if not speaking:
+                self._tts_speaking_until = 0.0
+            return
+
         if etype == "live.stop":
+            await self.interrupt_tts("live_stop")
             self.live_on = False
             self._utterance_gen += 1
             self._cancel_partial_asr()
@@ -1360,6 +1501,7 @@ class SkydiveAppSession:
 
         if etype == "computer.input.nack":
             scope = str(d.get("scope", "user"))
+            await self.interrupt_tts(f"nack:{scope}")
             self._watch_paused_by_escape = True
             if self._realtime is not None:
                 await self._realtime.cancel_current(reason=f"nack:{scope}")

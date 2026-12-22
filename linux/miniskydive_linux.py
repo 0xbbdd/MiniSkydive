@@ -34,8 +34,11 @@ from skydive_agent.actions.linux_executor import (
     LinuxExecutor,
     capture_linux_screen,
     get_linux_primary_bounds,
+    list_linux_displays,
+    resolve_linux_display,
 )
 from skydive_agent.actions.parser import parse_action_line
+from skydive_agent.audio.tts import LocalDesktopTTSPlayer
 from skydive_agent.api.skydive_session import resample_pcm16
 from skydive_agent.types import ScreenFrame
 
@@ -273,6 +276,9 @@ class MiniSkydiveLinuxClient:
         self.owns_backend = bool(owns_backend)
         saved = _load_saved_linux_settings()
         self.virtual_cursor_enabled = bool(saved.get("virtual_cursor", virtual_cursor))
+        self.display_target: str = str(saved.get("display_target", "auto") or "auto")
+        self.tts_enabled: bool = bool(saved.get("tts_enabled", False))
+        self.tts_player = LocalDesktopTTSPlayer()
         self.session_id: str = ""
         self.ui_queue: queue.Queue[tuple[str, Any]] = queue.Queue()
         self.out_queue: asyncio.Queue[tuple[str, Any]] | None = None
@@ -283,9 +289,18 @@ class MiniSkydiveLinuxClient:
         self.live_on = True
         self.task_active = False
         self.status_label = "Connecting"
-        self.executor = LinuxExecutor(coord_space="pixel")
+        self.executor = LinuxExecutor(coord_space="pixel", display_target=self.display_target)
 
-        self.origin_x, self.origin_y, self.screen_w, self.screen_h = get_linux_primary_bounds()
+        if self.display_target.strip().lower() != "auto" or len(list_linux_displays()) > 1:
+            _init_mon = resolve_linux_display(self.display_target)
+            self.origin_x, self.origin_y, self.screen_w, self.screen_h = (
+                int(_init_mon["left"]),
+                int(_init_mon["top"]),
+                max(1, int(_init_mon["width"])),
+                max(1, int(_init_mon["height"])),
+            )
+        else:
+            self.origin_x, self.origin_y, self.screen_w, self.screen_h = get_linux_primary_bounds()
         self.root = self.tk.Tk()
         self.root.title("MiniSkydive")
         # IMPORTANT on Ubuntu/GNOME/KDE/Wayland: NEVER use `overrideredirect(True)` on the interactive Floating Bar!
@@ -325,7 +340,7 @@ class MiniSkydiveLinuxClient:
         bar_h = max(self._sp(54), req_h + self._sp(8))
         bx = self.origin_x + max(16, (self.screen_w - bar_w) // 2)
         by = self.origin_y + max(32, self.screen_h - bar_h - self._sp(64))
-        self.root.geometry(f"{bar_w}x{bar_h}+{bx}+{by}")
+        self.root.geometry(f"{bar_w}x{bar_h}{int(bx):+d}{int(by):+d}")
 
     def _build_floating_bar(self) -> None:
         tk = self.tk
@@ -505,9 +520,9 @@ class MiniSkydiveLinuxClient:
         self._drag_origin = (event.x_root - self.root.winfo_x(), event.y_root - self.root.winfo_y())
 
     def _on_drag_move(self, event: Any) -> None:
-        nx = event.x_root - self._drag_origin[0]
-        ny = event.y_root - self._drag_origin[1]
-        self.root.geometry(f"+{nx}+{ny}")
+        nx = int(event.x_root - self._drag_origin[0])
+        ny = int(event.y_root - self._drag_origin[1])
+        self.root.geometry(f"{nx:+d}{ny:+d}")
 
     def _post_net(self, kind: str, payload: Any) -> None:
         if self.net_loop and self.out_queue and not self.net_loop.is_closed():
@@ -517,10 +532,12 @@ class MiniSkydiveLinuxClient:
         txt = self.entry.get().strip()
         if not txt:
             return
+        self.tts_player.stop()
         self.entry.delete(0, "end")
         self._post_net("json", {"type": "input.text.append", "data": {"text": txt}})
 
     def _on_stop_clicked(self) -> None:
+        self.tts_player.stop()
         self._hide_caption()
         self._post_net("json", {"type": "computer.input.nack", "data": {"scope": "user"}})
 
@@ -591,6 +608,7 @@ class MiniSkydiveLinuxClient:
 
     def _quit_app(self) -> None:
         self.stop_flag.set()
+        self.tts_player.stop()
         self._wake_live_event()
         self._request_owned_backend_shutdown()
         self.root.destroy()
@@ -606,7 +624,7 @@ class MiniSkydiveLinuxClient:
         ch = max(36, int(getattr(self.caption_win, "winfo_reqheight", lambda: 44)() or 44))
         cx = self.origin_x + max(16, (self.screen_w - cw) // 2)
         cy = self.origin_y + max(24, self.screen_h - ch - self._sp(136))
-        self.caption_win.geometry(f"{cw}x{ch}+{cx}+{cy}")
+        self.caption_win.geometry(f"{cw}x{ch}{cx:+d}{cy:+d}")
         if callable(getattr(self.caption_win, "deiconify", None)):
             self.caption_win.deiconify()
         if self.caption_win.winfo_id():
@@ -650,7 +668,7 @@ class MiniSkydiveLinuxClient:
         # Offset by (+6, +6) so the badge never covers the exact pixel under the pointer
         gx = self.origin_x + int(round(nx)) + 6
         gy = self.origin_y + int(round(ny)) + 6
-        self.cursor_win.geometry(f"+{gx}+{gy}")
+        self.cursor_win.geometry(f"{gx:+d}{gy:+d}")
 
     def _push_settings_to_backend(self, payload: dict[str, Any], device_target: str) -> tuple[bool, str]:
         http_base = self._http_base()
@@ -762,12 +780,34 @@ class MiniSkydiveLinuxClient:
         key_e = add_field("API Key (leave blank to keep existing)", "", secret=True)
 
         asr_mode_var = tk.StringVar(value=str(asr_sec.get("mode") or "local"))
+        asr_prof_var = tk.StringVar(value=str(asr_sec.get("local_profile") or "sensevoice-small"))
         tk.Label(win, text="Speech Recognition (ASR)", fg="#94A3B8", bg="#111622", font=("Sans", 9, "bold"), anchor="w").pack(fill="x", padx=sp(18), pady=(sp(10), sp(2)))
         asr_row = tk.Frame(win, bg="#111622")
         asr_row.pack(fill="x", padx=sp(18))
-        tk.Radiobutton(asr_row, text="Local SenseVoice", variable=asr_mode_var, value="local", bg="#111622", fg="#F8FAFC", selectcolor="#1E293B").pack(side="left")
-        tk.Radiobutton(asr_row, text="Remote ASR API", variable=asr_mode_var, value="http", bg="#111622", fg="#F8FAFC", selectcolor="#1E293B").pack(side="left", padx=12)
+        tk.Radiobutton(asr_row, text="Local On-Device", variable=asr_mode_var, value="local", bg="#111622", fg="#F8FAFC", selectcolor="#1E293B").pack(side="left")
+        tk.Radiobutton(asr_row, text="Remote / Self-Hosted ASR", variable=asr_mode_var, value="http", bg="#111622", fg="#F8FAFC", selectcolor="#1E293B").pack(side="left", padx=12)
+
+        prof_row = tk.Frame(win, bg="#111622")
+        prof_row.pack(fill="x", padx=sp(18), pady=(sp(4), 0))
+        for p_lbl, p_id in (("SenseVoice (Bundled)", "sensevoice-small"), ("Paraformer-zh (High-Acc)", "paraformer-zh"), ("Whisper-Small", "whisper-small")):
+            tk.Radiobutton(prof_row, text=p_lbl, variable=asr_prof_var, value=p_id, bg="#111622", fg="#CBD5E1", selectcolor="#1E293B").pack(side="left", padx=(0, 8))
         asr_key_e = add_field("Remote ASR API Key (optional)", "", secret=True)
+
+        tts_sec = cfg_data.get("tts") or {}
+        tts_var = tk.StringVar(value="1" if tts_sec.get("enabled", self.tts_enabled) else "0")
+        tts_row = tk.Frame(win, bg="#111622")
+        tts_row.pack(fill="x", padx=sp(18), pady=(sp(8), 0))
+        tk.Radiobutton(tts_row, text="🔊 Voice Output (TTS) ON", variable=tts_var, value="1", bg="#111622", fg="#34D399", selectcolor="#1E293B").pack(side="left")
+        tk.Radiobutton(tts_row, text="🔇 Voice Output OFF", variable=tts_var, value="0", bg="#111622", fg="#94A3B8", selectcolor="#1E293B").pack(side="left", padx=12)
+
+        disp_var = tk.StringVar(value=str(cfg_data.get("display_target") or self.display_target or "auto"))
+        tk.Label(win, text="Target Display (Multi-Monitor)", fg="#94A3B8", bg="#111622", font=("Sans", 9, "bold"), anchor="w").pack(fill="x", padx=sp(18), pady=(sp(10), sp(2)))
+        disp_row = tk.Frame(win, bg="#111622")
+        disp_row.pack(fill="x", padx=sp(18))
+        tk.Radiobutton(disp_row, text="Auto (Active Cursor)", variable=disp_var, value="auto", bg="#111622", fg="#F8FAFC", selectcolor="#1E293B").pack(side="left")
+        for d_info in list_linux_displays()[:4]:
+            d_id = str(d_info["id"])
+            tk.Radiobutton(disp_row, text=f"Display {d_info['index']} ({d_info['width']}×{d_info['height']})", variable=disp_var, value=d_id, bg="#111622", fg="#CBD5E1", selectcolor="#1E293B").pack(side="left", padx=(8, 0))
 
         tgt_var = tk.StringVar(value="android" if dev_data.get("configured_target") == "android" else "linux")
         tk.Label(win, text="Control Target & Virtual Cursor", fg="#94A3B8", bg="#111622", font=("Sans", 9, "bold"), anchor="w").pack(fill="x", padx=sp(18), pady=(sp(10), sp(2)))
@@ -803,6 +843,11 @@ class MiniSkydiveLinuxClient:
             clean_key = _clean_ascii_field(key_e.get())
             clean_asr_key = _clean_ascii_field(asr_key_e.get())
             self.virtual_cursor_enabled = vcur_var.get() == "1"
+            self.display_target = disp_var.get() or "auto"
+            self.executor.display_target = self.display_target
+            self.tts_enabled = tts_var.get() == "1"
+            if not self.tts_enabled:
+                self.tts_player.stop()
             if not self.virtual_cursor_enabled and self._cursor_visible:
                 self._cursor_visible = False
                 if callable(getattr(self.cursor_win, "withdraw", None)):
@@ -812,7 +857,9 @@ class MiniSkydiveLinuxClient:
                 "url": clean_url,
                 "model": clean_model,
                 "virtual_cursor": self.virtual_cursor_enabled,
-                "asr": {"mode": asr_mode_var.get()},
+                "display_target": self.display_target,
+                "asr": {"mode": asr_mode_var.get(), "local_profile": asr_prof_var.get()},
+                "tts": {"enabled": self.tts_enabled},
             }
             if clean_key:
                 payload["token"] = clean_key
@@ -823,6 +870,9 @@ class MiniSkydiveLinuxClient:
                 "url": clean_url,
                 "model": clean_model,
                 "asr_mode": asr_mode_var.get(),
+                "asr_profile": asr_prof_var.get(),
+                "tts_enabled": self.tts_enabled,
+                "display_target": self.display_target,
                 "device_target": tgt_var.get(),
                 "virtual_cursor": self.virtual_cursor_enabled,
             }
@@ -848,7 +898,7 @@ class MiniSkydiveLinuxClient:
         dlg_h = min(max(400, self.screen_h - sp(40)), max(sp(480), req_h + sp(20)))
         dx = self.origin_x + max(20, (self.screen_w - dlg_w) // 2)
         dy = self.origin_y + max(20, (self.screen_h - dlg_h) // 2)
-        win.geometry(f"{dlg_w}x{dlg_h}+{dx}+{dy}")
+        win.geometry(f"{dlg_w}x{dlg_h}{int(dx):+d}{int(dy):+d}")
         if callable(getattr(win, "lift", None)):
             win.lift()
 
@@ -878,6 +928,14 @@ class MiniSkydiveLinuxClient:
                         self._show_caption(txt, int(payload.get("ttl_ms") or 7000))
             elif kind == "cursor":
                 self._move_virtual_cursor(int(payload[0]), int(payload[1]), str(payload[2]))
+            elif kind == "display_bounds":
+                if payload and len(payload) == 4:
+                    self.origin_x, self.origin_y, self.screen_w, self.screen_h = (
+                        int(payload[0]),
+                        int(payload[1]),
+                        max(1, int(payload[2])),
+                        max(1, int(payload[3])),
+                    )
 
         if self._caption_expiry > 0 and now >= self._caption_expiry:
             self._hide_caption()
@@ -909,9 +967,18 @@ class MiniSkydiveLinuxClient:
             cfg_payload["token"] = _clean_ascii_field(str(saved["token"]))
         if "virtual_cursor" in saved:
             cfg_payload["virtual_cursor"] = bool(saved["virtual_cursor"])
+        if saved.get("display_target"):
+            cfg_payload["display_target"] = str(saved["display_target"])
+            self.display_target = str(saved["display_target"])
+            self.executor.display_target = self.display_target
+        if "tts_enabled" in saved:
+            cfg_payload["tts"] = {"enabled": bool(saved["tts_enabled"])}
+            self.tts_enabled = bool(saved["tts_enabled"])
         asr_sec: dict[str, Any] = {}
         if saved.get("asr_mode"):
             asr_sec["mode"] = str(saved["asr_mode"])
+        if saved.get("asr_profile"):
+            asr_sec["local_profile"] = str(saved["asr_profile"])
         if saved.get("asr_api_key"):
             asr_sec["api_key"] = _clean_ascii_field(str(saved["asr_api_key"]))
         if asr_sec:
@@ -963,7 +1030,7 @@ class MiniSkydiveLinuxClient:
                                     "modes": ["drive", "dry-run"],
                                     "drive_consent": True,
                                     "live": bool(self.live_on),
-                                    "capabilities": ["fresh_frame", "virtual_cursor"],
+                                    "capabilities": ["fresh_frame", "virtual_cursor", "tts"],
                                     "displays": [
                                         {
                                             "id": 1,
@@ -1015,9 +1082,12 @@ class MiniSkydiveLinuxClient:
                                     max_edge=self.max_edge,
                                     jpeg_quality=58,
                                     seq=seq + 1,
+                                    display_target=self.display_target,
                                 )
                             except Exception:
                                 continue
+                            if frame.display_bounds is not None:
+                                self.ui_queue.put(("display_bounds", frame.display_bounds))
                             with Image.open(io.BytesIO(frame.jpeg_bytes)) as im:
                                 gray = np.asarray(im.convert("L").resize((64, 36)), dtype=np.int16)
                             now = time.monotonic()
@@ -1038,7 +1108,8 @@ class MiniSkydiveLinuxClient:
                                         "type": "media.frame.meta",
                                         "data": {
                                             "seq": seq,
-                                            "display": 1,
+                                            "display": int(frame.display_id) if str(frame.display_id or "").isdigit() else 1,
+                                            "display_bounds": list(frame.display_bounds) if frame.display_bounds else [self.origin_x, self.origin_y, self.screen_w, self.screen_h],
                                             "width": frame.width,
                                             "height": frame.height,
                                             "change_ratio": round(ratio, 4),
@@ -1156,6 +1227,33 @@ class MiniSkydiveLinuxClient:
                                 self.ui_queue.put(("ink", d))
                             elif etype == "say":
                                 self.ui_queue.put(("say", d.get("text", "")))
+                            elif etype == "tts.speak":
+                                mode_t = str(d.get("mode") or "native")
+                                txt_t = str(d.get("text") or "").strip()
+                                rate_t = float(d.get("rate") or 1.0)
+                                voice_t = str(d.get("voice") or "")
+                                b64_t = str(d.get("audio_base64") or "")
+                                mime_t = str(d.get("mime_type") or "audio/wav")
+
+                                def _notify_tts_done() -> None:
+                                    self._post_net("json", {"type": "tts.state", "data": {"speaking": False}})
+
+                                started_tts = False
+                                if mode_t == "http" and b64_t:
+                                    import base64 as _b64
+
+                                    started_tts = self.tts_player.play_audio_bytes(_b64.b64decode(b64_t), mime_type=mime_t, on_done=_notify_tts_done)
+                                elif txt_t:
+                                    started_tts = self.tts_player.speak_native(txt_t, rate=rate_t, voice=voice_t, on_done=_notify_tts_done)
+                                if started_tts:
+                                    self._post_net("json", {"type": "tts.state", "data": {"speaking": True}})
+                            elif etype == "tts.stop":
+                                self.tts_player.stop()
+                                self._post_net("json", {"type": "tts.state", "data": {"speaking": False}})
+                            elif etype == "display.target.updated":
+                                dt_val = str(d.get("display_target") or "auto").strip() or "auto"
+                                self.display_target = dt_val
+                                self.executor.display_target = dt_val
                             elif etype == "cursor.move":
                                 nx_val = d.get("nx")
                                 ny_val = d.get("ny")
@@ -1176,7 +1274,10 @@ class MiniSkydiveLinuxClient:
                                         max_edge=self.max_edge,
                                         jpeg_quality=58,
                                         seq=seq,
+                                        display_target=self.display_target,
                                     )
+                                    if fresh.display_bounds is not None:
+                                        self.ui_queue.put(("display_bounds", fresh.display_bounds))
                                     latest_sent_frame["frame"] = fresh
                                     await ws.send(MEDIA_HEADER.pack(1, time.monotonic() - t0, seq) + fresh.jpeg_bytes)
                                     await ws.send(

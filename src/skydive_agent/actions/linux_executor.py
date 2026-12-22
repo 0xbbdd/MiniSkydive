@@ -127,7 +127,9 @@ X11_KEYSYM_MAP: dict[str, str] = {
 
 _XRANDR_CUR_RE = re.compile(r"current\s+(\d+)\s*x\s*(\d+)", re.IGNORECASE)
 _XRANDR_PRI_RE = re.compile(r"connected(?:\s+primary)?\s+(\d+)x(\d+)\+(-?\d+)\+(-?\d+)")
+_XRANDR_OUT_RE = re.compile(r"^(\S+)\s+connected(\s+primary)?\s+(\d+)x(\d+)\+(-?\d+)\+(-?\d+)", re.MULTILINE)
 _XDPY_DIM_RE = re.compile(r"dimensions:\s+(\d+)x(\d+)\s+pixels")
+_XDOTOOL_LOC_RE = re.compile(r"x:(-?\d+)\s+y:(-?\d+)")
 
 
 def detect_linux_session_type(env: dict[str, str] | None = None) -> str:
@@ -140,6 +142,143 @@ def detect_linux_session_type(env: dict[str, str] | None = None) -> str:
     if e.get("DISPLAY"):
         return "x11"
     return "headless"
+
+
+def _get_linux_cursor_pos() -> tuple[int, int] | None:
+    sim_cur = os.environ.get("MINISKYDIVE_SIM_CURSOR", "").strip()
+    if "," in sim_cur:
+        try:
+            cx, cy = (int(p.strip()) for p in sim_cur.split(",", 1))
+            return (cx, cy)
+        except Exception:
+            pass
+    if not sys.platform.startswith("linux") or not os.environ.get("DISPLAY"):
+        return None
+    if shutil.which("xdotool"):
+        try:
+            out = subprocess.check_output(["xdotool", "getmouselocation"], stderr=subprocess.DEVNULL, text=True, timeout=1.0)
+            m = _XDOTOOL_LOC_RE.search(out)
+            if m:
+                return (int(m.group(1)), int(m.group(2)))
+        except Exception:
+            pass
+    return None
+
+
+def list_linux_displays() -> list[dict[str, Any]]:
+    """Enumerate Linux X11/RandR/MSS displays with virtual desktop offsets and cursor-active flag."""
+    cursor = _get_linux_cursor_pos()
+    raw_list: list[dict[str, Any]] = []
+
+    sim_raw = os.environ.get("MINISKYDIVE_SIM_DISPLAYS", "").strip()
+    if sim_raw:
+        try:
+            import json as _json
+
+            parsed = _json.loads(sim_raw)
+            if isinstance(parsed, list):
+                for idx, item in enumerate(parsed, start=1):
+                    lx, ty = int(item["left"]), int(item["top"])
+                    w, h = max(1, int(item["width"])), max(1, int(item["height"]))
+                    raw_list.append(
+                        {
+                            "id": str(item.get("id") or idx),
+                            "index": idx,
+                            "output": str(item.get("output") or f"HDMI-{idx}"),
+                            "left": lx,
+                            "top": ty,
+                            "width": w,
+                            "height": h,
+                            "primary": bool(item.get("primary", idx == 1)),
+                        }
+                    )
+        except Exception:
+            raw_list = []
+
+    if not raw_list and sys.platform.startswith("linux") and shutil.which("xrandr") and os.environ.get("DISPLAY"):
+        try:
+            out = subprocess.check_output(["xrandr", "--current"], stderr=subprocess.DEVNULL, text=True, timeout=1.5)
+            matches = list(_XRANDR_OUT_RE.finditer(out))
+            for idx, m in enumerate(matches, start=1):
+                out_name = m.group(1)
+                is_pri = bool(m.group(2)) or (idx == 1 and not any(bool(x.group(2)) for x in matches))
+                w, h = max(1, int(m.group(3))), max(1, int(m.group(4)))
+                lx, ty = int(m.group(5)), int(m.group(6))
+                raw_list.append(
+                    {
+                        "id": str(idx),
+                        "index": idx,
+                        "output": out_name,
+                        "left": lx,
+                        "top": ty,
+                        "width": w,
+                        "height": h,
+                        "primary": is_pri,
+                    }
+                )
+        except Exception:
+            raw_list = []
+
+    if not raw_list and sys.platform.startswith("linux"):
+        try:
+            import mss  # type: ignore[import-not-found]
+
+            with mss.mss() as sct:
+                for idx, m in enumerate(sct.monitors[1:], start=1):
+                    lx, ty = int(m["left"]), int(m["top"])
+                    w, h = max(1, int(m["width"])), max(1, int(m["height"]))
+                    raw_list.append(
+                        {
+                            "id": str(idx),
+                            "index": idx,
+                            "output": f"X11-{idx}",
+                            "left": lx,
+                            "top": ty,
+                            "width": w,
+                            "height": h,
+                            "primary": idx == 1,
+                        }
+                    )
+        except Exception:
+            pass
+
+    if not raw_list:
+        ox, oy, pw, ph = get_linux_primary_bounds()
+        raw_list = [{"id": "1", "index": 1, "output": "X11-1", "left": ox, "top": oy, "width": pw, "height": ph, "primary": True}]
+
+    out_list: list[dict[str, Any]] = []
+    any_active = False
+    for m in raw_list:
+        lx, ty, w, h = m["left"], m["top"], m["width"], m["height"]
+        is_act = bool(cursor is not None and lx <= cursor[0] < lx + w and ty <= cursor[1] < ty + h)
+        if is_act:
+            any_active = True
+        label = f"Display {m['index']} ({m['output']})" + (" · Primary" if m["primary"] else "") + f" · {w}×{h} @ ({lx},{ty})"
+        out_list.append({**m, "name": label, "active": is_act})
+    if not any_active and out_list:
+        for m in out_list:
+            if m["primary"]:
+                m["active"] = True
+                break
+        else:
+            out_list[0]["active"] = True
+    return out_list
+
+
+def resolve_linux_display(display_target: str = "auto") -> dict[str, Any]:
+    displays = list_linux_displays()
+    t = (display_target or "auto").strip().lower()
+    if t and t != "auto":
+        for d in displays:
+            if str(d["id"]).lower() == t or str(d["index"]) == t or str(d.get("output", "")).lower() == t:
+                return d
+    for d in displays:
+        if d.get("active"):
+            return d
+    for d in displays:
+        if d.get("primary"):
+            return d
+    return displays[0]
 
 
 def get_linux_primary_bounds() -> tuple[int, int, int, int]:
@@ -231,7 +370,15 @@ def normalize_linux_keys(keys: list[str]) -> list[str]:
     return out
 
 
-def _encode_pil_to_frame(im: Image.Image, *, max_edge: int, jpeg_quality: int, seq: int) -> ScreenFrame:
+def _encode_pil_to_frame(
+    im: Image.Image,
+    *,
+    max_edge: int,
+    jpeg_quality: int,
+    seq: int,
+    display_bounds: tuple[int, int, int, int] | None = None,
+    display_id: str | int | None = None,
+) -> ScreenFrame:
     rgb = im.convert("RGB")
     w, h = rgb.size
     if max(w, h) > max_edge:
@@ -239,7 +386,21 @@ def _encode_pil_to_frame(im: Image.Image, *, max_edge: int, jpeg_quality: int, s
         rgb = rgb.resize((max(1, int(round(w * scale))), max(1, int(round(h * scale)))), Image.Resampling.LANCZOS)
     buf = io.BytesIO()
     rgb.save(buf, format="JPEG", quality=jpeg_quality)
-    return ScreenFrame(jpeg_bytes=buf.getvalue(), width=rgb.width, height=rgb.height, seq=seq)
+    return ScreenFrame(
+        jpeg_bytes=buf.getvalue(),
+        width=rgb.width,
+        height=rgb.height,
+        seq=seq,
+        display_bounds=display_bounds,
+        display_id=display_id,
+    )
+
+
+def _crop_linux_full_desktop(full_im: Image.Image, dbounds: tuple[int, int, int, int]) -> Image.Image:
+    lx, ty, w, h = dbounds
+    if lx >= 0 and ty >= 0 and full_im.width >= lx + w and full_im.height >= ty + h and (full_im.width > w or full_im.height > h):
+        return full_im.crop((lx, ty, lx + w, ty + h))
+    return full_im
 
 
 def capture_linux_screen(
@@ -247,18 +408,23 @@ def capture_linux_screen(
     max_edge: int = 1280,
     jpeg_quality: int = 65,
     seq: int = 0,
+    display_target: str = "auto",
 ) -> ScreenFrame:
-    """Capture primary Linux desktop screen across X11, Wayland, and Xvfb."""
+    """Capture selected or cursor-active Linux desktop monitor across X11, Wayland, and Xvfb."""
+    mon_info = resolve_linux_display(display_target)
+    dbounds = (int(mon_info["left"]), int(mon_info["top"]), max(1, int(mon_info["width"])), max(1, int(mon_info["height"])))
+    did = str(mon_info["id"])
+
     # 1. Fast XShm capture via `mss` if installed (works on X11 & XWayland & Xvfb)
     if os.environ.get("DISPLAY") and detect_linux_session_type() != "wayland":
         try:
             import mss  # type: ignore[import-not-found]
 
             with mss.mss() as sct:
-                mon = sct.monitors[1] if len(sct.monitors) >= 2 else sct.monitors[0]
-                shot = sct.grab(mon)
+                region = {"left": dbounds[0], "top": dbounds[1], "width": dbounds[2], "height": dbounds[3]}
+                shot = sct.grab(region)
                 im = Image.frombytes("RGB", shot.size, shot.rgb)
-                return _encode_pil_to_frame(im, max_edge=max_edge, jpeg_quality=jpeg_quality, seq=seq)
+                return _encode_pil_to_frame(im, max_edge=max_edge, jpeg_quality=jpeg_quality, seq=seq, display_bounds=dbounds, display_id=did)
         except Exception:
             pass
 
@@ -268,7 +434,8 @@ def capture_linux_screen(
 
         im = ImageGrab.grab()
         if im and im.width > 0 and im.height > 0:
-            return _encode_pil_to_frame(im, max_edge=max_edge, jpeg_quality=jpeg_quality, seq=seq)
+            im = _crop_linux_full_desktop(im, dbounds)
+            return _encode_pil_to_frame(im, max_edge=max_edge, jpeg_quality=jpeg_quality, seq=seq, display_bounds=dbounds, display_id=did)
     except Exception:
         pass
 
@@ -279,6 +446,9 @@ def capture_linux_screen(
         candidates: list[list[str]] = []
         if detect_linux_session_type() == "wayland":
             if shutil.which("grim"):
+                out_name = str(mon_info.get("output") or "")
+                if out_name and not out_name.startswith("X11-"):
+                    candidates.append(["grim", "-o", out_name, str(tmp_path)])
                 candidates.append(["grim", str(tmp_path)])
             if shutil.which("gnome-screenshot"):
                 candidates.append(["gnome-screenshot", "-f", str(tmp_path)])
@@ -297,7 +467,8 @@ def capture_linux_screen(
                 res = subprocess.run(cmd, capture_output=True, text=True, timeout=3.5)
                 if res.returncode == 0 and tmp_path.is_file() and tmp_path.stat().st_size > 0:
                     with Image.open(tmp_path) as im:
-                        return _encode_pil_to_frame(im, max_edge=max_edge, jpeg_quality=jpeg_quality, seq=seq)
+                        cropped = _crop_linux_full_desktop(im, dbounds)
+                        return _encode_pil_to_frame(cropped, max_edge=max_edge, jpeg_quality=jpeg_quality, seq=seq, display_bounds=dbounds, display_id=did)
                 last_err = (res.stderr or res.stdout or f"{cmd[0]} rc={res.returncode}").strip()
             except Exception as exc:
                 last_err = str(exc)
@@ -547,10 +718,13 @@ class LinuxExecutor:
         self,
         *,
         coord_space: str = "pixel",
+        display_target: str = "auto",
         bounds_provider: Callable[[], tuple[int, int, int, int]] | None = None,
         runner: Callable[[list[str], bytes | None], subprocess.CompletedProcess[bytes]] | None = None,
     ) -> None:
         self.coord_space = coord_space
+        self.display_target = display_target
+        self._custom_bounds_provider = bounds_provider is not None
         self._bounds_provider = bounds_provider or get_linux_primary_bounds
         self._runner = runner
         self._xtest: _XTestFallback | None = None
@@ -581,11 +755,18 @@ class LinuxExecutor:
         return bool(shutil.which(name))
 
     def _map_xy(self, x: float, y: float, frame: ScreenFrame | None) -> tuple[int, int]:
+        if frame is not None and frame.display_bounds is not None:
+            bounds = frame.display_bounds
+        elif self._custom_bounds_provider:
+            bounds = self._bounds_provider()
+        else:
+            mon = resolve_linux_display(self.display_target)
+            bounds = (int(mon["left"]), int(mon["top"]), max(1, int(mon["width"])), max(1, int(mon["height"])))
         return coords_to_linux_screen(
             x,
             y,
             frame=frame,
-            bounds=self._bounds_provider(),
+            bounds=bounds,
             coord_space=self.coord_space,
         )
 

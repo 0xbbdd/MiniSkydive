@@ -668,6 +668,21 @@ def get_windows_primary_bounds() -> tuple[int, int, int, int]:
 
 def get_windows_virtual_bounds() -> tuple[int, int, int, int]:
     """Return `(vx, vy, vw, vh)` across the entire Windows virtual desktop."""
+    sim_raw = os.environ.get("MINISKYDIVE_SIM_DISPLAYS", "").strip()
+    if sim_raw:
+        try:
+            import json as _json
+
+            mons = _json.loads(sim_raw)
+            if isinstance(mons, list) and mons:
+                min_x = min(int(m["left"]) for m in mons)
+                min_y = min(int(m["top"]) for m in mons)
+                max_x = max(int(m["left"]) + int(m["width"]) for m in mons)
+                max_y = max(int(m["top"]) + int(m["height"]) for m in mons)
+                if max_x > min_x and max_y > min_y:
+                    return (min_x, min_y, max_x - min_x, max_y - min_y)
+        except Exception:
+            pass
     if sys.platform != "win32":
         return (0, 0, 1920, 1080)
     enable_windows_dpi_awareness()
@@ -679,6 +694,176 @@ def get_windows_virtual_bounds() -> tuple[int, int, int, int]:
     if vw <= 0 or vh <= 0:
         return get_windows_primary_bounds()
     return (vx, vy, vw, vh)
+
+
+class _RECT(ctypes.Structure):
+    _fields_ = [
+        ("left", ctypes.c_long),
+        ("top", ctypes.c_long),
+        ("right", ctypes.c_long),
+        ("bottom", ctypes.c_long),
+    ]
+
+
+class _MONITORINFOEXW(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", ctypes.c_uint32),
+        ("rcMonitor", _RECT),
+        ("rcWork", _RECT),
+        ("dwFlags", ctypes.c_uint32),
+        ("szDevice", ctypes.c_wchar * 32),
+    ]
+
+
+def _get_windows_cursor_pos() -> tuple[int, int] | None:
+    sim_cur = os.environ.get("MINISKYDIVE_SIM_CURSOR", "").strip()
+    if "," in sim_cur:
+        try:
+            cx, cy = (int(p.strip()) for p in sim_cur.split(",", 1))
+            return (cx, cy)
+        except Exception:
+            pass
+    if sys.platform != "win32":
+        return None
+    try:
+        pt = _POINT(0, 0)
+        if ctypes.windll.user32.GetCursorPos(ctypes.byref(pt)):  # type: ignore[attr-defined]
+            return (int(pt.x), int(pt.y))
+    except Exception:
+        pass
+    return None
+
+
+def list_windows_displays() -> list[dict[str, Any]]:
+    """Enumerate all connected Windows monitors with virtual-desktop coordinates (supports negative origins)."""
+    cursor = _get_windows_cursor_pos()
+    raw_list: list[dict[str, Any]] = []
+
+    sim_raw = os.environ.get("MINISKYDIVE_SIM_DISPLAYS", "").strip()
+    if sim_raw:
+        try:
+            import json as _json
+
+            parsed = _json.loads(sim_raw)
+            if isinstance(parsed, list):
+                for idx, item in enumerate(parsed, start=1):
+                    lx, ty = int(item["left"]), int(item["top"])
+                    w, h = max(1, int(item["width"])), max(1, int(item["height"]))
+                    is_pri = bool(item.get("primary", lx == 0 and ty == 0))
+                    raw_list.append(
+                        {
+                            "id": str(item.get("id") or idx),
+                            "index": idx,
+                            "left": lx,
+                            "top": ty,
+                            "width": w,
+                            "height": h,
+                            "primary": is_pri,
+                            "device": str(item.get("device") or f"DISPLAY{idx}"),
+                        }
+                    )
+        except Exception:
+            raw_list = []
+
+    if not raw_list and sys.platform == "win32":
+        enable_windows_dpi_awareness()
+        user32 = getattr(ctypes.windll, "user32", None)  # type: ignore[attr-defined]
+        if user32 is not None and hasattr(user32, "EnumDisplayMonitors") and hasattr(user32, "GetMonitorInfoW"):
+            try:
+                collected: list[dict[str, Any]] = []
+                cb_type = ctypes.WINFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(_RECT), ctypes.c_void_p)  # type: ignore[attr-defined]
+
+                def _on_mon(hmon: int, _hdc: int, _lprect: Any, _lparam: int) -> int:
+                    mi = _MONITORINFOEXW()
+                    mi.cbSize = ctypes.sizeof(_MONITORINFOEXW)
+                    if user32.GetMonitorInfoW(ctypes.c_void_p(hmon), ctypes.byref(mi)):
+                        lx = int(mi.rcMonitor.left)
+                        ty = int(mi.rcMonitor.top)
+                        w = max(1, int(mi.rcMonitor.right - mi.rcMonitor.left))
+                        h = max(1, int(mi.rcMonitor.bottom - mi.rcMonitor.top))
+                        is_pri = bool(mi.dwFlags & 1)
+                        collected.append(
+                            {
+                                "left": lx,
+                                "top": ty,
+                                "width": w,
+                                "height": h,
+                                "primary": is_pri,
+                                "device": str(mi.szDevice or "").strip(),
+                            }
+                        )
+                    return 1
+
+                cb = cb_type(_on_mon)
+                user32.EnumDisplayMonitors(None, None, cb, 0)
+                # Sort primary first, then left-to-right, top-to-bottom for deterministic Display 1, 2, ...
+                collected.sort(key=lambda m: (0 if m["primary"] else 1, m["left"], m["top"]))
+                for idx, item in enumerate(collected, start=1):
+                    raw_list.append({"id": str(idx), "index": idx, **item})
+            except Exception:
+                raw_list = []
+
+    if not raw_list:
+        try:
+            import mss  # type: ignore[import-not-found]
+
+            with mss.mss() as sct:
+                for idx, m in enumerate(sct.monitors[1:], start=1):
+                    lx, ty = int(m["left"]), int(m["top"])
+                    w, h = max(1, int(m["width"])), max(1, int(m["height"]))
+                    raw_list.append(
+                        {
+                            "id": str(idx),
+                            "index": idx,
+                            "left": lx,
+                            "top": ty,
+                            "width": w,
+                            "height": h,
+                            "primary": (lx == 0 and ty == 0) or idx == 1,
+                            "device": f"DISPLAY{idx}",
+                        }
+                    )
+        except Exception:
+            pass
+
+    if not raw_list:
+        ox, oy, pw, ph = get_windows_primary_bounds()
+        raw_list = [{"id": "1", "index": 1, "left": ox, "top": oy, "width": pw, "height": ph, "primary": True, "device": "DISPLAY1"}]
+
+    out: list[dict[str, Any]] = []
+    any_active = False
+    for m in raw_list:
+        lx, ty, w, h = m["left"], m["top"], m["width"], m["height"]
+        is_act = bool(cursor is not None and lx <= cursor[0] < lx + w and ty <= cursor[1] < ty + h)
+        if is_act:
+            any_active = True
+        label = f"Display {m['index']}" + (" (Primary)" if m["primary"] else "") + f" · {w}×{h} @ ({lx},{ty})"
+        out.append({**m, "name": label, "active": is_act})
+    if not any_active and out:
+        for m in out:
+            if m["primary"]:
+                m["active"] = True
+                break
+        else:
+            out[0]["active"] = True
+    return out
+
+
+def resolve_windows_display(display_target: str = "auto") -> dict[str, Any]:
+    """Resolve `display_target` (`'auto'` cursor-active monitor, 1-based index `'1'`/`'2'`, or device name)."""
+    displays = list_windows_displays()
+    t = (display_target or "auto").strip().lower()
+    if t and t != "auto":
+        for d in displays:
+            if str(d["id"]).lower() == t or str(d["index"]) == t or str(d.get("device", "")).lower().endswith(t):
+                return d
+    for d in displays:
+        if d.get("active"):
+            return d
+    for d in displays:
+        if d.get("primary"):
+            return d
+    return displays[0]
 
 
 def check_windows_permissions() -> dict[str, Any]:
@@ -708,25 +893,38 @@ def recent_synthetic_esc(window_s: float = 0.20) -> bool:
     return (time.monotonic() - _LAST_SYNTHETIC_ESC_AT) <= window_s
 
 
-def capture_windows_screen(*, max_edge: int = 1280, jpeg_quality: int = 65, seq: int = 0) -> ScreenFrame:
-    """Capture the primary Windows display via `mss` (if installed) or native Win32 GDI `BitBlt`."""
+def capture_windows_screen(
+    *,
+    max_edge: int = 1280,
+    jpeg_quality: int = 65,
+    seq: int = 0,
+    display_target: str = "auto",
+) -> ScreenFrame:
+    """Capture the selected or cursor-active Windows display via `mss` or native Win32 GDI `BitBlt`."""
     if sys.platform != "win32" and os.environ.get("MINISKYDIVE_ALLOW_MSS_SIM") != "1":
         raise RuntimeError("capture_windows_screen is only available on Windows")
     enable_windows_dpi_awareness()
+
+    mon_info = resolve_windows_display(display_target)
+    mon_left = int(mon_info["left"])
+    mon_top = int(mon_info["top"])
+    w = max(1, int(mon_info["width"]))
+    h = max(1, int(mon_info["height"]))
+    dbounds = (mon_left, mon_top, w, h)
+    did = str(mon_info["id"])
 
     rgb: Image.Image | None = None
     try:
         import mss  # type: ignore[import-not-found]
 
         with mss.mss() as sct:
-            mon = sct.monitors[1] if len(sct.monitors) > 1 else sct.monitors[0]
-            raw = sct.grab(mon)
+            region = {"left": mon_left, "top": mon_top, "width": w, "height": h}
+            raw = sct.grab(region)
             rgb = Image.frombytes("RGB", raw.size, raw.bgra, "raw", "BGRX")
     except Exception:
         rgb = None
 
     if rgb is None:
-        _, _, w, h = get_windows_primary_bounds()
         user32 = ctypes.windll.user32  # type: ignore[attr-defined]
         gdi32 = ctypes.windll.gdi32  # type: ignore[attr-defined]
         hdc_screen = user32.GetDC(0)
@@ -756,7 +954,7 @@ def capture_windows_screen(*, max_edge: int = 1280, jpeg_quality: int = 65, seq:
             raise RuntimeError("Win32 CreateDIBSection failed")
         old_obj = gdi32.SelectObject(hdc_mem, hbmp)
         try:
-            ok = gdi32.BitBlt(hdc_mem, 0, 0, w, h, hdc_screen, 0, 0, SRCCOPY | CAPTUREBLT)
+            ok = gdi32.BitBlt(hdc_mem, 0, 0, w, h, hdc_screen, mon_left, mon_top, SRCCOPY | CAPTUREBLT)
             if not ok:
                 raise RuntimeError("Win32 BitBlt failed")
             buf_bytes = ctypes.string_at(bits_ptr.value, w * h * 4)
@@ -779,7 +977,14 @@ def capture_windows_screen(*, max_edge: int = 1280, jpeg_quality: int = 65, seq:
 
     out_buf = io.BytesIO()
     rgb.save(out_buf, format="JPEG", quality=max(20, min(95, int(jpeg_quality))), optimize=True)
-    return ScreenFrame(jpeg_bytes=out_buf.getvalue(), width=out_w, height=out_h, seq=seq)
+    return ScreenFrame(
+        jpeg_bytes=out_buf.getvalue(),
+        width=out_w,
+        height=out_h,
+        seq=seq,
+        display_bounds=dbounds,
+        display_id=did,
+    )
 
 
 def map_windows_coords(
@@ -868,11 +1073,12 @@ def _find_windows_shortcut(name: str) -> str | None:
 
 
 class WindowsExecutor:
-    """Real Windows 10/11 desktop executor via Win32 `SendInput`."""
+    """Real Windows 10/11 desktop executor via Win32 `SendInput` (multi-monitor & negative-origin safe)."""
 
-    def __init__(self, *, app_open_wait_ms: int = 200, coord_space: str = "pixel") -> None:
+    def __init__(self, *, app_open_wait_ms: int = 200, coord_space: str = "pixel", display_target: str = "auto") -> None:
         self.app_open_wait_ms = app_open_wait_ms
         self.coord_space = coord_space
+        self.display_target = display_target
 
     def _send_inputs(self, items: list[_INPUT]) -> None:
         if not items or sys.platform != "win32":
@@ -949,10 +1155,21 @@ class WindowsExecutor:
         ax, ay = normalize_to_win32_absolute(px, py, get_windows_virtual_bounds())
         self._send_inputs([self._mouse_input(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, ax, ay)])
 
+    def _resolve_target_bounds(self, frame: ScreenFrame | None) -> tuple[int, int, int, int]:
+        if frame is not None and frame.display_bounds is not None:
+            return frame.display_bounds
+        target = (self.display_target or "auto").strip()
+        mon = resolve_windows_display(target)
+        return (int(mon["left"]), int(mon["top"]), int(mon["width"]), int(mon["height"]))
+
+    def _map_xy(self, rx: Any, ry: Any, frame: ScreenFrame | None) -> tuple[int, int]:
+        pbounds = self._resolve_target_bounds(frame)
+        return map_windows_coords(rx, ry, frame=frame, primary_bounds=pbounds, coord_space=self.coord_space)
+
     def _exec_win32_sync(self, cmd: ActionCommand, frame: ScreenFrame | None) -> None:
         enable_windows_dpi_awareness()
         verb = cmd.verb.lower()
-        pbounds = get_windows_primary_bounds()
+        pbounds = self._resolve_target_bounds(frame)
         vbounds = get_windows_virtual_bounds()
 
         def _pt(rx: Any, ry: Any) -> tuple[int, int]:

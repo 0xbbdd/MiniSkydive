@@ -86,28 +86,82 @@ struct SettingsWindowView: View {
 
             Section("Speech Recognition") {
                 Picker("Engine", selection: $vm.asrMode) {
-                    Text("Local").tag("local")
-                    Text("Custom API").tag("http")
+                    Text("Local (On-Device)").tag("local")
+                    Text("Custom / Self-Hosted API").tag("http")
                 }
                 .pickerStyle(.segmented)
 
                 if vm.asrMode == "local" {
-                    Text("On-device speech recognition — works offline with no API key required.")
-                        .font(.callout)
+                    Picker("Local ASR Model", selection: Binding(
+                        get: { vm.asrLocalProfile },
+                        set: { vm.selectLocalASRProfile($0) }
+                    )) {
+                        if vm.asrLocalProfiles.isEmpty {
+                            Text("SenseVoice-Small int8 (Bundled Default)").tag("sensevoice-small")
+                            Text("Paraformer-zh-en int8 (High-Accuracy Chinese)").tag("paraformer-zh")
+                            Text("Whisper-Small int8 (English & 99 Languages)").tag("whisper-small")
+                        } else {
+                            ForEach(vm.asrLocalProfiles) { prof in
+                                let suffix = prof.installed ? " ✓" : (prof.downloading ? " (Downloading…)" : " (~\(prof.approxMB) MB)")
+                                Text(prof.title + suffix).tag(prof.id)
+                            }
+                        }
+                    }
+                    Text("SenseVoice-Small is bundled offline. Selecting Paraformer or Whisper downloads once to local cache and hot-switches automatically.")
+                        .font(.caption)
                         .foregroundStyle(.secondary)
                 } else {
+                    HStack {
+                        Button("Use Self-Hosted Qwen3-ASR-1.7B Preset") {
+                            vm.asrEndpoint = "http://127.0.0.1:8001/v1/audio/transcriptions"
+                            vm.asrModel = "Qwen/Qwen3-ASR-1.7B"
+                        }
+                        .font(.caption)
+                        Spacer()
+                    }
                     TextField("ASR Endpoint", text: $vm.asrEndpoint)
                         .font(.system(.body, design: .monospaced))
                     TextField("ASR Model", text: $vm.asrModel)
                         .font(.system(.body, design: .monospaced))
                     HStack {
                         SecureField(
-                            vm.hasSavedASRToken ? "Saved (enter to replace)" : "API Key",
+                            vm.hasSavedASRToken ? "Saved (enter to replace)" : "API Key (optional for local GPU)",
                             text: $vm.asrTokenInput
                         )
                         .font(.system(.body, design: .monospaced))
                         if vm.hasSavedASRToken {
                             Button("Clear") { vm.applyConfig(clearASRToken: true) }
+                        }
+                    }
+                }
+            }
+
+            Section("Voice Output (TTS · Auto Barge-in)") {
+                Toggle("Speak assistant replies aloud", isOn: $vm.ttsEnabled)
+                if vm.ttsEnabled {
+                    Picker("Voice Engine", selection: $vm.ttsMode) {
+                        Text("System Native (0 MB)").tag("native")
+                        Text("Custom TTS API (/v1/audio/speech)").tag("http")
+                    }
+                    .pickerStyle(.segmented)
+                    if vm.ttsMode == "http" {
+                        TextField("TTS Endpoint", text: $vm.ttsEndpoint)
+                            .font(.system(.body, design: .monospaced))
+                        HStack {
+                            TextField("TTS Model", text: $vm.ttsModel)
+                                .font(.system(.body, design: .monospaced))
+                            TextField("Voice ID", text: $vm.ttsVoice)
+                                .font(.system(.body, design: .monospaced))
+                        }
+                        HStack {
+                            SecureField(
+                                vm.hasSavedTTSToken ? "Saved (enter to replace)" : "API Key (optional)",
+                                text: $vm.ttsTokenInput
+                            )
+                            .font(.system(.body, design: .monospaced))
+                            if vm.hasSavedTTSToken {
+                                Button("Clear") { vm.applyConfig(clearTTSToken: true) }
+                            }
                         }
                     }
                 }
@@ -152,6 +206,22 @@ struct SettingsWindowView: View {
                     Text("Android Phone (ADB)").tag("android")
                 }
                 .pickerStyle(.segmented)
+
+                if vm.deviceTarget != "android" {
+                    HStack {
+                        Picker("Target Display", selection: Binding(
+                            get: { vm.displayTarget },
+                            set: { vm.applyDisplayTarget($0) }
+                        )) {
+                            ForEach(vm.availableDisplays) { disp in
+                                Text(disp.name).tag(disp.id)
+                            }
+                        }
+                        Button("Refresh") {
+                            Task { await vm.refreshAvailableDisplays() }
+                        }
+                    }
+                }
 
                 if vm.deviceTarget == "android" {
                     HStack {

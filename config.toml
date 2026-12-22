@@ -47,18 +47,31 @@ partial_interval_ms = 250
 
 [asr]
 # Built-in on-device SenseVoice-Small int8 (`local`, ~20ms streaming, zero API key needed)
-# Switch to `http` (or toggle in App UI) anytime to use a remote OpenAI-compatible ASR API with its own key.
+# Local profiles: "sensevoice-small" (bundled) | "paraformer-zh" (high-accuracy zh/en) | "whisper-small" (multilingual/en)
+# Switch to `http` anytime to use self-hosted Qwen3-ASR-1.7B or a remote OpenAI-compatible ASR API.
 mode = "local"  # local | http | ws | auto | mock
+local_profile = "sensevoice-small"
 endpoint = "https://api.siliconflow.cn/v1/audio/transcriptions"
 model = "FunAudioLLM/SenseVoiceSmall"
 api_key_env = "SKYDIVE_ASR_TOKEN"
 language = ""
+
+[tts]
+# Optional voice reply output (`native` = zero-size OS TTS, `http` = OpenAI-compatible /v1/audio/speech)
+enabled = false
+mode = "native"  # native | http
+endpoint = "http://127.0.0.1:8002/v1/audio/speech"
+model = "tts-1"
+voice = "alloy"
+rate = 1.0
+api_key_env = "SKYDIVE_TTS_TOKEN"
 
 [agent]
 max_steps_per_task = 36
 fast_burst_max_steps = 12
 reflect_mode = "always"  # "always" (verify EVERY real user task with slow model) | "smart"
 coord_space = "pixel"
+display_target = "auto"  # "auto" (follow active cursor/window screen) | monitor ID ("1", "2", ...)
 dry_run = false
 post_action_settle_ms = 180
 post_action_fresh_timeout_ms = 400
