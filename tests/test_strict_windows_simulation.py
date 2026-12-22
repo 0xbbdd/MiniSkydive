@@ -623,3 +623,299 @@ def test_windows_settings_persistence_ime_sanitize_and_diff_mask(tmp_path: Path,
     content_changed = base.copy()
     content_changed[4:16, 10:35] = 220  # real desktop app window change
     assert mod._compute_masked_screen_diff(base, content_changed) > 0.10
+
+
+def test_ascii_token_position42_sanitization_and_windows_hidpi_layout(monkeypatch: Any) -> None:
+    from skydive_agent.config import LLMConfig, sanitize_api_token
+    from skydive_agent.llm.client import UnifiedDualModeLLM
+
+    # 1. Exact reproduction of `'ascii' codec can't encode character '\xdf' in position 42`:
+    #    "Bearer " (7 chars) + "sk-" + 32 hex chars (35 chars) => index 42 is trailing '\xdf' ('ß' from Option+S)!
+    dirty_key = "sk-" + ("a" * 32) + "\xdf\xa0"
+    assert sanitize_api_token(dirty_key) == "sk-" + ("a" * 32)
+    assert miniskydive_win._clean_ascii_field(dirty_key) == "sk-" + ("a" * 32)
+
+    cfg = LLMConfig(base_url="https://api.example.com/v1\xdf", model="vlm-fast\xdf", api_key_value=dirty_key)
+    client = UnifiedDualModeLLM(cfg, session_id="sess_1\xdf")
+    hdrs = client._headers()
+    for k, v in hdrs.items():
+        k.encode("ascii")
+        v.encode("ascii")
+    assert hdrs["Authorization"] == "Bearer sk-" + ("a" * 32)
+    assert client._endpoint() == "https://api.example.com/v1/chat/completions"
+    asyncio.run(client.aclose())
+
+    # 2. High-DPI (175% = 168 DPI on 2560x1600 laptop) Floating Bar & Settings Dialog unclipped layout + button order
+    monkeypatch.setattr(miniskydive_win, "get_windows_primary_bounds", lambda: (0, 0, 2560, 1600))
+    right_packed_order: list[str] = []
+    geometries: dict[str, str] = {}
+
+    class HiDpiTk(_RecordingTk):
+        def __init__(self) -> None:
+            super().__init__()
+            orig_tk = self.Tk
+            orig_top = self.Toplevel
+            orig_frame = self.Frame
+            orig_btn = self.Button
+
+            class Root(orig_tk):  # type: ignore[valid-type,misc]
+                def winfo_fpixels(self, _spec: str) -> float:
+                    return 168.0  # 175% Windows scaling
+
+                def geometry(self, g: str) -> None:
+                    geometries["bar"] = g
+
+            class BarFrame(orig_frame):  # type: ignore[valid-type,misc]
+                def winfo_reqwidth(self) -> int:
+                    return 620
+
+                def winfo_reqheight(self) -> int:
+                    return 74
+
+            class Dlg(orig_top):  # type: ignore[valid-type,misc]
+                def winfo_reqwidth(self) -> int:
+                    return 860
+
+                def winfo_reqheight(self) -> int:
+                    return 690
+
+                def geometry(self, g: str) -> None:
+                    geometries["dlg"] = g
+
+            class Btn(orig_btn):  # type: ignore[valid-type,misc]
+                def pack(self, **kw: Any) -> None:
+                    super().pack(**kw)
+                    if kw.get("side") == "right" and "text" in self.kw:
+                        right_packed_order.append(str(self.kw["text"]))
+
+            self.Tk = Root
+            self.Frame = BarFrame
+            self.Toplevel = Dlg
+            self.Button = Btn
+
+    hidpi_tk = HiDpiTk()
+    wc = miniskydive_win.MiniSkydiveWindowsClient("ws://127.0.0.1:8790/v1/session", tk_module=hidpi_tk)
+    assert wc.dpi_scale == 1.75
+    # Outside-in right-pack order MUST put '✕' at far right, then '⚙', then '🎙 Mic ON'
+    assert right_packed_order[:3] == ["✕", "⚙", "🎙 Mic ON"]
+
+    bar_wh = geometries["bar"].split("+")[0]
+    bar_w, bar_h = (int(x) for x in bar_wh.split("x"))
+    assert bar_w >= 1100 and bar_h >= 82, f"High-DPI floating bar still clipped: {geometries['bar']}"
+
+    wc._open_settings_dialog()
+    dlg_wh = geometries["dlg"].split("+")[0]
+    dlg_w, dlg_h = (int(x) for x in dlg_wh.split("x"))
+    assert dlg_w >= 880 and dlg_h >= 710, f"High-DPI settings dialog still clipped at 500x430: {geometries['dlg']}"
+
+
+def test_windows_uipi_integrity_precheck_and_admin_relaunch(monkeypatch: Any) -> None:
+    """Issue #19: Medium-integrity MiniSkydive must detect High-integrity windows (e.g. QQGame.exe) BEFORE SendInput."""
+    fake = _FakeWin32Env(1280, 800)
+    monkeypatch.setattr(win_mod, "sys", SimpleNamespace(platform="win32", executable="C:\\MiniSkydive\\MiniSkydive.exe", argv=[]))
+    monkeypatch.setattr(ctypes, "windll", fake.windll, raising=False)
+    win_mod._DPI_INITIALIZED = False
+
+    # Wire WindowFromPoint, GetAncestor, GetWindowThreadProcessId, GetWindowTextW, GetForegroundWindow
+    win_state: dict[str, Any] = {
+        "self_rid": win_mod.SECURITY_MANDATORY_MEDIUM_RID,
+        "self_uiaccess": False,
+        "hit_hwnd": 1001,
+        "root_hwnd": 1000,
+        "pids": {1001: 4242, 1000: 4242},
+        "rids": {4242: (win_mod.SECURITY_MANDATORY_HIGH_RID, False, 0, "QQGame.exe")},
+        "titles": {1001: "QQ游戏大厅", 1000: "QQ游戏大厅"},
+        "shell_calls": [],
+    }
+
+    def _wfp(_pt: Any) -> int:
+        return int(win_state["hit_hwnd"])
+
+    def _anc(_hwnd: int, _flags: int) -> int:
+        return int(win_state["root_hwnd"])
+
+    def _fg() -> int:
+        return int(win_state["root_hwnd"])
+
+    def _wtpid(hwnd: int, pid_ptr: Any) -> int:
+        p = ctypes.cast(pid_ptr, ctypes.POINTER(ctypes.c_uint32))
+        p[0] = int(win_state["pids"].get(hwnd, 0))
+        return 1
+
+    def _wtext(hwnd: int, buf: Any, _n: int) -> int:
+        t = str(win_state["titles"].get(hwnd, ""))
+        buf.value = t
+        return len(t)
+
+    fake.windll.user32.WindowFromPoint = _wfp
+    fake.windll.user32.GetAncestor = _anc
+    fake.windll.user32.GetForegroundWindow = _fg
+    fake.windll.user32.GetWindowThreadProcessId = _wtpid
+    fake.windll.user32.GetWindowTextW = _wtext
+
+    class _Shell32:
+        def ShellExecuteW(self, hwnd: Any, op: str, file: str, params: str, directory: Any, show: int) -> int:
+            win_state["shell_calls"].append((op, file, params, show))
+            return 42
+
+    fake.windll.shell32 = _Shell32()
+
+    def _fake_integrity(pid: int | None = None) -> tuple[int | None, bool, int, str]:
+        if pid is None:
+            return (win_state["self_rid"], win_state["self_uiaccess"], 0, "MiniSkydive.exe")
+        return win_state["rids"].get(pid, (win_mod.SECURITY_MANDATORY_MEDIUM_RID, False, 0, "calc.exe"))
+
+    monkeypatch.setattr(win_mod, "get_process_integrity_info", _fake_integrity)
+
+    ex = WindowsExecutor(app_open_wait_ms=0, coord_space="pixel")
+    frame = ScreenFrame(jpeg_bytes=b"x", width=1280, height=800, seq=1)
+
+    # 1. Medium (8192) -> High (12288) QQGame.exe: MUST block BEFORE SendInput (0 inputs sent!)
+    fake.sent_inputs.clear()
+    res_blocked = asyncio.run(ex.execute(parse_action_line("click 640 527 left"), frame))  # type: ignore[arg-type]
+    assert res_blocked.ok is False
+    assert res_blocked.error and "Windows UIPI blocked" in res_blocked.error
+    assert "QQGame.exe" in res_blocked.error and "12288" in res_blocked.error
+    assert len(fake.sent_inputs) == 0, "SendInput must NOT be called when UIPI pre-check blocks!"
+
+    # 2. ACCESS_DENIED (5) when opening elevated process token: MUST also block cleanly!
+    win_state["rids"][4242] = (None, False, win_mod.ERROR_ACCESS_DENIED, "QQGame.exe")
+    res_denied = asyncio.run(ex.execute(parse_action_line('type "hello"'), frame))  # type: ignore[arg-type]
+    assert res_denied.ok is False and res_denied.error and "Windows UIPI blocked" in res_denied.error
+    assert len(fake.sent_inputs) == 0
+
+    # 3. Medium (8192) -> Medium (8192) Calculator: MUST allow and call SendInput!
+    win_state["rids"][4242] = (win_mod.SECURITY_MANDATORY_MEDIUM_RID, False, 0, "CalculatorApp.exe")
+    res_ok = asyncio.run(ex.execute(parse_action_line("click 640 527 left"), frame))  # type: ignore[arg-type]
+    assert res_ok.ok is True and len(fake.sent_inputs) > 0
+
+    # 4. Elevated MiniSkydive (High / 12288) -> High (12288) QQGame.exe: MUST allow!
+    fake.sent_inputs.clear()
+    win_state["self_rid"] = win_mod.SECURITY_MANDATORY_HIGH_RID
+    win_state["rids"][4242] = (win_mod.SECURITY_MANDATORY_HIGH_RID, False, 0, "QQGame.exe")
+    assert win_mod.is_windows_admin_or_high_integrity() is True
+    res_elev = asyncio.run(ex.execute(parse_action_line("click 640 527 left"), frame))  # type: ignore[arg-type]
+    assert res_elev.ok is True and len(fake.sent_inputs) > 0
+
+    # 5. Optional UAC elevation helper invokes ShellExecuteW(..., "runas", ...)
+    assert win_mod.relaunch_windows_as_admin() is True
+    assert win_state["shell_calls"] and win_state["shell_calls"][0][0] == "runas"
+
+
+def test_issue24_uipi_64bit_handle_prototypes_and_integrity_query(monkeypatch):
+    """Issue #24: Ensure 64-bit HANDLE/HWND/PSID ctypes prototypes avoid truncation and propagate Win32 errors."""
+    import os
+    import skydive_agent.actions.windows_executor as win_mod
+
+    # 1. Verify _configure_uipi_dll_prototypes declares explicit 64-bit safe pointer restype/argtypes
+    class _FnStub:
+        argtypes: Any = None
+        restype: Any = None
+
+    class _DllStub:
+        def __init__(self, names: list[str]) -> None:
+            for n in names:
+                setattr(self, n, _FnStub())
+
+    k32_stub = _DllStub(["GetCurrentProcess", "OpenProcess", "CloseHandle", "QueryFullProcessImageNameW"])
+    a32_stub = _DllStub(["OpenProcessToken", "GetTokenInformation", "GetSidSubAuthorityCount", "GetSidSubAuthority"])
+    u32_stub = _DllStub(["WindowFromPoint", "GetForegroundWindow", "GetAncestor", "GetWindowThreadProcessId", "GetWindowTextW"])
+    s32_stub = _DllStub(["ShellExecuteW"])
+
+    win_mod._configure_uipi_dll_prototypes(k32_stub, a32_stub, u32_stub, s32_stub)
+    assert k32_stub.GetCurrentProcess.restype is ctypes.c_void_p
+    assert k32_stub.OpenProcess.restype is ctypes.c_void_p
+    assert k32_stub.CloseHandle.argtypes == [ctypes.c_void_p]
+    assert a32_stub.OpenProcessToken.argtypes[0] is ctypes.c_void_p
+    assert a32_stub.GetTokenInformation.argtypes[0] is ctypes.c_void_p
+    assert a32_stub.GetSidSubAuthorityCount.restype is ctypes.c_void_p
+    assert a32_stub.GetSidSubAuthority.restype is ctypes.c_void_p
+    assert u32_stub.WindowFromPoint.restype is ctypes.c_void_p
+    assert u32_stub.GetForegroundWindow.restype is ctypes.c_void_p
+    assert u32_stub.GetAncestor.restype is ctypes.c_void_p
+    assert s32_stub.ShellExecuteW.restype is ctypes.c_void_p
+
+    # 2. Simulate 64-bit handles (> 0xFFFFFFFF) + SID lookup + PID 0 -> ERROR_INVALID_PARAMETER (87)
+    PSEUDO_CURRENT_PROC = 0xFFFFFFFFFFFFFFFF
+    HIGH_64BIT_PROC = 0x00007FF800001234
+    HIGH_64BIT_TOK = 0x00007FF800005678
+    FAKE_SID = ctypes.c_uint64(0x11223344)
+    FAKE_SID_PTR = ctypes.addressof(FAKE_SID)
+    SUB_AUTH_CNT = ctypes.c_ubyte(1)
+    SUB_AUTH_RID = ctypes.c_uint32(win_mod.SECURITY_MANDATORY_MEDIUM_RID)
+    state = {"last_err": 0, "closed": []}
+
+    class _FakeKernel32:
+        def GetCurrentProcess(self) -> int:
+            return PSEUDO_CURRENT_PROC
+
+        def OpenProcess(self, _access: int, _inherit: bool, pid: int) -> int:
+            if pid == 0:
+                state["last_err"] = 87  # ERROR_INVALID_PARAMETER
+                return 0
+            state["last_err"] = 0
+            return HIGH_64BIT_PROC
+
+        def QueryFullProcessImageNameW(self, hproc: int, _flags: int, buf: Any, buf_len: Any) -> int:
+            assert hproc in (PSEUDO_CURRENT_PROC, HIGH_64BIT_PROC)
+            path = r"C:\Python312\python.exe"
+            buf.value = path
+            buf_len._obj.value = len(path)
+            return 1
+
+        def CloseHandle(self, h: int) -> int:
+            state["closed"].append(h)
+            return 1
+
+        def GetLastError(self) -> int:
+            return state["last_err"]
+
+    class _FakeAdvapi32:
+        def OpenProcessToken(self, hproc: int, _access: int, out_tok: Any) -> int:
+            if hproc not in (PSEUDO_CURRENT_PROC, HIGH_64BIT_PROC):
+                state["last_err"] = 6  # ERROR_INVALID_HANDLE
+                return 0
+            out_tok._obj.value = HIGH_64BIT_TOK
+            return 1
+
+        def GetTokenInformation(self, htok: int, info_class: int, buf: Any, length: int, needed: Any) -> int:
+            assert htok == HIGH_64BIT_TOK
+            if info_class == win_mod.TOKEN_INFORMATION_INTEGRITY_LEVEL:
+                size = ctypes.sizeof(win_mod._TOKEN_MANDATORY_LABEL)
+                needed._obj.value = size
+                if buf is None or length < size:
+                    state["last_err"] = 122  # ERROR_INSUFFICIENT_BUFFER
+                    return 0
+                lbl = win_mod._TOKEN_MANDATORY_LABEL()
+                lbl.Label.Sid = FAKE_SID_PTR
+                ctypes.memmove(buf, ctypes.byref(lbl), size)
+                return 1
+            if info_class == win_mod.TOKEN_INFORMATION_UIACCESS:
+                buf._obj.value = 0
+                return 1
+            return 0
+
+        def GetSidSubAuthorityCount(self, sid_ptr: int) -> int:
+            assert sid_ptr == FAKE_SID_PTR
+            return ctypes.addressof(SUB_AUTH_CNT)
+
+        def GetSidSubAuthority(self, sid_ptr: int, idx: int) -> int:
+            assert sid_ptr == FAKE_SID_PTR and idx == 0
+            return ctypes.addressof(SUB_AUTH_RID)
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(win_mod, "_get_uipi_dlls", lambda: (_FakeKernel32(), _FakeAdvapi32(), None, None, False))
+
+    info_self = win_mod.get_process_integrity_info(None)
+    info_pid = win_mod.get_process_integrity_info(os.getpid())
+    info_zero = win_mod.get_process_integrity_info(0)
+
+    assert info_self == (win_mod.SECURITY_MANDATORY_MEDIUM_RID, False, 0, "python.exe")
+    assert info_pid == info_self
+    assert info_zero == (None, False, 87, "")
+    assert HIGH_64BIT_TOK in state["closed"]
+    assert HIGH_64BIT_PROC in state["closed"]
+    assert PSEUDO_CURRENT_PROC not in state["closed"]
+
+
+
