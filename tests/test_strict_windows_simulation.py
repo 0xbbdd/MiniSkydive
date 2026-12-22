@@ -802,3 +802,120 @@ def test_windows_uipi_integrity_precheck_and_admin_relaunch(monkeypatch: Any) ->
     assert win_state["shell_calls"] and win_state["shell_calls"][0][0] == "runas"
 
 
+def test_issue24_uipi_64bit_handle_prototypes_and_integrity_query(monkeypatch):
+    """Issue #24: Ensure 64-bit HANDLE/HWND/PSID ctypes prototypes avoid truncation and propagate Win32 errors."""
+    import os
+    import skydive_agent.actions.windows_executor as win_mod
+
+    # 1. Verify _configure_uipi_dll_prototypes declares explicit 64-bit safe pointer restype/argtypes
+    class _FnStub:
+        argtypes: Any = None
+        restype: Any = None
+
+    class _DllStub:
+        def __init__(self, names: list[str]) -> None:
+            for n in names:
+                setattr(self, n, _FnStub())
+
+    k32_stub = _DllStub(["GetCurrentProcess", "OpenProcess", "CloseHandle", "QueryFullProcessImageNameW"])
+    a32_stub = _DllStub(["OpenProcessToken", "GetTokenInformation", "GetSidSubAuthorityCount", "GetSidSubAuthority"])
+    u32_stub = _DllStub(["WindowFromPoint", "GetForegroundWindow", "GetAncestor", "GetWindowThreadProcessId", "GetWindowTextW"])
+    s32_stub = _DllStub(["ShellExecuteW"])
+
+    win_mod._configure_uipi_dll_prototypes(k32_stub, a32_stub, u32_stub, s32_stub)
+    assert k32_stub.GetCurrentProcess.restype is ctypes.c_void_p
+    assert k32_stub.OpenProcess.restype is ctypes.c_void_p
+    assert k32_stub.CloseHandle.argtypes == [ctypes.c_void_p]
+    assert a32_stub.OpenProcessToken.argtypes[0] is ctypes.c_void_p
+    assert a32_stub.GetTokenInformation.argtypes[0] is ctypes.c_void_p
+    assert a32_stub.GetSidSubAuthorityCount.restype is ctypes.c_void_p
+    assert a32_stub.GetSidSubAuthority.restype is ctypes.c_void_p
+    assert u32_stub.WindowFromPoint.restype is ctypes.c_void_p
+    assert u32_stub.GetForegroundWindow.restype is ctypes.c_void_p
+    assert u32_stub.GetAncestor.restype is ctypes.c_void_p
+    assert s32_stub.ShellExecuteW.restype is ctypes.c_void_p
+
+    # 2. Simulate 64-bit handles (> 0xFFFFFFFF) + SID lookup + PID 0 -> ERROR_INVALID_PARAMETER (87)
+    PSEUDO_CURRENT_PROC = 0xFFFFFFFFFFFFFFFF
+    HIGH_64BIT_PROC = 0x00007FF800001234
+    HIGH_64BIT_TOK = 0x00007FF800005678
+    FAKE_SID = ctypes.c_uint64(0x11223344)
+    FAKE_SID_PTR = ctypes.addressof(FAKE_SID)
+    SUB_AUTH_CNT = ctypes.c_ubyte(1)
+    SUB_AUTH_RID = ctypes.c_uint32(win_mod.SECURITY_MANDATORY_MEDIUM_RID)
+    state = {"last_err": 0, "closed": []}
+
+    class _FakeKernel32:
+        def GetCurrentProcess(self) -> int:
+            return PSEUDO_CURRENT_PROC
+
+        def OpenProcess(self, _access: int, _inherit: bool, pid: int) -> int:
+            if pid == 0:
+                state["last_err"] = 87  # ERROR_INVALID_PARAMETER
+                return 0
+            state["last_err"] = 0
+            return HIGH_64BIT_PROC
+
+        def QueryFullProcessImageNameW(self, hproc: int, _flags: int, buf: Any, buf_len: Any) -> int:
+            assert hproc in (PSEUDO_CURRENT_PROC, HIGH_64BIT_PROC)
+            path = r"C:\Python312\python.exe"
+            buf.value = path
+            buf_len._obj.value = len(path)
+            return 1
+
+        def CloseHandle(self, h: int) -> int:
+            state["closed"].append(h)
+            return 1
+
+        def GetLastError(self) -> int:
+            return state["last_err"]
+
+    class _FakeAdvapi32:
+        def OpenProcessToken(self, hproc: int, _access: int, out_tok: Any) -> int:
+            if hproc not in (PSEUDO_CURRENT_PROC, HIGH_64BIT_PROC):
+                state["last_err"] = 6  # ERROR_INVALID_HANDLE
+                return 0
+            out_tok._obj.value = HIGH_64BIT_TOK
+            return 1
+
+        def GetTokenInformation(self, htok: int, info_class: int, buf: Any, length: int, needed: Any) -> int:
+            assert htok == HIGH_64BIT_TOK
+            if info_class == win_mod.TOKEN_INFORMATION_INTEGRITY_LEVEL:
+                size = ctypes.sizeof(win_mod._TOKEN_MANDATORY_LABEL)
+                needed._obj.value = size
+                if buf is None or length < size:
+                    state["last_err"] = 122  # ERROR_INSUFFICIENT_BUFFER
+                    return 0
+                lbl = win_mod._TOKEN_MANDATORY_LABEL()
+                lbl.Label.Sid = FAKE_SID_PTR
+                ctypes.memmove(buf, ctypes.byref(lbl), size)
+                return 1
+            if info_class == win_mod.TOKEN_INFORMATION_UIACCESS:
+                buf._obj.value = 0
+                return 1
+            return 0
+
+        def GetSidSubAuthorityCount(self, sid_ptr: int) -> int:
+            assert sid_ptr == FAKE_SID_PTR
+            return ctypes.addressof(SUB_AUTH_CNT)
+
+        def GetSidSubAuthority(self, sid_ptr: int, idx: int) -> int:
+            assert sid_ptr == FAKE_SID_PTR and idx == 0
+            return ctypes.addressof(SUB_AUTH_RID)
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(win_mod, "_get_uipi_dlls", lambda: (_FakeKernel32(), _FakeAdvapi32(), None, None, False))
+
+    info_self = win_mod.get_process_integrity_info(None)
+    info_pid = win_mod.get_process_integrity_info(os.getpid())
+    info_zero = win_mod.get_process_integrity_info(0)
+
+    assert info_self == (win_mod.SECURITY_MANDATORY_MEDIUM_RID, False, 0, "python.exe")
+    assert info_pid == info_self
+    assert info_zero == (None, False, 87, "")
+    assert HIGH_64BIT_TOK in state["closed"]
+    assert HIGH_64BIT_PROC in state["closed"]
+    assert PSEUDO_CURRENT_PROC not in state["closed"]
+
+
+

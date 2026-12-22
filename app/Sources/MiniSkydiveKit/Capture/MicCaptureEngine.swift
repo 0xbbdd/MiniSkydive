@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreAudio
 import Foundation
 
 /// Clean-room AVAudioEngine microphone streamer outputting 24 kHz mono PCM16 chunks
@@ -27,6 +28,7 @@ public final class MicCaptureEngine {
     private var recentRouteChangeTimestamps: [TimeInterval] = []
     private var restartGeneration: UInt64 = 0
     private var isRestartScheduled: Bool = false
+    private let defaultInputDeviceAvailable: () -> Bool
     private let lock = NSLock()
 
     public var isRestarting: Bool {
@@ -35,7 +37,55 @@ public final class MicCaptureEngine {
         return isRestartScheduled
     }
 
-    public init() {
+    /// Query CoreAudio for a valid system default audio input device with at least one input channel.
+    /// Prevents uncatchable ObjC NSExceptions in `AVAudioIONode.setVoiceProcessingEnabled(true)`
+    /// (`AUInterfaceBaseV3: _auv3 != nil`) on Macs without a default microphone (e.g. Mac mini, Issue #27).
+    public static func systemHasDefaultAudioInputDevice() -> Bool {
+        var deviceID = AudioDeviceID(kAudioObjectUnknown)
+        var dataSize = UInt32(MemoryLayout<AudioDeviceID>.size)
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultInputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        let status = AudioObjectGetPropertyData(
+            AudioObjectID(kAudioObjectSystemObject),
+            &addr,
+            0,
+            nil,
+            &dataSize,
+            &deviceID
+        )
+        guard status == noErr, deviceID != kAudioObjectUnknown else {
+            return false
+        }
+
+        // Also confirm the default input device exposes at least one input channel.
+        var streamAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyStreamConfiguration,
+            mScope: kAudioDevicePropertyScopeInput,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var streamSize: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(deviceID, &streamAddr, 0, nil, &streamSize) == noErr,
+              streamSize > 0 else {
+            return false
+        }
+        let rawBuf = UnsafeMutableRawPointer.allocate(
+            byteCount: Int(streamSize),
+            alignment: MemoryLayout<AudioBufferList>.alignment
+        )
+        defer { rawBuf.deallocate() }
+        guard AudioObjectGetPropertyData(deviceID, &streamAddr, 0, nil, &streamSize, rawBuf) == noErr else {
+            return false
+        }
+        let bufferList = UnsafeMutableAudioBufferListPointer(rawBuf.assumingMemoryBound(to: AudioBufferList.self))
+        let totalInputChannels = bufferList.reduce(0) { $0 + Int($1.mNumberChannels) }
+        return totalInputChannels > 0
+    }
+
+    public init(defaultInputDeviceAvailable: @escaping () -> Bool = MicCaptureEngine.systemHasDefaultAudioInputDevice) {
+        self.defaultInputDeviceAvailable = defaultInputDeviceAvailable
         self.targetFormat = AVAudioFormat(
             commonFormat: .pcmFormatInt16,
             sampleRate: 24_000,
@@ -54,6 +104,14 @@ public final class MicCaptureEngine {
         lock.lock()
         if isRunning {
             lock.unlock()
+            return
+        }
+
+        guard defaultInputDeviceAvailable() else {
+            isRunning = false
+            lock.unlock()
+            NSLog("MiniSkydive: No default audio input device available; skipping microphone capture")
+            onError?("No default microphone input device found — voice input disabled (check System Settings → Sound → Input)")
             return
         }
 
@@ -107,6 +165,14 @@ public final class MicCaptureEngine {
             configChangeObserver = nil
         }
         isRestartScheduled = false
+        guard defaultInputDeviceAvailable() else {
+            if engine.isRunning {
+                engine.stop()
+            }
+            isRunning = false
+            return false
+        }
+
         let inputNode = engine.inputNode
         inputNode.removeTap(onBus: 0)
         if engine.isRunning {
@@ -132,6 +198,16 @@ public final class MicCaptureEngine {
         self.consecutiveZeroBuffers = 0
         self.isDeliveringZeroSilence = false
 
+        // Guard against missing/disconnected input device before invoking VoiceProcessingIO or installTap,
+        // both of which can raise an uncatchable ObjC NSException when hardware format is 0 Hz / 0 ch (Issue #27).
+        let rawInputFmt = inputNode.inputFormat(forBus: 0)
+        guard rawInputFmt.sampleRate > 0 && rawInputFmt.channelCount > 0 else {
+            NSLog("MiniSkydive: Input node has invalid hardware format (%.0f Hz, %d ch); skipping engine start",
+                  rawInputFmt.sampleRate, rawInputFmt.channelCount)
+            isRunning = false
+            return false
+        }
+
         if useAEC {
             do {
                 try inputNode.setVoiceProcessingEnabled(true)
@@ -149,14 +225,17 @@ public final class MicCaptureEngine {
         }
 
         let hwFormat = inputNode.outputFormat(forBus: 0)
-        let tapFormat: AVAudioFormat? = (hwFormat.sampleRate > 0 && hwFormat.channelCount > 0) ? hwFormat : nil
-        if let tf = tapFormat {
-            configureConverter(for: tf)
+        guard hwFormat.sampleRate > 0 && hwFormat.channelCount > 0 else {
+            NSLog("MiniSkydive: Input node output format invalid after setup (%.0f Hz, %d ch); skipping tap",
+                  hwFormat.sampleRate, hwFormat.channelCount)
+            isRunning = false
+            return false
         }
+        configureConverter(for: hwFormat)
 
-        let tapBufferFrames = AVAudioFrameCount(max(512, Int((tapFormat?.sampleRate ?? 48_000) * 0.04)))
+        let tapBufferFrames = AVAudioFrameCount(max(512, Int(hwFormat.sampleRate * 0.04)))
         inputNode.removeTap(onBus: 0)
-        inputNode.installTap(onBus: 0, bufferSize: tapBufferFrames, format: tapFormat) { [weak self] buffer, _ in
+        inputNode.installTap(onBus: 0, bufferSize: tapBufferFrames, format: hwFormat) { [weak self] buffer, _ in
             self?.processInputBuffer(buffer)
         }
 

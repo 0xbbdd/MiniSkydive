@@ -289,10 +289,138 @@ def _integrity_label(rid: int | None) -> str:
     return f"Untrusted ({rid})"
 
 
-def _read_token_integrity_and_uiaccess(token_handle: int) -> tuple[int | None, bool, int]:
+_UIPI_DLL_CACHE: tuple[Any, Any, Any, Any] | None = None
+
+
+def _configure_uipi_dll_prototypes(kernel32: Any, advapi32: Any, user32: Any, shell32: Any) -> None:
+    """Declare explicit 64-bit safe argtypes/restype on private WinDLL instances (Issue #24)."""
+    if hasattr(kernel32, "GetCurrentProcess"):
+        kernel32.GetCurrentProcess.argtypes = []
+        kernel32.GetCurrentProcess.restype = ctypes.c_void_p
+    if hasattr(kernel32, "OpenProcess"):
+        kernel32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+        kernel32.OpenProcess.restype = ctypes.c_void_p
+    if hasattr(kernel32, "CloseHandle"):
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        kernel32.CloseHandle.restype = ctypes.c_int
+    if hasattr(kernel32, "QueryFullProcessImageNameW"):
+        kernel32.QueryFullProcessImageNameW.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_uint32,
+            ctypes.c_wchar_p,
+            ctypes.POINTER(ctypes.c_uint32),
+        ]
+        kernel32.QueryFullProcessImageNameW.restype = ctypes.c_int
+
+    if hasattr(advapi32, "OpenProcessToken"):
+        advapi32.OpenProcessToken.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_uint32,
+            ctypes.POINTER(ctypes.c_void_p),
+        ]
+        advapi32.OpenProcessToken.restype = ctypes.c_int
+    if hasattr(advapi32, "GetTokenInformation"):
+        advapi32.GetTokenInformation.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_uint32,
+            ctypes.c_void_p,
+            ctypes.c_uint32,
+            ctypes.POINTER(ctypes.c_uint32),
+        ]
+        advapi32.GetTokenInformation.restype = ctypes.c_int
+    if hasattr(advapi32, "GetSidSubAuthorityCount"):
+        advapi32.GetSidSubAuthorityCount.argtypes = [ctypes.c_void_p]
+        advapi32.GetSidSubAuthorityCount.restype = ctypes.c_void_p
+    if hasattr(advapi32, "GetSidSubAuthority"):
+        advapi32.GetSidSubAuthority.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        advapi32.GetSidSubAuthority.restype = ctypes.c_void_p
+
+    if hasattr(user32, "WindowFromPoint"):
+        user32.WindowFromPoint.argtypes = [_POINT]
+        user32.WindowFromPoint.restype = ctypes.c_void_p
+    if hasattr(user32, "GetForegroundWindow"):
+        user32.GetForegroundWindow.argtypes = []
+        user32.GetForegroundWindow.restype = ctypes.c_void_p
+    if hasattr(user32, "GetAncestor"):
+        user32.GetAncestor.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        user32.GetAncestor.restype = ctypes.c_void_p
+    if hasattr(user32, "GetWindowThreadProcessId"):
+        user32.GetWindowThreadProcessId.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
+        user32.GetWindowThreadProcessId.restype = ctypes.c_uint32
+    if hasattr(user32, "GetWindowTextW"):
+        user32.GetWindowTextW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_int]
+        user32.GetWindowTextW.restype = ctypes.c_int
+
+    if hasattr(shell32, "ShellExecuteW"):
+        shell32.ShellExecuteW.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_wchar_p,
+            ctypes.c_wchar_p,
+            ctypes.c_wchar_p,
+            ctypes.c_wchar_p,
+            ctypes.c_int,
+        ]
+        shell32.ShellExecuteW.restype = ctypes.c_void_p
+
+
+def _get_uipi_dlls() -> tuple[Any, Any, Any, Any, bool]:
+    """Return `(kernel32, advapi32, user32, shell32, use_ctypes_last_error)`.
+
+    On real Windows, lazily creates private `ctypes.WinDLL(..., use_last_error=True)`
+    instances with explicit 64-bit safe `argtypes`/`restype` so `HANDLE`/`HWND`/`PSID`
+    pointers are never truncated to 32-bit `c_int`. In unit tests where `ctypes.windll`
+    is monkeypatched to a fake object, transparently uses that fake object.
+    """
+    global _UIPI_DLL_CACHE
+    windll = getattr(ctypes, "windll", None)
+    win_dll_cls = getattr(ctypes, "WinDLL", None)
+    lib_loader_cls = getattr(ctypes, "LibraryLoader", None)
+    is_real_windll = (
+        win_dll_cls is not None
+        and lib_loader_cls is not None
+        and isinstance(windll, lib_loader_cls)
+    )
+    if is_real_windll:
+        if _UIPI_DLL_CACHE is None:
+            k32 = win_dll_cls("kernel32", use_last_error=True)
+            a32 = win_dll_cls("advapi32", use_last_error=True)
+            u32 = win_dll_cls("user32", use_last_error=True)
+            s32 = win_dll_cls("shell32", use_last_error=True)
+            _configure_uipi_dll_prototypes(k32, a32, u32, s32)
+            _UIPI_DLL_CACHE = (k32, a32, u32, s32)
+        k32, a32, u32, s32 = _UIPI_DLL_CACHE
+        return (k32, a32, u32, s32, True)
+
+    return (
+        getattr(windll, "kernel32", None),
+        getattr(windll, "advapi32", None),
+        getattr(windll, "user32", None),
+        getattr(windll, "shell32", None),
+        False,
+    )
+
+
+def _last_win32_error(kernel32: Any, use_ctypes_last_error: bool, default: int = 0) -> int:
+    if use_ctypes_last_error and hasattr(ctypes, "get_last_error"):
+        return int(ctypes.get_last_error())
+    if kernel32 is not None and hasattr(kernel32, "GetLastError"):
+        return int(kernel32.GetLastError())
+    return default
+
+
+def _read_token_integrity_and_uiaccess(
+    token_handle: int,
+    *,
+    kernel32: Any = None,
+    advapi32: Any = None,
+    use_ctypes_last_error: bool | None = None,
+) -> tuple[int | None, bool, int]:
     """Return `(integrity_rid, uiaccess, last_error)` for an open Win32 process token."""
-    advapi32 = getattr(ctypes.windll, "advapi32", None)  # type: ignore[attr-defined]
-    kernel32 = getattr(ctypes.windll, "kernel32", None)  # type: ignore[attr-defined]
+    if kernel32 is None or advapi32 is None or use_ctypes_last_error is None:
+        k32, a32, _, _, use_le = _get_uipi_dlls()
+        kernel32 = k32 if kernel32 is None else kernel32
+        advapi32 = a32 if advapi32 is None else advapi32
+        use_ctypes_last_error = use_le if use_ctypes_last_error is None else use_ctypes_last_error
     if advapi32 is None or kernel32 is None or not hasattr(advapi32, "GetTokenInformation"):
         return (None, False, 0)
 
@@ -314,8 +442,12 @@ def _read_token_integrity_and_uiaccess(token_handle: int) -> tuple[int | None, b
                         rid_ptr = advapi32.GetSidSubAuthority(sid_ptr, cnt - 1)
                         if rid_ptr:
                             rid = int(ctypes.cast(rid_ptr, ctypes.POINTER(ctypes.c_uint32)).contents.value)
+        else:
+            err = _last_win32_error(kernel32, use_ctypes_last_error, 0)
+            if err:
+                return (None, False, err)
     else:
-        err = int(kernel32.GetLastError()) if hasattr(kernel32, "GetLastError") else 0
+        err = _last_win32_error(kernel32, use_ctypes_last_error, 0)
         if err:
             return (None, False, err)
 
@@ -336,8 +468,7 @@ def get_process_integrity_info(pid: int | None = None) -> tuple[int | None, bool
     """Return `(integrity_rid, uiaccess, win32_err, exe_basename)` for `pid` (or current process when `pid is None`)."""
     if sys.platform != "win32":
         return (None, False, 0, "")
-    kernel32 = getattr(ctypes.windll, "kernel32", None)  # type: ignore[attr-defined]
-    advapi32 = getattr(ctypes.windll, "advapi32", None)  # type: ignore[attr-defined]
+    kernel32, advapi32, _, _, use_le = _get_uipi_dlls()
     if kernel32 is None or advapi32 is None:
         return (None, False, 0, "")
     if not all(hasattr(kernel32, fn) for fn in ("OpenProcess", "CloseHandle", "GetCurrentProcess")) or not hasattr(advapi32, "OpenProcessToken"):
@@ -349,7 +480,7 @@ def get_process_integrity_info(pid: int | None = None) -> tuple[int | None, bool
     else:
         hproc = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
         if not hproc:
-            err = int(kernel32.GetLastError()) if hasattr(kernel32, "GetLastError") else ERROR_ACCESS_DENIED
+            err = _last_win32_error(kernel32, use_le, ERROR_ACCESS_DENIED)
             return (None, False, err, "")
         close_proc = True
 
@@ -364,9 +495,14 @@ def get_process_integrity_info(pid: int | None = None) -> tuple[int | None, bool
                 if raw_path:
                     exe_name = raw_path.replace("\\", "/").rsplit("/", 1)[-1]
         if not advapi32.OpenProcessToken(hproc, TOKEN_QUERY, ctypes.byref(htok)):
-            err = int(kernel32.GetLastError()) if hasattr(kernel32, "GetLastError") else ERROR_ACCESS_DENIED
+            err = _last_win32_error(kernel32, use_le, ERROR_ACCESS_DENIED)
             return (None, False, err, exe_name)
-        rid, uiaccess, err = _read_token_integrity_and_uiaccess(htok.value)
+        rid, uiaccess, err = _read_token_integrity_and_uiaccess(
+            htok.value,
+            kernel32=kernel32,
+            advapi32=advapi32,
+            use_ctypes_last_error=use_le,
+        )
         return (rid, uiaccess, err, exe_name)
     finally:
         if htok.value:
@@ -389,13 +525,13 @@ def relaunch_windows_as_admin(executable: str | None = None, args: list[str] | N
     """Prompt Windows UAC (`ShellExecuteW(..., 'runas', ...)`) to relaunch MiniSkydive elevated."""
     if sys.platform != "win32":
         return False
-    shell32 = getattr(ctypes.windll, "shell32", None)  # type: ignore[attr-defined]
+    _, _, _, shell32, _ = _get_uipi_dlls()
     if shell32 is None or not hasattr(shell32, "ShellExecuteW"):
         return False
     exe = executable or sys.executable
     arg_list = list(sys.argv) if args is None else list(args)
     params = subprocess.list2cmdline(arg_list) if arg_list else ""
-    rc = int(shell32.ShellExecuteW(None, "runas", exe, params, None, 1))
+    rc = int(shell32.ShellExecuteW(None, "runas", exe, params, None, 1) or 0)
     return rc > 32
 
 
@@ -407,7 +543,7 @@ def check_windows_uipi_target(px: int | None = None, py: int | None = None) -> t
     """
     if sys.platform != "win32":
         return (True, "")
-    user32 = getattr(ctypes.windll, "user32", None)  # type: ignore[attr-defined]
+    _, _, user32, _, _ = _get_uipi_dlls()
     if user32 is None or not hasattr(user32, "GetWindowThreadProcessId"):
         return (True, "")
 
