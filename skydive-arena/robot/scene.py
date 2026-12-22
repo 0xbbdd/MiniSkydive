@@ -43,7 +43,7 @@ def _item_xml(i, it):
         f'friction="1.2 0.01 0.001" condim="4"/></body>')
 
 
-def _mjcf(items=(), *, bins=True) -> str:
+def _mjcf(items=()) -> str:
     env = 'contype="1" conaffinity="6"'
     grip = 'contype="4" conaffinity="11"'
     walls = []
@@ -55,8 +55,6 @@ def _mjcf(items=(), *, bins=True) -> str:
             f'<geom name="bin{i}_w" type="box" pos="{bx - h - t} {BIN_Y} {z}" size="{t} {h} {z}" {env}/>',
             f'<geom name="bin{i}_e" type="box" pos="{bx + h + t} {BIN_Y} {z}" size="{t} {h} {z}" {env}/>',
         ]
-    if not bins:
-        walls = []
     rx0, rx1 = REJECT_X
     rc, rh = (rx0 + rx1) / 2, (rx1 - rx0) / 2
     walls += [

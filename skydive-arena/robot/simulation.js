@@ -1,5 +1,5 @@
 // Serialized into a worker so a local file needs no fetch or HTTP origin.
-window.robotSimulation = function robotSimulation(mj, scene, shift) {
+window.robotSimulation = function robotSimulation(mj, scene) {
   const L = scene.layout, bins = 'ABC', pi = Math.PI;
   const bodyNames = ['link1','link2','link3','link4','link5','palm','fingerL','fingerR'];
   const clamp = (x, low, high) => Math.min(high, Math.max(low, x));
@@ -95,8 +95,8 @@ window.robotSimulation = function robotSimulation(mj, scene, shift) {
     constructor(task,voice){
       Object.assign(this,task);
       this.voice={...scene.voice,...voice};
-      const xml=(task.template||scene.xml).replace('@items@',this.items.map(({shape,color},i)=>
-        (shape==='bar'?scene.parts.box[i].replace('size="0.025 0.025 0.025"','size="0.022 0.052 0.025"'):scene.parts[shape][i]).replace(/rgba="[^"]+"/,'rgba="'+scene.colors[color].join(' ')+' 1"')
+      const xml=scene.xml.replace('@items@',this.items.map(({shape,color},i)=>
+        scene.parts[shape][i].replace(/rgba="[^"]+"/,'rgba="'+scene.colors[color].join(' ')+' 1"')
       ).join(''));
       const m=this.model=mj.MjModel.from_xml_string(xml);
       const d=this.data=new mj.MjData(m);
@@ -344,12 +344,11 @@ window.robotSimulation = function robotSimulation(mj, scene, shift) {
         held:this.held,flash:f?.started && !f.ended?f.item:null,where:this.where.slice()};
     }
   }
-  if(shift)return shift(Game,mj,scene);
   return async ({level,seed,voice})=>new Game(await plan(level,seed),voice);
 };
 
 // The animation frame rate never controls the number of physics substeps.
-window.robotThread = function robotThread(load, simulation, shift) {
+window.robotThread = function robotThread(load, simulation) {
   let game, timer, last, next, cursor=0, budget=0;
   function error(e){
     clearInterval(timer);
@@ -358,9 +357,7 @@ window.robotThread = function robotThread(load, simulation, shift) {
   function run(){
     try{
       const now=performance.now();
-      // Only the non-interactive demonstration runs faster. Keep every contact step.
-      const rate=game.phase==='demo' && game.demoIndex<game.demo.length ? 1.6 : 1;
-      budget=Math.min(budget+(now-last)*rate,100);
+      budget=Math.min(budget+now-last,100);
       last=now;
       while(budget>=10 && !game.report){game.tick();budget-=10}
       while(cursor<game.events.length)postMessage({t:'ev',ev:game.events[cursor++]});
@@ -379,7 +376,7 @@ window.robotThread = function robotThread(load, simulation, shift) {
     try{
       if(m.t==='start'){
         const mj=await load({locateFile:name=>name,wasmBinary:Uint8Array.from(atob(m.wasm),c=>c.charCodeAt(0))});
-        game=await simulation(mj,m.scene,shift)(m);
+        game=await simulation(mj,m.scene)(m);
         postMessage({t:'init',...game.info});
         postMessage({t:'s',...game.state()});
       }else if(m.t==='ready' && game && !timer){

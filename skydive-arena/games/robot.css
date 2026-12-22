@@ -33,13 +33,3 @@
 .rb-keys{position:absolute;z-index:3;left:0;bottom:0;width:720px;box-sizing:border-box;padding:7px 12px;background:#0f1a28d8;font-size:12.5px;color:#d3e0ee;text-align:center;pointer-events:none}
 .rb-guide{position:absolute;z-index:9;inset:0;background:#0f1a28;color:#cfdded;padding:80px;box-sizing:border-box;text-align:center;font-size:18px;line-height:1.65}
 .rb-guide:not([hidden]){display:grid;place-content:center}
-.rb-submit{font:700 13px system-ui;color:#151c26;background:#ffda82;cursor:pointer;border:0;border-radius:8px;padding:6px}
-.rb-submit:disabled{opacity:.46;cursor:default}
-.rb-count.rush{background:#a23823}
-.rb-side:has(.rb-submit){gap:5px;padding:8px 12px}
-.rb-side:has(.rb-submit) .rb-rules p{color:#edf3fb;line-height:1.32;font-size:13px;margin:0}
-.rb-side:has(.rb-submit) h4{color:#ffda82;margin-bottom:3px}
-.config:has(#robotControl) .chips{display:grid;grid-template-columns:repeat(5,1fr)}
-.config:has(#robotControl) .chips button{width:100%}
-.config:has(#robotControl) .lvtable td{padding:7px 4px}
-.config:has(#robotControl) .setup{gap:6px}
