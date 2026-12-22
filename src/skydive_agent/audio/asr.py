@@ -5,6 +5,7 @@ import asyncio
 import io
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -85,6 +86,19 @@ REMOTE_ASR_PRESETS: list[dict[str, str]] = [
 
 _DOWNLOAD_STATUS_LOCK = threading.Lock()
 _DOWNLOAD_STATUS: dict[str, dict[str, Any]] = {}
+_QWEN_ASR_PREFIX_RE = re.compile(r"^(?:language\s+[^<\r\n]{1,32})?<asr_text>", re.IGNORECASE)
+_ASR_SPECIAL_TAG_RE = re.compile(r"<\|[^|>]{1,24}\|>")
+
+
+def clean_asr_transcript(raw: str) -> str:
+    """Strip Qwen3-ASR (`language Chinese<asr_text>...`) and SenseVoice (`<|zh|><|NEUTRAL|>...`) metadata tags."""
+    if not raw:
+        return ""
+    s = _QWEN_ASR_PREFIX_RE.sub("", raw.strip())
+    if s.lower().endswith("</asr_text>"):
+        s = s[: -len("</asr_text>")]
+    s = _ASR_SPECIAL_TAG_RE.sub("", s)
+    return s.strip()
 
 
 def normalize_local_asr_profile(profile: str | None) -> str:
@@ -430,7 +444,7 @@ class LocalSenseVoiceASR:
             stream = rec.create_stream()
             stream.accept_waveform(rate, samples)
             rec.decode_stream(stream)
-            return str(stream.result.text or "").strip()
+            return clean_asr_transcript(str(stream.result.text or ""))
 
     async def prewarm(self) -> None:
         await asyncio.to_thread(self._ensure_loaded_sync)
@@ -487,7 +501,7 @@ class HttpFastASR:
             text = str(payload.get("text") or "").strip() if isinstance(payload, dict) else str(payload).strip()
         except Exception:
             text = resp.text.strip()
-        return ASREvent(text=text, is_final=True, elapsed_ms=elapsed_ms)
+        return ASREvent(text=clean_asr_transcript(text), is_final=True, elapsed_ms=elapsed_ms)
 
     async def aclose(self) -> None:
         if self._owns:
@@ -539,7 +553,7 @@ class WebSocketStreamingASR:
                     continue
                 if not isinstance(msg, dict):
                     continue
-                text = (msg.get("final") or msg.get("text") or msg.get("transcript") or msg.get("partial") or "").strip()
+                text = clean_asr_transcript(msg.get("final") or msg.get("text") or msg.get("transcript") or msg.get("partial") or "")
                 if not text:
                     continue
                 is_final = bool(msg.get("is_final") or msg.get("final") or msg.get("type") == "final")

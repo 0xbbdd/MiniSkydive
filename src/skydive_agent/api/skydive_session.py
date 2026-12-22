@@ -1415,6 +1415,25 @@ class SkydiveAppSession:
                     frame = self._app_frames_by_seq.pop(seq_num, None)
                     if frame is None and self.latest_app_seq == seq_num:
                         frame = self.latest_app_frame
+                    raw_b = d.get("display_bounds")
+                    if frame is not None and isinstance(raw_b, list) and len(raw_b) == 4:
+                        try:
+                            b_t = (int(raw_b[0]), int(raw_b[1]), int(raw_b[2]), int(raw_b[3]))
+                            frame = ScreenFrame(
+                                jpeg_bytes=frame.jpeg_bytes,
+                                width=frame.width,
+                                height=frame.height,
+                                seq=frame.seq,
+                                ts=frame.ts,
+                                mime_type=frame.mime_type,
+                                saved_path=frame.saved_path,
+                                display_bounds=b_t,
+                                display_id=self.display_id or frame.display_id,
+                            )
+                            if self.latest_app_seq == seq_num:
+                                self.latest_app_frame = frame
+                        except (TypeError, ValueError):
+                            pass
                 fut.set_result(frame)
             return
 

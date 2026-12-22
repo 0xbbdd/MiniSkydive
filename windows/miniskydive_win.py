@@ -1171,11 +1171,42 @@ class MiniSkydiveWindowsClient:
 
                     latest_sent_frame: dict[str, ScreenFrame | None] = {"frame": None}
 
+                    async def _upload_fresh_baseline() -> None:
+                        nonlocal seq
+                        try:
+                            frame = await asyncio.to_thread(
+                                capture_windows_screen,
+                                max_edge=self.max_edge,
+                                jpeg_quality=58,
+                                seq=seq + 1,
+                                display_target=self.display_target,
+                            )
+                        except Exception:
+                            return
+                        if frame.display_bounds is not None:
+                            self.ui_queue.put(("display_bounds", frame.display_bounds))
+                        seq += 1
+                        latest_sent_frame["frame"] = frame
+                        await ws.send(MEDIA_HEADER.pack(1, time.monotonic() - t0, seq) + frame.jpeg_bytes)
+                        await ws.send(json.dumps({
+                            "type": "media.frame.meta",
+                            "data": {
+                                "seq": seq,
+                                "display": int(frame.display_id) if str(frame.display_id or "").isdigit() else 1,
+                                "display_bounds": list(frame.display_bounds) if frame.display_bounds else [self.origin_x, self.origin_y, self.screen_w, self.screen_h],
+                                "width": frame.width,
+                                "height": frame.height,
+                                "change_ratio": 0.0,
+                            },
+                        }))
+
                     async def sender_loop() -> None:
                         assert self.out_queue is not None
                         while not self.stop_flag.is_set():
                             kind, payload = await self.out_queue.get()
                             if kind == "json":
+                                if isinstance(payload, dict) and payload.get("type") == "input.text.append":
+                                    await _upload_fresh_baseline()
                                 await ws.send(json.dumps(payload))
                             elif kind == "bytes":
                                 await ws.send(payload)
@@ -1379,6 +1410,9 @@ class MiniSkydiveWindowsClient:
                                 dt_val = str(d.get("display_target") or "auto").strip() or "auto"
                                 self.display_target = dt_val
                                 self.executor.display_target = dt_val
+                                latest_sent_frame["frame"] = None
+                                if self._live_state_event is not None:
+                                    self._live_state_event.set()
                             elif etype == "cursor.move":
                                 nx_val = d.get("nx")
                                 ny_val = d.get("ny")
@@ -1407,7 +1441,12 @@ class MiniSkydiveWindowsClient:
                                     await ws.send(MEDIA_HEADER.pack(1, time.monotonic() - t0, seq) + fresh.jpeg_bytes)
                                     await ws.send(json.dumps({
                                         "type": "media.frame.result",
-                                        "data": {"request_id": req_id, "ok": True, "seq": seq},
+                                        "data": {
+                                            "request_id": req_id,
+                                            "ok": True,
+                                            "seq": seq,
+                                            "display_bounds": list(fresh.display_bounds) if fresh.display_bounds else None,
+                                        },
                                     }))
                                 except Exception:
                                     await ws.send(json.dumps({

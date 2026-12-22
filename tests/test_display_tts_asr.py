@@ -43,6 +43,7 @@ from skydive_agent.audio.asr import (
     ASREvent,
     LOCAL_ASR_PROFILES,
     LocalSenseVoiceASR,
+    clean_asr_transcript,
     ensure_local_asr_profile_model,
     list_asr_model_profiles,
     normalize_local_asr_profile,
@@ -428,6 +429,11 @@ def test_asr_profile_dual_mirror_download_and_hotswap(tmp_path, monkeypatch):
     assert normalize_local_asr_profile("paraformer") == "paraformer-zh"
     assert normalize_local_asr_profile("whisper") == "whisper-small"
     assert normalize_local_asr_profile("unknown-xyz") == "sensevoice-small"
+    assert (
+        clean_asr_transcript("language Chinese<asr_text>请不要点击按钮，直接告诉我副屏上的构建编号是多少。</asr_text>")
+        == "请不要点击按钮，直接告诉我副屏上的构建编号是多少。"
+    )
+    assert clean_asr_transcript("<|zh|><|NEUTRAL|><|Speech|><|woitn|>打开副屏终端") == "打开副屏终端"
 
     fake_files = {
         "/broken/tokens.txt": (500, b"mirror down"),
