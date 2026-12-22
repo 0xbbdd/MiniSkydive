@@ -465,6 +465,7 @@ def test_strict_miniskydive_windows_client_live_websocket_e2e(tmp_path, monkeypa
     monkeypatch.setattr(win_mod, "sys", SimpleNamespace(platform="win32"))
     monkeypatch.setattr(esc_mod, "sys", SimpleNamespace(platform="win32"))
     monkeypatch.setattr(miniskydive_win, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
     monkeypatch.setattr(ctypes, "windll", fake_win.windll, raising=False)
     monkeypatch.setitem(sys.modules, "mss", None)
 
