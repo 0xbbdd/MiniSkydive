@@ -213,10 +213,16 @@ public final class MicCaptureEngine {
                 try inputNode.setVoiceProcessingEnabled(true)
                 inputNode.isVoiceProcessingBypassed = false
                 inputNode.isVoiceProcessingAGCEnabled = true
-                inputNode.voiceProcessingOtherAudioDuckingConfiguration = AVAudioVoiceProcessingOtherAudioDuckingConfiguration(
-                    enableAdvancedDucking: false,
-                    duckingLevel: .min
-                )
+#if swift(>=5.9)
+                if #available(macOS 14.0, *) {
+                    inputNode.voiceProcessingOtherAudioDuckingConfiguration = AVAudioVoiceProcessingOtherAudioDuckingConfiguration(
+                        enableAdvancedDucking: false,
+                        duckingLevel: .min
+                    )
+                }
+#endif
+                // Swift < 5.9 / macOS 13 lacks the macOS 14-only ducking configuration API;
+                // AEC voice processing itself stays enabled.
                 voiceProcessingActive = true
             } catch {
                 voiceProcessingActive = false

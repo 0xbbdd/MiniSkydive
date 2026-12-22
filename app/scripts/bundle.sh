@@ -36,7 +36,7 @@ else
   fi
   echo "==> Building MiniSkydiveApp with swiftc ($CONFIG, arch=$ARCH)"
   BIN="$stage"
-  target="${ARCH}-apple-macosx14.0"
+  target="${ARCH}-apple-macosx13.0"
   SDKROOT="$(xcrun --show-sdk-path)"
   # CLT can have a newer, incompatible beta SDK next to its supported SDK.
   # Use the toolchain's default symlink if xcrun selected that newer SDK.
