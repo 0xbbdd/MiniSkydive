@@ -492,6 +492,8 @@ def test_strict_miniskydive_windows_client_live_websocket_e2e(tmp_path, monkeypa
     cfg.agent.device_target = "windows"
     cfg.agent.dry_run = False
     cfg.agent.post_action_settle_ms = 0
+    cfg.agent.watch_max_edge = 1600
+    cfg.agent.jpeg_quality = 82
     llm = _WinClientScriptedLLM()
     rt = SkyDiveRuntime(cfg, llm=llm, asr=MockASR(), history=HistoryStore(tmp_path, session_id="win-live"))
     app = create_app(runtime=rt)
@@ -534,6 +536,8 @@ def test_strict_miniskydive_windows_client_live_websocket_e2e(tmp_path, monkeypa
 
         sessions = list(app.state.sessions._app_sessions.values())
         assert sessions and sessions[0].latest_app_frame is not None
+        assert win_client.max_edge == 1600, "Windows client must follow /v1/config capture.max_edge"
+        assert win_client.jpeg_quality == 82, "Windows client must follow /v1/config capture.jpeg_quality"
         assert sessions[0].live_on is True, "Windows client must auto-send live.start on connect so voice works immediately"
         assert "fresh_frame" in sessions[0].client_capabilities
 
