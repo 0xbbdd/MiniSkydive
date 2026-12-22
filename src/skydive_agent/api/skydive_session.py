@@ -349,7 +349,9 @@ class _SkydiveWireExecutor:
             return ActionResult(command=cmd, ok=True, elapsed_ms=(time.perf_counter() - t0) * 1000.0, simulated=False)
 
         if verb == "say":
-            text = str(cmd.args.get("text", "")).strip()
+            from ..audio.tts import clean_spoken_display_text
+
+            text = clean_spoken_display_text(str(cmd.args.get("text", "")))
             if text:
                 print(f"[SAY] {text}", flush=True)
                 self._session.mark_fast_said()

@@ -152,9 +152,9 @@ class ASRConfig:
 class TTSConfig:
     enabled: bool = False  # Speak assistant `say` replies aloud (barge-in cancellable)
     mode: str = "native"  # "native" (zero-size OS TTS) | "http" (OpenAI-compatible /v1/audio/speech)
-    endpoint: str = "http://127.0.0.1:8002/v1/audio/speech"
-    model: str = "tts-1"
-    voice: str = "alloy"
+    endpoint: str = ""
+    model: str = ""
+    voice: str = ""
     rate: float = 1.0  # 0.5..2.0 speech rate multiplier
     api_key_env: str = "SKYDIVE_TTS_TOKEN"
     api_key_value: str = ""

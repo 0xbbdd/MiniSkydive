@@ -250,6 +250,7 @@ def test_tts_text_cleaning_and_http_synthesis():
     assert "```" not in cleaned
     assert "https://" not in cleaned
     assert "副屏" in cleaned and "README.md" in cleaned and "文档" in cleaned
+    assert clean_tts_text('"你好！我是 MiniSkydive～"<tool_call>') == "你好！我是 MiniSkydive～"
     assert contains_cjk(cleaned) is True
     assert contains_cjk("Hello secondary monitor") is False
 

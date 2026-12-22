@@ -79,17 +79,17 @@ final class MiniSkydiveViewModel: ObservableObject {
     @Published var asrMode: String = "local" // "local" | "http"
     @Published var asrLocalProfile: String = "sensevoice-small"
     @Published var asrLocalProfiles: [LocalASRProfileInfo] = []
-    @Published var asrEndpoint: String = "https://api.siliconflow.cn/v1/audio/transcriptions"
-    @Published var asrModel: String = "FunAudioLLM/SenseVoiceSmall"
+    @Published var asrEndpoint: String = ""
+    @Published var asrModel: String = ""
     @Published var asrTokenInput: String = ""
     @Published var hasSavedASRToken: Bool = false
 
     // Voice output (TTS) + Multi-monitor display target
     @Published var ttsEnabled: Bool = false
     @Published var ttsMode: String = "native" // "native" | "http"
-    @Published var ttsEndpoint: String = "http://127.0.0.1:8002/v1/audio/speech"
-    @Published var ttsModel: String = "tts-1"
-    @Published var ttsVoice: String = "alloy"
+    @Published var ttsEndpoint: String = ""
+    @Published var ttsModel: String = ""
+    @Published var ttsVoice: String = ""
     @Published var ttsRate: Double = 1.0
     @Published var ttsTokenInput: String = ""
     @Published var hasSavedTTSToken: Bool = false
@@ -136,13 +136,13 @@ final class MiniSkydiveViewModel: ObservableObject {
         self.llmModel = defaults.string(forKey: "ms.saved.llmModel") ?? ""
         self.asrMode = defaults.string(forKey: "ms.saved.asrMode") ?? "local"
         self.asrLocalProfile = defaults.string(forKey: "ms.saved.asrLocalProfile") ?? "sensevoice-small"
-        self.asrEndpoint = defaults.string(forKey: "ms.saved.asrEndpoint") ?? "https://api.siliconflow.cn/v1/audio/transcriptions"
-        self.asrModel = defaults.string(forKey: "ms.saved.asrModel") ?? "FunAudioLLM/SenseVoiceSmall"
+        self.asrEndpoint = defaults.string(forKey: "ms.saved.asrEndpoint") ?? ""
+        self.asrModel = defaults.string(forKey: "ms.saved.asrModel") ?? ""
         self.ttsEnabled = defaults.bool(forKey: "ms.saved.ttsEnabled")
         self.ttsMode = defaults.string(forKey: "ms.saved.ttsMode") ?? "native"
-        self.ttsEndpoint = defaults.string(forKey: "ms.saved.ttsEndpoint") ?? "http://127.0.0.1:8002/v1/audio/speech"
-        self.ttsModel = defaults.string(forKey: "ms.saved.ttsModel") ?? "tts-1"
-        self.ttsVoice = defaults.string(forKey: "ms.saved.ttsVoice") ?? "alloy"
+        self.ttsEndpoint = defaults.string(forKey: "ms.saved.ttsEndpoint") ?? ""
+        self.ttsModel = defaults.string(forKey: "ms.saved.ttsModel") ?? ""
+        self.ttsVoice = defaults.string(forKey: "ms.saved.ttsVoice") ?? ""
         self.ttsRate = defaults.object(forKey: "ms.saved.ttsRate") == nil ? 1.0 : defaults.double(forKey: "ms.saved.ttsRate")
         self.displayTarget = defaults.string(forKey: "ms.saved.displayTarget") ?? "auto"
         self.hasSavedLLMToken = KeychainStore.load(account: llmKeyAccount) != nil

@@ -60,9 +60,9 @@ language = ""
 # Optional voice reply output (`native` = zero-size OS TTS, `http` = OpenAI-compatible /v1/audio/speech)
 enabled = false
 mode = "native"  # native | http
-endpoint = "http://127.0.0.1:8002/v1/audio/speech"
-model = "tts-1"
-voice = "alloy"
+endpoint = ""
+model = ""
+voice = ""
 rate = 1.0
 api_key_env = "SKYDIVE_TTS_TOKEN"
 

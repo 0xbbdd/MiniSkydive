@@ -29,14 +29,26 @@ _CODE_FENCE_RE = re.compile(r"```[\s\S]*?```")
 _INLINE_CODE_RE = re.compile(r"`([^`]+)`")
 _MD_LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]+\)")
 _URL_RE = re.compile(r"https?://\S+")
+_LLM_SPECIAL_TAG_RE = re.compile(r"</?(?:tool_call|tool_response|think|thought|im_start|im_end|asr_text)>|<\|[^|>]{1,24}\|>", re.IGNORECASE)
 _MULTI_SPACE_RE = re.compile(r"\s+")
 
 
-def clean_tts_text(raw: str, *, max_chars: int = 420) -> str:
-    """Clean markdown formatting, code fences, and raw URLs into natural spoken text."""
+def clean_spoken_display_text(raw: str) -> str:
+    """Strip stray LLM special/control tags (e.g. `<tool_call>`, `<|im_end|>`) and unwrap leftover outer quotes."""
     if not raw:
         return ""
-    s = _CODE_FENCE_RE.sub(" ", raw)
+    s = _LLM_SPECIAL_TAG_RE.sub("", raw).strip()
+    if len(s) >= 2 and ((s[0] == '"' and s[-1] == '"') or (s[0] == "'" and s[-1] == "'")):
+        s = s[1:-1].strip()
+    return s
+
+
+def clean_tts_text(raw: str, *, max_chars: int = 420) -> str:
+    """Clean markdown formatting, code fences, stray LLM tags, and raw URLs into natural spoken text."""
+    if not raw:
+        return ""
+    s = clean_spoken_display_text(raw)
+    s = _CODE_FENCE_RE.sub(" ", s)
     s = _MD_LINK_RE.sub(r"\1", s)
     s = _URL_RE.sub(" ", s)
     s = _INLINE_CODE_RE.sub(r"\1", s)

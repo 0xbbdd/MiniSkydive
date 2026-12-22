@@ -617,25 +617,30 @@ struct FloatingCompanionView: View {
             }
 
             if vm.asrMode == "local" {
-                HStack(spacing: 6) {
-                    Image(systemName: "waveform.circle.fill")
-                        .font(.system(size: 12))
-                        .foregroundStyle(MSDesign.emerald)
-                    Text("On-device speech recognition")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
+                HStack(spacing: 8) {
+                    Text("Model").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+                    Picker("", selection: Binding(
+                        get: { vm.asrLocalProfile },
+                        set: { vm.selectLocalASRProfile($0) }
+                    )) {
+                        Text("SenseVoice-Small (Default)").tag("sensevoice-small")
+                        Text("Paraformer-zh-en (High-Acc)").tag("paraformer-zh")
+                        Text("Whisper-Small (Multilingual)").tag("whisper-small")
+                    }
+                    .labelsHidden()
+                    .controlSize(.small)
                 }
             } else {
                 Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 6) {
                     GridRow {
                         Text("ASR URL").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
-                        TextField("https://api.siliconflow.cn/v1/audio/transcriptions", text: $vm.asrEndpoint)
+                        TextField("https://api.example.com/v1/audio/transcriptions", text: $vm.asrEndpoint)
                             .textFieldStyle(.roundedBorder)
                             .font(.system(size: 11.5, design: .monospaced))
                     }
                     GridRow {
                         Text("ASR Model").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
-                        TextField("FunAudioLLM/SenseVoiceSmall", text: $vm.asrModel)
+                        TextField("Model ID", text: $vm.asrModel)
                             .textFieldStyle(.roundedBorder)
                             .font(.system(size: 11.5, design: .monospaced))
                     }

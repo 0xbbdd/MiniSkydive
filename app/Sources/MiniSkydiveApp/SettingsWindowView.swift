@@ -111,21 +111,13 @@ struct SettingsWindowView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 } else {
-                    HStack {
-                        Button("Use Self-Hosted Qwen3-ASR-1.7B Preset") {
-                            vm.asrEndpoint = "http://127.0.0.1:8001/v1/audio/transcriptions"
-                            vm.asrModel = "Qwen/Qwen3-ASR-1.7B"
-                        }
-                        .font(.caption)
-                        Spacer()
-                    }
-                    TextField("ASR Endpoint", text: $vm.asrEndpoint)
+                    TextField("ASR Endpoint", text: $vm.asrEndpoint, prompt: Text("https://api.example.com/v1/audio/transcriptions"))
                         .font(.system(.body, design: .monospaced))
-                    TextField("ASR Model", text: $vm.asrModel)
+                    TextField("ASR Model", text: $vm.asrModel, prompt: Text("Model ID"))
                         .font(.system(.body, design: .monospaced))
                     HStack {
                         SecureField(
-                            vm.hasSavedASRToken ? "Saved (enter to replace)" : "API Key (optional for local GPU)",
+                            vm.hasSavedASRToken ? "Saved (enter to replace)" : "API Key (optional)",
                             text: $vm.asrTokenInput
                         )
                         .font(.system(.body, design: .monospaced))
@@ -145,12 +137,12 @@ struct SettingsWindowView: View {
                     }
                     .pickerStyle(.segmented)
                     if vm.ttsMode == "http" {
-                        TextField("TTS Endpoint", text: $vm.ttsEndpoint)
+                        TextField("TTS Endpoint", text: $vm.ttsEndpoint, prompt: Text("https://api.example.com/v1/audio/speech"))
                             .font(.system(.body, design: .monospaced))
                         HStack {
-                            TextField("TTS Model", text: $vm.ttsModel)
+                            TextField("TTS Model", text: $vm.ttsModel, prompt: Text("tts-1"))
                                 .font(.system(.body, design: .monospaced))
-                            TextField("Voice ID", text: $vm.ttsVoice)
+                            TextField("Voice ID", text: $vm.ttsVoice, prompt: Text("alloy"))
                                 .font(.system(.body, design: .monospaced))
                         }
                         HStack {

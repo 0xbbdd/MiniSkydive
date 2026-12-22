@@ -198,24 +198,8 @@ class MainActivity : AppCompatActivity() {
             visibility = View.GONE
             setPadding(0, dp(8), 0, 0)
         }
-        val presetRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(0, 0, 0, dp(6))
-        }
-        presetRow.addView(actionChip("预设: Qwen3-ASR 自托管") {
-            asrUrlField.setText("http://127.0.0.1:8001/v1/audio/transcriptions")
-            asrModelField.setText("Qwen/Qwen3-ASR-1.7B")
-        })
-        presetRow.addView(actionChip("预设: SiliconFlow") {
-            asrUrlField.setText("https://api.siliconflow.cn/v1/audio/transcriptions")
-            asrModelField.setText("FunAudioLLM/SenseVoiceSmall")
-        }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-            leftMargin = dp(8)
-        })
-        remoteAsrBox.addView(presetRow)
-
-        asrUrlField = inputBox("https://api.siliconflow.cn/v1/audio/transcriptions")
-        asrModelField = inputBox("FunAudioLLM/SenseVoiceSmall")
+        asrUrlField = inputBox("https://api.example.com/v1/audio/transcriptions")
+        asrModelField = inputBox("输入 ASR 模型名称")
         asrKeyField = inputBox("独立 ASR Key (留空则复用 LLM Key)", secret = true)
         remoteAsrBox.addView(labeledInputRow("ASR URL", asrUrlField))
         remoteAsrBox.addView(labeledInputRow("ASR Model", asrModelField))
