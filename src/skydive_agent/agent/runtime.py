@@ -1801,6 +1801,7 @@ class SkyDiveRuntime:
             result = {
                 "status": final_status,
                 "goal": goal,
+                "total_steps": step,
                 "history_file": str(self.history.history_path),
                 "steps": all_steps,
                 "last_reflection": self._last_reflection.model_dump() if self._last_reflection else None,
@@ -1818,6 +1819,7 @@ class SkyDiveRuntime:
             return {
                 "status": "error",
                 "goal": goal,
+                "total_steps": step,
                 "error": str(exc),
                 "history_file": str(self.history.history_path),
                 "steps": all_steps,
