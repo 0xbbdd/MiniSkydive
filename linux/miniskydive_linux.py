@@ -270,6 +270,7 @@ class MiniSkydiveLinuxClient:
             self.tk = tk_module
         self.ws_url = ws_url
         self.max_edge = max_edge
+        self.jpeg_quality = 58
         self.owns_backend = bool(owns_backend)
         saved = _load_saved_linux_settings()
         self.virtual_cursor_enabled = bool(saved.get("virtual_cursor", virtual_cursor))
@@ -936,6 +937,29 @@ class MiniSkydiveLinuxClient:
         except Exception:
             pass
 
+    def _sync_capture_config_from_backend(self) -> None:
+        """Apply backend `/v1/config` capture settings (`capture.max_edge` / `capture.jpeg_quality`)."""
+        http_base = self._http_base()
+        try:
+            with _NO_PROXY_OPENER.open(f"{http_base}/v1/config", timeout=2.0) as r:
+                cfg = json.loads(r.read())
+        except Exception as exc:
+            print(f"[LINUX-CAPTURE] config sync skipped: {exc}", flush=True)
+            return
+        cap = cfg.get("capture") if isinstance(cfg, dict) else None
+        if not isinstance(cap, dict):
+            return
+        try:
+            if cap.get("max_edge") is not None:
+                self.max_edge = max(640, min(3840, int(cap["max_edge"])))
+        except (TypeError, ValueError):
+            pass
+        try:
+            if cap.get("jpeg_quality") is not None:
+                self.jpeg_quality = max(30, min(95, int(cap["jpeg_quality"])))
+        except (TypeError, ValueError):
+            pass
+
     async def _network_main(self) -> None:
         import websockets
 
@@ -949,6 +973,7 @@ class MiniSkydiveLinuxClient:
         while not self.stop_flag.is_set():
             try:
                 await asyncio.to_thread(self._hydrate_saved_settings_to_backend)
+                await asyncio.to_thread(self._sync_capture_config_from_backend)
                 async with websockets.connect(self.ws_url, max_size=24 * 1024 * 1024) as ws:
                     self.ui_queue.put(("status", "Listening" if self.live_on else "Paused"))
                     await ws.send(
@@ -1013,7 +1038,7 @@ class MiniSkydiveLinuxClient:
                                 frame = await asyncio.to_thread(
                                     capture_linux_screen,
                                     max_edge=self.max_edge,
-                                    jpeg_quality=58,
+                                    jpeg_quality=self.jpeg_quality,
                                     seq=seq + 1,
                                 )
                             except Exception:
@@ -1174,7 +1199,7 @@ class MiniSkydiveLinuxClient:
                                     fresh = await asyncio.to_thread(
                                         capture_linux_screen,
                                         max_edge=self.max_edge,
-                                        jpeg_quality=58,
+                                        jpeg_quality=self.jpeg_quality,
                                         seq=seq,
                                     )
                                     latest_sent_frame["frame"] = fresh
