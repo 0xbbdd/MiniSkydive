@@ -8,6 +8,7 @@
     <a href="docs/linux.md"><img src="https://img.shields.io/badge/Linux-x86__64%20(.run)-f59e0b?style=flat-square&logo=linux&logoColor=white" alt="Linux App (.run)" /></a>
     <a href="https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-Android.apk"><img src="https://img.shields.io/badge/Phone-Android%20(.apk%20%2F%20ADB)-65a30d?style=flat-square&logo=android&logoColor=white" alt="Android Phone" /></a>
     <br />
+    <a href="docs/MiniSkydive_Technical_Report.pdf"><img src="https://img.shields.io/badge/Paper-Technical%20Report%20(.pdf)-b31b1b?style=flat-square&logo=arxiv&logoColor=white" alt="Technical Report (PDF)" /></a>
     <a href="plugin/skydive-computer-use"><img src="https://img.shields.io/badge/Plugin%20%26%20Skill-MCP%20%2F%20SKILL.md-7c3aed?style=flat-square" alt="MCP Plugin & Skill" /></a>
     <a href="skydive-arena"><img src="https://img.shields.io/badge/Benchmark-Skydive--Arena%20(13%20Tasks)-ea580c?style=flat-square" alt="Skydive-Arena Benchmark" /></a>
     <a href="#open-api-configuration-url-model--token"><img src="https://img.shields.io/badge/API-HTTP%20VLM%20%C2%B7%20OpenAI%20Realtime%20%C2%B7%20Gemini%20Live-334155?style=flat-square" alt="HTTP VLM & Realtime API" /></a>
@@ -21,7 +22,7 @@
 </div>
 
 <p align="center">
-  [<a href="https://miniskydive.github.io">🌐 Project Homepage</a>] &nbsp;|&nbsp; [<a href="skydive-arena">🏟️ Skydive-Arena Benchmark</a>] &nbsp;|&nbsp; [<a href="https://youtu.be/8TUHeB0NAtU">📽️ Demo Video (English)</a>] &nbsp;|&nbsp; [<a href="https://youtu.be/d3icdHYXgNI">📽️ 演示视频（中文）</a>]
+  [<a href="https://miniskydive.github.io">🌐 Project Homepage</a>] &nbsp;|&nbsp; [<a href="docs/MiniSkydive_Technical_Report.pdf">📄 Technical Report</a>] &nbsp;|&nbsp; [<a href="skydive-arena">🏟️ Skydive-Arena Benchmark</a>] &nbsp;|&nbsp; [<a href="https://youtu.be/8TUHeB0NAtU">📽️ Demo Video (English)</a>] &nbsp;|&nbsp; [<a href="https://youtu.be/d3icdHYXgNI">📽️ 演示视频（中文）</a>]
 </p>
 <p align="center">
   
@@ -257,7 +258,7 @@ Scan the group QR code with WeChat to join the MiniSkydive Discussion Group (val
 
 ## Citation
 
-If you find **MiniSkydive** or **Skydive-Arena** helpful in your research or applications, please consider citing:
+If you find **MiniSkydive** or **Skydive-Arena** helpful in your research or applications, please consider citing our [Technical Report](docs/MiniSkydive_Technical_Report.pdf):
 
 ```bibtex
 @article{nie2026miniskydive,
@@ -265,7 +266,7 @@ If you find **MiniSkydive** or **Skydive-Arena** helpful in your research or app
   author  = {Nie, Chang and Liu, Xiaoyu and Ji, Yuhao and Dong, Shaoqi and Du, Yuxuan and Fu, Chaoyou},
   journal = {Technical Report},
   year    = {2026},
-  url     = {https://github.com/MiG-NJU/MiniSkydive}
+  url     = {https://github.com/MiG-NJU/MiniSkydive/blob/main/docs/MiniSkydive_Technical_Report.pdf}
 }
 ```
 

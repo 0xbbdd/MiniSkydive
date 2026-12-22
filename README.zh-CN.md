@@ -8,6 +8,7 @@
     <a href="docs/linux.zh-CN.md"><img src="https://img.shields.io/badge/Linux-x86__64%20(.run)-f59e0b?style=flat-square&logo=linux&logoColor=white" alt="Linux App (.run)" /></a>
     <a href="https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-Android.apk"><img src="https://img.shields.io/badge/Phone-Android%20(.apk%20%2F%20ADB)-65a30d?style=flat-square&logo=android&logoColor=white" alt="Android Phone" /></a>
     <br />
+    <a href="docs/MiniSkydive_Technical_Report.pdf"><img src="https://img.shields.io/badge/Paper-Technical%20Report%20(.pdf)-b31b1b?style=flat-square&logo=arxiv&logoColor=white" alt="技术报告 (PDF)" /></a>
     <a href="plugin/skydive-computer-use"><img src="https://img.shields.io/badge/Plugin%20%26%20Skill-MCP%20%2F%20SKILL.md-7c3aed?style=flat-square" alt="MCP Plugin & Skill" /></a>
     <a href="skydive-arena/README.zh-CN.md"><img src="https://img.shields.io/badge/Benchmark-Skydive--Arena%20(13%20Tasks)-ea580c?style=flat-square" alt="Skydive-Arena 评测基准" /></a>
     <a href="#开放模型配置url--model--token"><img src="https://img.shields.io/badge/API-HTTP%20VLM%20%C2%B7%20OpenAI%20Realtime%20%C2%B7%20Gemini%20Live-334155?style=flat-square" alt="HTTP VLM & Realtime API" /></a>
@@ -21,7 +22,7 @@
 </div>
 
 <p align="center">
-  [<a href="https://miniskydive.github.io">🌐 项目主页</a>] &nbsp;|&nbsp; [<a href="skydive-arena/README.zh-CN.md">🏟️ Skydive-Arena 评测基准</a>] &nbsp;|&nbsp; [<a href="https://youtu.be/d3icdHYXgNI">📽️ 演示视频（中文）</a>] &nbsp;|&nbsp; [<a href="https://youtu.be/8TUHeB0NAtU">📽️ Demo Video (English)</a>]
+  [<a href="https://miniskydive.github.io">🌐 项目主页</a>] &nbsp;|&nbsp; [<a href="docs/MiniSkydive_Technical_Report.pdf">📄 技术报告 (PDF)</a>] &nbsp;|&nbsp; [<a href="skydive-arena/README.zh-CN.md">🏟️ Skydive-Arena 评测基准</a>] &nbsp;|&nbsp; [<a href="https://youtu.be/d3icdHYXgNI">📽️ 演示视频（中文）</a>] &nbsp;|&nbsp; [<a href="https://youtu.be/8TUHeB0NAtU">📽️ Demo Video (English)</a>]
 </p>
 <p align="center">
   
@@ -257,7 +258,7 @@ cp .env.example .env.local
 
 ## 引用
 
-如果 **MiniSkydive** 或 **Skydive-Arena** 对你的研究与应用有所帮助，欢迎引用我们的技术报告：
+如果 **MiniSkydive** 或 **Skydive-Arena** 对你的研究与应用有所帮助，欢迎引用我们的[技术报告](docs/MiniSkydive_Technical_Report.pdf)：
 
 ```bibtex
 @article{nie2026miniskydive,
@@ -265,7 +266,7 @@ cp .env.example .env.local
   author  = {Nie, Chang and Liu, Xiaoyu and Ji, Yuhao and Dong, Shaoqi and Du, Yuxuan and Fu, Chaoyou},
   journal = {Technical Report},
   year    = {2026},
-  url     = {https://github.com/MiG-NJU/MiniSkydive}
+  url     = {https://github.com/MiG-NJU/MiniSkydive/blob/main/docs/MiniSkydive_Technical_Report.pdf}
 }
 ```
 
