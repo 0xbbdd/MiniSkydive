@@ -111,13 +111,22 @@ def test_android_executor_touch_scroll_cjk_and_apps(monkeypatch):
         r_rot = await ex.execute(parse_action_line("click 640 288"), landscape_frame)
         assert r_rot.ok and shell_calls[-1] == "input tap 1200 540"
 
-        # Switch back to portrait and test natural touchscreen scroll (dy < 0 => swipe finger UP)
+        # Switch back to portrait and test touchscreen scroll: DY>0 scrolls DOWN => finger swipes UP
         _DEVICE_DIMENSIONS["phone-1"] = (1080, 2400)
-        r_scr = await ex.execute(parse_action_line("scroll 288 640 0 -5"), portrait_frame)
+        r_scr = await ex.execute(parse_action_line("scroll 288 640 0 5"), portrait_frame)
         assert r_scr.ok
         parts = shell_calls[-1].split()
         # `input swipe sx sy ex ey 280` -> ey < sy (finger moves UP to scroll content down)
         assert parts[:2] == ["input", "swipe"] and int(parts[5]) < int(parts[3])
+        # DY<0 scrolls UP => finger swipes DOWN (ey > sy); DX>0 scrolls RIGHT => finger swipes LEFT (ex < sx)
+        r_scr_up = await ex.execute(parse_action_line("scroll 288 640 0 -5"), portrait_frame)
+        assert r_scr_up.ok
+        parts_up = shell_calls[-1].split()
+        assert parts_up[:2] == ["input", "swipe"] and int(parts_up[5]) > int(parts_up[3])
+        r_scr_right = await ex.execute(parse_action_line("scroll 288 640 5 0"), portrait_frame)
+        assert r_scr_right.ok
+        parts_right = shell_calls[-1].split()
+        assert parts_right[:2] == ["input", "swipe"] and int(parts_right[4]) < int(parts_right[2])
 
         # CJK text via ADBKeyboard base64 broadcast
         r_cjk = await ex.execute(parse_action_line('type "你好世界"'), portrait_frame)

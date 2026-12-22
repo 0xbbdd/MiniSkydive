@@ -28,6 +28,7 @@ from skydive_agent.actions.windows_executor import (
     INPUT_MOUSE,
     KEYEVENTF_KEYUP,
     KEYEVENTF_UNICODE,
+    MOUSEEVENTF_HWHEEL,
     MOUSEEVENTF_LEFTDOWN,
     MOUSEEVENTF_LEFTUP,
     MOUSEEVENTF_RIGHTDOWN,
@@ -271,9 +272,9 @@ def test_strict_win32_gdi_capture_sendinput_and_esc_monitor(monkeypatch):
     assert left_downs == left_ups >= 5
     assert right_downs == right_ups == 1
 
-    # Verify negative wheel scroll (-5 * 120 = -600 -> uint32 0xFFFFFDA8)
+    # Verify wheel scroll: DY<0 scrolls UP => positive wheel delta (5 notches * 120 = +600)
     wheels = [e for e in fake.sent_inputs if e["type"] == "mouse" and (e["flags"] & MOUSEEVENTF_WHEEL)]
-    assert len(wheels) == 1 and wheels[0]["data"] == ((-600) & 0xFFFFFFFF)
+    assert len(wheels) == 1 and wheels[0]["data"] == 600
 
     # Verify Ctrl down & up around 'C' for `hotkey cmd+c`
     ctrl_downs = [e for e in fake.sent_inputs if e["type"] == "key" and e["vk"] == 0x11 and not (e["flags"] & KEYEVENTF_KEYUP)]
@@ -322,6 +323,49 @@ def test_strict_win32_gdi_capture_sendinput_and_esc_monitor(monkeypatch):
             mon.stop()
 
     asyncio.run(run_esc_test())
+
+
+def test_windows_scroll_direction_and_pixel_ticks(monkeypatch):
+    """Protocol convention: DY>0 scrolls DOWN, DY<0 scrolls UP, DX>0 scrolls RIGHT (pixels).
+
+    Windows wheel deltas are positive when rotated forward (= scroll UP), so DY>0 must map to a
+    negative delta. Large pixel deltas are converted to notches (~60 px per notch, capped at 20).
+    """
+    fake = _FakeWin32Env(640, 360)
+    monkeypatch.setattr(win_mod, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(ctypes, "windll", fake.windll, raising=False)
+    win_mod._DPI_INITIALIZED = False
+    ex = WindowsExecutor(app_open_wait_ms=0, coord_space="pixel")
+    frame = ScreenFrame(jpeg_bytes=b"", width=320, height=180, seq=1)
+
+    async def run_scroll(raw: str) -> list[dict[str, Any]]:
+        fake.sent_inputs.clear()
+        cmd = parse_action_line(raw)
+        assert cmd is not None, raw
+        res = await ex.execute(cmd, frame)
+        assert res.ok, res.error
+        return [e for e in fake.sent_inputs if e["type"] == "mouse" and (e["flags"] & (MOUSEEVENTF_WHEEL | MOUSEEVENTF_HWHEEL))]
+
+    # DY>0 = scroll down -> negative wheel delta (5 px -> 5 notches)
+    w = asyncio.run(run_scroll("scroll 160 90 0 5"))
+    assert len(w) == 1 and (w[0]["flags"] & MOUSEEVENTF_WHEEL)
+    assert w[0]["data"] == ((-600) & 0xFFFFFFFF)
+
+    # DY<0 = scroll up -> positive wheel delta
+    w = asyncio.run(run_scroll("scroll 160 90 0 -5"))
+    assert len(w) == 1 and w[0]["data"] == 600
+
+    # Large pixel delta: 480 px -> 480 // 60 = 8 notches (NOT 480 notches)
+    w = asyncio.run(run_scroll("scroll 160 90 0 480"))
+    assert len(w) == 1 and w[0]["data"] == ((-8 * 120) & 0xFFFFFFFF)
+
+    # DX>0 = scroll right -> positive HWHEEL
+    w = asyncio.run(run_scroll("scroll 160 90 5 0"))
+    assert len(w) == 1 and (w[0]["flags"] & MOUSEEVENTF_HWHEEL) and w[0]["data"] == 600
+
+    # DX<0 = scroll left -> negative HWHEEL
+    w = asyncio.run(run_scroll("scroll 160 90 -5 0"))
+    assert len(w) == 1 and (w[0]["flags"] & MOUSEEVENTF_HWHEEL) and w[0]["data"] == ((-600) & 0xFFFFFFFF)
 
 
 class _RecordingTk:

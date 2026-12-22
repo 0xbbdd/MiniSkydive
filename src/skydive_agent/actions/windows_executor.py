@@ -823,6 +823,19 @@ def normalize_to_win32_absolute(
     return (max(0, min(65535, ax)), max(0, min(65535, ay)))
 
 
+def scroll_pixels_to_ticks(delta_pixels: int) -> int:
+    """Convert a protocol pixel scroll delta into Windows wheel notches (1..20).
+
+    Mirrors the Linux executor's pixel->tick mapping (`agent/prompts.py` defines `scroll X Y DX DY`
+    in pixels). Small deltas (<= 20) are treated as one notch per unit; larger pixel deltas are
+    converted at ~60 px per notch and capped at 20 notches per event.
+    """
+    n = abs(int(delta_pixels))
+    if n == 0:
+        return 0
+    return max(1, min(20, n if n <= 20 else max(1, n // 60)))
+
+
 def resolve_windows_vk(key_name: str, *, in_combo: bool = False) -> int | None:
     """Resolve a key name into a Win32 Virtual-Key code (`VK_*`)."""
     k = key_name.strip().lower()
@@ -1066,10 +1079,15 @@ class WindowsExecutor:
             dx = int(cmd.args.get("dx", 0))
             dy = int(cmd.args.get("dy", 0))
             events: list[_INPUT] = []
+            # Protocol convention (agent/prompts.py): DY>0 scrolls DOWN, DY<0 scrolls UP, DX>0 scrolls RIGHT
+            # (pixels). Windows wheel deltas are positive for "rotated forward, away from the user"
+            # (= scroll UP), so the vertical sign is flipped; MOUSEEVENTF_HWHEEL positive = tilted right.
             if dy != 0:
-                events.append(self._mouse_input(MOUSEEVENTF_WHEEL, data=dy * WHEEL_DELTA))
+                ticks = scroll_pixels_to_ticks(dy)
+                events.append(self._mouse_input(MOUSEEVENTF_WHEEL, data=(-ticks if dy > 0 else ticks) * WHEEL_DELTA))
             if dx != 0:
-                events.append(self._mouse_input(MOUSEEVENTF_HWHEEL, data=dx * WHEEL_DELTA))
+                ticks = scroll_pixels_to_ticks(dx)
+                events.append(self._mouse_input(MOUSEEVENTF_HWHEEL, data=(ticks if dx > 0 else -ticks) * WHEEL_DELTA))
             if events:
                 self._send_inputs(events)
             return
