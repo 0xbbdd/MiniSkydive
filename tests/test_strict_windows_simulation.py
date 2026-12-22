@@ -465,6 +465,7 @@ def test_strict_miniskydive_windows_client_live_websocket_e2e(tmp_path, monkeypa
     monkeypatch.setattr(win_mod, "sys", SimpleNamespace(platform="win32"))
     monkeypatch.setattr(esc_mod, "sys", SimpleNamespace(platform="win32"))
     monkeypatch.setattr(miniskydive_win, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
     monkeypatch.setattr(ctypes, "windll", fake_win.windll, raising=False)
     monkeypatch.setitem(sys.modules, "mss", None)
 
@@ -492,6 +493,8 @@ def test_strict_miniskydive_windows_client_live_websocket_e2e(tmp_path, monkeypa
     cfg.agent.device_target = "windows"
     cfg.agent.dry_run = False
     cfg.agent.post_action_settle_ms = 0
+    cfg.agent.watch_max_edge = 1600
+    cfg.agent.jpeg_quality = 82
     llm = _WinClientScriptedLLM()
     rt = SkyDiveRuntime(cfg, llm=llm, asr=MockASR(), history=HistoryStore(tmp_path, session_id="win-live"))
     app = create_app(runtime=rt)
@@ -534,6 +537,8 @@ def test_strict_miniskydive_windows_client_live_websocket_e2e(tmp_path, monkeypa
 
         sessions = list(app.state.sessions._app_sessions.values())
         assert sessions and sessions[0].latest_app_frame is not None
+        assert win_client.max_edge == 1600, "Windows client must follow /v1/config capture.max_edge"
+        assert win_client.jpeg_quality == 82, "Windows client must follow /v1/config capture.jpeg_quality"
         assert sessions[0].live_on is True, "Windows client must auto-send live.start on connect so voice works immediately"
         assert "fresh_frame" in sessions[0].client_capabilities
 
@@ -583,8 +588,15 @@ def test_strict_miniskydive_windows_client_live_websocket_e2e(tmp_path, monkeypa
         win_client._open_settings_dialog()
         # Last 2 entries created in dialog are url_e, mod_e, key_e, asr_key_e => entries[1]=url, entries[2]=model
         tk_rec.entries[2].insert(0, "win11-verified-model")
+        # Capture entries follow the ASR key field: entries[5]=max edge, entries[6]=JPEG quality
+        tk_rec.entries[5].insert(0, "1920")
+        tk_rec.entries[6].insert(0, "90")
         tk_rec.buttons_by_text["Save & Apply"].kw["command"]()
         assert rt.cfg.llm.model == "win11-verified-model"
+        assert rt.cfg.agent.watch_max_edge == 1920
+        assert rt.cfg.agent.jpeg_quality == 90
+        assert win_client.max_edge == 1920
+        assert win_client.jpeg_quality == 90
     finally:
         win_client.stop_flag.set()
         server.should_exit = True

@@ -16,7 +16,7 @@ MiniSkydive runs natively on Linux (`x86_64` — Ubuntu, Debian, Fedora, Arch, X
 3. *(Recommended desktop input packages)* For native GUI clicking & CJK clipboard paste:
    - **Ubuntu / Debian (X11)**: `sudo apt install -y python3-tk xdotool xclip libportaudio2`
    - **Wayland**: `sudo apt install -y python3-tk ydotool wtype wl-clipboard grim libportaudio2`
-4. Click **`⚙`** on the bottom Floating Bar to choose **HTTP VLM**, **OpenAI Realtime**, or **Gemini Live**, enter your API Key, and toggle **`↖ Virtual AI Cursor ON / OFF`**.
+4. Click **`⚙`** on the bottom Floating Bar to choose **HTTP VLM**, **OpenAI Realtime**, or **Gemini Live**, enter your API Key, and toggle **`↖ Virtual AI Cursor ON / OFF`**. The dialog also edits **Capture max edge** (640–3840) and **Capture JPEG quality** (30–95) — the same values as `config.toml`'s `[agent] watch_max_edge` / `jpeg_quality`, re-synced from `/v1/config` on every connect/reconnect.
 
 ## Option 2 · Run from Source on Linux
 
