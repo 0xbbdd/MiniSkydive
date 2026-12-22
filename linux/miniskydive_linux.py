@@ -124,6 +124,16 @@ def _compute_masked_screen_diff(prev_gray: np.ndarray | None, gray: np.ndarray) 
     return float(np.sum(changed)) / float(max(1, int(np.sum(mask))))
 
 
+_X11_ERR_HANDLER_TYPE = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)
+_NOOP_X11_ERR_HANDLER = _X11_ERR_HANDLER_TYPE(lambda _dpy, _ev: 0)
+
+
+def _set_noop_x11_error_handler(x11: Any) -> Any:
+    x11.XSetErrorHandler.argtypes = [ctypes.c_void_p]
+    x11.XSetErrorHandler.restype = ctypes.c_void_p
+    return x11.XSetErrorHandler(ctypes.cast(_NOOP_X11_ERR_HANDLER, ctypes.c_void_p))
+
+
 def _set_x11_borderless_managed(xid: int) -> None:
     """Remove titlebar/borders via EWMH/Motif `_MOTIF_WM_HINTS` while keeping WM keyboard focus & IME input on Ubuntu/Linux."""
     if not sys.platform.startswith("linux") or not xid or not os.environ.get("DISPLAY"):
@@ -159,6 +169,8 @@ def _set_x11_borderless_managed(xid: int) -> None:
         dpy = x11.XOpenDisplay(None)
         if not dpy:
             return
+        prev_h = _set_noop_x11_error_handler(x11)
+        x11.XSync.argtypes = [ctypes.c_void_p, ctypes.c_int]
         try:
             atom = x11.XInternAtom(dpy, b"_MOTIF_WM_HINTS", 0)
             if not atom:
@@ -184,8 +196,9 @@ def _set_x11_borderless_managed(xid: int) -> None:
             # PropModeReplace = 0, format = 32, nelements = 5
             for target_xid in chain:
                 x11.XChangeProperty(dpy, target_xid, atom, atom, 32, 0, ctypes.byref(hints), 5)
-            x11.XFlush(dpy)
+            x11.XSync(dpy, 0)
         finally:
+            x11.XSetErrorHandler(prev_h)
             x11.XCloseDisplay(dpy)
     except Exception:
         pass
@@ -225,6 +238,8 @@ def _try_make_x11_window_click_through(xid: int) -> None:
         ]
         dpy = x11.XOpenDisplay(None)
         if dpy:
+            prev_h = _set_noop_x11_error_handler(x11)
+            x11.XSync.argtypes = [ctypes.c_void_p, ctypes.c_int]
             try:
                 chain = [int(xid)]
                 cur = int(xid)
@@ -245,8 +260,9 @@ def _try_make_x11_window_click_through(xid: int) -> None:
                 for target_xid in chain:
                     # destKind=2 (ShapeInput), op=0 (ShapeSet), n_rects=0 -> 100% click-through
                     xext.XShapeCombineRectangles(dpy, target_xid, 2, 0, 0, None, 0, 0, 0)
-                x11.XFlush(dpy)
+                x11.XSync(dpy, 0)
             finally:
+                x11.XSetErrorHandler(prev_h)
                 x11.XCloseDisplay(dpy)
     except Exception:
         pass
