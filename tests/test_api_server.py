@@ -176,3 +176,26 @@ def test_independent_llm_and_asr_api_keys(tmp_path, monkeypatch):
         r4 = client.post("/v1/config", json={"llm": {"api_key": ""}}).json()
         assert r4["llm"]["has_api_key"] is False and r4["asr"]["has_api_key"] is False
         assert rt.cfg.llm.api_key() is None
+
+
+def test_config_capture_quality_sync_and_clamping(tmp_path):
+    """Issue #20 Req 1: /v1/config exposes and safely clamps watch_max_edge & jpeg_quality."""
+    cfg = AppConfig()
+    cfg.context.runs_dir = str(tmp_path)
+    rt = SkyDiveRuntime(cfg, llm=StubLLM(), asr=MockASR("hi"), history=HistoryStore(tmp_path, session_id="cap"))
+    app = create_app(runtime=rt)
+
+    with TestClient(app) as client:
+        c0 = client.get("/v1/config").json()
+        assert c0["capture"]["max_edge"] == cfg.agent.watch_max_edge
+        assert c0["capture"]["jpeg_quality"] == cfg.agent.jpeg_quality
+
+        c1 = client.post("/v1/config", json={"capture": {"max_edge": 1920, "jpeg_quality": 82}}).json()
+        assert c1["capture"] == {"max_edge": 1920, "jpeg_quality": 82}
+        assert rt.cfg.agent.watch_max_edge == 1920
+        assert rt.cfg.agent.jpeg_quality == 82
+
+        # Out-of-bounds values must clamp safely to [640..3840] and [30..95]
+        c2 = client.post("/v1/config", json={"watch_max_edge": 99999, "jpeg_quality": 10}).json()
+        assert c2["capture"] == {"max_edge": 3840, "jpeg_quality": 30}
+

@@ -50,14 +50,13 @@ class AppPreferences(context: Context) {
 
     companion object {
         private val UNICODE_DASHES = Regex("[\\u2010-\\u2015\\u2212\\uFE58\\uFE63\\uFF0D]")
-        private val ZERO_WIDTH = Regex("[\\u200B-\\u200D\\uFEFF]")
+        private val NON_VISIBLE_ASCII = Regex("[^\\x21-\\x7E]+")
 
-        /** Convert Chinese/mobile IME smart dashes (`–`, `—`, `－`) to ASCII `-` and strip zero-width chars. */
+        /** Convert Chinese/mobile IME smart dashes (`–`, `—`, `－`) to ASCII `-` and strip non-ASCII/invisible chars. */
         fun sanitizeAsciiField(raw: String): String =
-            raw.replace(ZERO_WIDTH, "")
-                .replace(UNICODE_DASHES, "-")
+            raw.replace(UNICODE_DASHES, "-")
                 .replace('：', ':')
                 .replace('／', '/')
-                .trim()
+                .replace(NON_VISIBLE_ASCII, "")
     }
 }

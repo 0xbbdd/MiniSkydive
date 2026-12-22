@@ -55,9 +55,12 @@ def resolve_sensevoice_dir(configured: str = "") -> Path:
     if env_dir := os.environ.get("SKYDIVE_LOCAL_ASR_DIR"):
         candidates.append(Path(env_dir).expanduser())
     # Bundled inside standalone macOS .app / Windows dir (`models/sensevoice`)
-    cwd_models = Path.cwd() / "models" / "sensevoice"
-    if cwd_models.is_dir():
-        candidates.append(cwd_models)
+    try:
+        cwd_models = Path.cwd() / "models" / "sensevoice"
+        if cwd_models.is_dir():
+            candidates.append(cwd_models)
+    except OSError:
+        pass
     pkg_dir = Path(__file__).resolve()
     for parent in pkg_dir.parents:
         res_models = parent / "models" / "sensevoice"

@@ -16,12 +16,15 @@ def _client_module():
     return module
 
 
-@pytest.mark.parametrize("phase", ["Action", "Planning", "Tool", "Search"])
+@pytest.mark.parametrize("phase", ["Action", "Planning", "Tool", "Search", "Opening"])
 def test_active_backend_phase_keeps_stop_visible(phase):
     module = _client_module()
     client = module.MiniSkydiveWindowsClient.__new__(module.MiniSkydiveWindowsClient)
     client.ui_queue = queue.Queue()
     client.state_lbl, client.dot_lbl, client.stop_btn = Mock(), Mock(), Mock()
+    client._cursor_item_ids = []
+    client.dpi_scale = 1.0
+    client.entry = Mock()
     client.task_active = False
     client.stop_flag = Event()
     client.stop_flag.set()
