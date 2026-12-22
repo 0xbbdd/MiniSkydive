@@ -53,7 +53,7 @@ def test_linux_sync_capture_config_from_backend(monkeypatch: Any) -> None:
     monkeypatch.setattr("linux.miniskydive_linux._NO_PROXY_OPENER", opener)
     client = _bare_client()
 
-    client._sync_capture_config_from_backend()
+    client._sync_runtime_config_from_backend()
 
     assert client.max_edge == 1920
     assert client.jpeg_quality == 82
@@ -67,12 +67,12 @@ def test_linux_sync_capture_config_clamps_and_tolerates_offline(monkeypatch: Any
         "linux.miniskydive_linux._NO_PROXY_OPENER",
         _FakeOpener({"capture": {"max_edge": 99999, "jpeg_quality": 10}}),
     )
-    client._sync_capture_config_from_backend()
+    client._sync_runtime_config_from_backend()
     assert client.max_edge == 3840
     assert client.jpeg_quality == 30
 
     monkeypatch.setattr("linux.miniskydive_linux._NO_PROXY_OPENER", _FakeOpener(exc=OSError("offline")))
-    client._sync_capture_config_from_backend()
+    client._sync_runtime_config_from_backend()
     assert client.max_edge == 3840
     assert client.jpeg_quality == 30
 
@@ -81,7 +81,17 @@ def test_linux_sync_capture_config_ignores_missing_section(monkeypatch: Any) -> 
     monkeypatch.setattr("linux.miniskydive_linux._NO_PROXY_OPENER", _FakeOpener({"llm": {}}))
     client = _bare_client()
 
-    client._sync_capture_config_from_backend()
+    client._sync_runtime_config_from_backend()
 
     assert client.max_edge == 1280
     assert client.jpeg_quality == 58
+
+
+def test_linux_sync_runtime_config_applies_virtual_cursor(monkeypatch: Any) -> None:
+    client = _bare_client()
+    client.virtual_cursor_enabled = True
+    monkeypatch.setattr("linux.miniskydive_linux._NO_PROXY_OPENER", _FakeOpener({"virtual_cursor": False}))
+
+    client._sync_runtime_config_from_backend()
+
+    assert client.virtual_cursor_enabled is False

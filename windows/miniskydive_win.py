@@ -790,7 +790,7 @@ class MiniSkydiveWindowsClient:
             _save_win_settings(persist_rec)
             ok, err_msg = self._push_settings_to_backend(payload, tgt_var.get())
             if ok:
-                self._sync_capture_config_from_backend()
+                self._sync_runtime_config_from_backend()
                 win.destroy()
             else:
                 status_notice_lbl.configure(text=f"⚠ {err_msg}")
@@ -1092,16 +1092,20 @@ class MiniSkydiveWindowsClient:
         except Exception as exc:
             print(f"[WIN-SETTINGS] Startup hydrate warning: {exc}", flush=True)
 
-    def _sync_capture_config_from_backend(self) -> None:
-        """Apply backend `/v1/config` capture settings (`capture.max_edge` / `capture.jpeg_quality`)."""
+    def _sync_runtime_config_from_backend(self) -> None:
+        """Apply `/v1/config` runtime settings (`virtual_cursor`, `capture.max_edge` / `capture.jpeg_quality`)."""
         http_base = self._http_base()
         try:
             with _NO_PROXY_OPENER.open(f"{http_base}/v1/config", timeout=2.0) as r:
                 cfg = json.loads(r.read())
         except Exception as exc:
-            print(f"[WIN-CAPTURE] config sync skipped: {exc}", flush=True)
+            print(f"[WIN-CONFIG] config sync skipped: {exc}", flush=True)
             return
-        cap = cfg.get("capture") if isinstance(cfg, dict) else None
+        if not isinstance(cfg, dict):
+            return
+        if isinstance(cfg.get("virtual_cursor"), bool):
+            self.virtual_cursor_enabled = bool(cfg["virtual_cursor"])
+        cap = cfg.get("capture")
         if not isinstance(cap, dict):
             return
         try:
@@ -1128,7 +1132,7 @@ class MiniSkydiveWindowsClient:
         while not self.stop_flag.is_set():
             try:
                 await asyncio.to_thread(self._hydrate_saved_settings_to_backend)
-                await asyncio.to_thread(self._sync_capture_config_from_backend)
+                await asyncio.to_thread(self._sync_runtime_config_from_backend)
                 async with websockets.connect(self.ws_url, max_size=24 * 1024 * 1024) as ws:
                     self.ui_queue.put(("status", "Listening" if self.live_on else "Paused"))
                     await ws.send(json.dumps({
