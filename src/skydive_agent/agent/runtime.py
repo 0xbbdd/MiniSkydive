@@ -36,7 +36,7 @@ from ..context.history_store import HistoryStore, parse_recall_directive
 from ..context.memory import SharedKVCacheMemory32K
 from ..llm.client import DualModeLLM, UnifiedDualModeLLM
 from ..types import ActionCommand, ActionResult, EngineEvent, ReflectionDecision, ScreenFrame, format_ts
-from .prompts import SHARED_SYSTEM_PROMPT
+from .prompts import build_system_prompt
 from .reflector import PostActionReflector
 
 EventCallback = Callable[[EngineEvent], Awaitable[None] | None]
@@ -80,7 +80,7 @@ class SkyDiveRuntime:
         self._custom_executor = executor is not None
         self.executor: ActionExecutor = executor or self._build_default_executor()
         self.vad: StreamingVAD = make_vad(self.cfg.vad)
-        self.memory = SharedKVCacheMemory32K(SHARED_SYSTEM_PROMPT, self.cfg.context)
+        self.memory = SharedKVCacheMemory32K(build_system_prompt(self._resolved_target()), self.cfg.context)
         self.reflector = PostActionReflector(self.llm)
         self._frame_provider = frame_provider
         self._fresh_frame_provider = fresh_frame_provider
@@ -302,6 +302,10 @@ class SkyDiveRuntime:
 
     def _resolved_target(self) -> str:
         return normalize_device_target(self.cfg.agent.device_target)
+
+    def sync_target_prompt(self) -> bool:
+        """Keep Message 0 aligned with the active resolved device target."""
+        return self.memory.set_system_prompt(build_system_prompt(self._resolved_target()))
 
     def _build_default_executor(self) -> ActionExecutor:
         if self.cfg.agent.dry_run:
@@ -633,7 +637,11 @@ class SkyDiveRuntime:
             return {"status": "skipped", "reason": "disabled_or_empty"}
 
         # 1. Immediate overlay clear or app/site open.
-        instant_cmd = match_instant_partial_prep(text) if allow_instant_match else None
+        instant_cmd = (
+            match_instant_partial_prep(text, target=self._resolved_target())
+            if allow_instant_match
+            else None
+        )
         if instant_cmd is not None:
             sig = instant_cmd.raw.lower()
             if sig in self._early_instant_history:
