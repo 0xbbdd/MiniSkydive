@@ -73,6 +73,11 @@ def check(page, path):
             assert page.locator('#backHome').is_visible(), game
             assert not page.locator('#gear').is_visible(), game
             page.click('#choose')
+            assert page.get_by_label('Name (optional)' if locale == 'en' else '名称（可选）').count() == 1
+            page.click('#seedMode [data-value=custom]')
+            assert page.get_by_label('Seed value' if locale == 'en' else '种子值', exact=True).is_visible()
+            page.click('#seedMode [data-value=official]')
+            assert not page.locator('#seedLabel').is_visible()
             assert page.locator('#settings .lvtable [data-level]').count() == 5
             if game in ('that','chorus','foley','courier','festival','duet','desk'):
                 assert page.locator('#edition .on').get_attribute('data-value') == 'advanced'
