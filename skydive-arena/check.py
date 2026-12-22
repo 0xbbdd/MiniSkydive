@@ -73,12 +73,7 @@ def check(page, path):
             assert page.locator('#backHome').is_visible(), game
             assert not page.locator('#gear').is_visible(), game
             page.click('#choose')
-            assert page.locator('#settings .lvtable [data-level]').count() == (10 if game == 'robot' else 5)
-            if game == 'robot':
-                assert page.locator('#robotControl .on').get_attribute('data-value') == 'semi'
-                assert page.locator('#robotControl button').count() == 3
-                page.click('#level [data-value="10"]')
-                page.click('#level [data-value="1"]')
+            assert page.locator('#settings .lvtable [data-level]').count() == 5
             if game in ('that','chorus','foley','courier','festival','duet','desk'):
                 assert page.locator('#edition .on').get_attribute('data-value') == 'advanced'
                 advanced = page.locator('.lvtable').inner_text()
@@ -91,15 +86,12 @@ def check(page, path):
             page.click('#start')
             page.wait_for_selector('#stage > :not(style)', state='attached')
             if game == 'robot':
-                page.locator('.rb-guide').wait_for(state='hidden', timeout=20000)
-                box = page.locator('.rb-gl').bounding_box()
-                page.mouse.move(box['x'] + box['width'] * .846, box['y'] + box['height'] * 300 / 560)
-                page.mouse.down()
-                page.wait_for_timeout(900)
-                page.mouse.up()
-                page.keyboard.press('Space')
-                page.locator('.rb-grip').filter(has_text='夹持中' if locale == 'zh' else 'Holding').wait_for(timeout=14000)
+                page.wait_for_function("() => /^1:[0-4]/.test(document.querySelector('.rb-clock')?.textContent)", timeout=20000)
+                assert not page.locator('.rb-guide').is_visible()
+                assert page.locator('.rb-gl').is_visible()
                 assert page.locator('.result').count() == 0
+                page.keyboard.press('Space')
+                page.locator('.rb-grip').filter(has_text='闭合' if locale == 'zh' else 'Closed').wait_for()
             if game == 'mask':
                 field = page.locator('#stage canvas')
                 field.hover()
