@@ -128,11 +128,21 @@ def test_native_clients_and_own_console_still_work(tmp_path):
             assert ws.receive_json()["type"] == "session.created"
         # user opens the console by typing / bookmarking the URL
         assert c.get("/console", headers={"Sec-Fetch-Site": "none", "Sec-Fetch-Mode": "navigate"}).status_code == 200
-    for base in ("http://localhost:8790", "http://[::1]:8790", "http://192.168.1.20:8790"):
+    for base, host_header in (
+        ("http://localhost:8790", "localhost:8790"),
+        ("http://[::1]:8790", "[::1]:8790"),
+        ("http://192.168.1.20:8790", "192.168.1.20:8790"),
+    ):
         app, _ = _app(tmp_path)
-        with TestClient(app, base_url=base) as c:
-            assert c.get("/health").status_code == 200, base
-            r = c.post("/v1/config", json={"llm": {"model": "lan"}}, headers={"Origin": base})
+        # Pass Host explicitly instead of an IPv6 base_url: some Starlette TestClient versions
+        # split netloc on the first ":" and fail to parse bracketed IPv6 before sending.
+        with TestClient(app, base_url="http://127.0.0.1:8790") as c:
+            assert c.get("/health", headers={"Host": host_header}).status_code == 200, base
+            r = c.post(
+                "/v1/config",
+                json={"llm": {"model": "lan"}},
+                headers={"Host": host_header, "Origin": base},
+            )
             assert r.status_code == 200, base
 
 
