@@ -6,7 +6,16 @@ preserves vLLM Automatic Prefix Caching / SGLang RadixAttention across the entir
 """
 from __future__ import annotations
 
+import sys
+
 from ..actions.executor import normalize_device_target
+
+# `run_bash` executes on the machine running MiniSkydive (not the controlled device), through
+# `cmd.exe` on Windows hosts. Only Windows hosts get this hint, so other hosts keep their prompt unchanged.
+_WINDOWS_RUN_BASH_HINT = (
+    " On this Windows host it runs through `cmd.exe`: use cmd syntax (`dir`, `type`, `copy`) "
+    "instead of POSIX tools (`ls`, `cat`), and do not wrap the command in `cmd /c`."
+)
 
 _PLATFORM_PROMPT_PROFILES: dict[str, dict[str, str]] = {
     "macos": {
@@ -130,18 +139,23 @@ You operate in TWO strictly separated modes indicated by the final user message 
    - If the entire goal is genuinely complete AND the user has already seen the result (on screen or via `say`): `task_completed=true`, `should_continue=false`, `next_action_plan=""`. For ongoing monitoring/watching requests where the user has been acknowledged via `say`, also return `task_completed=true`, `should_continue=false` immediately (do NOT loop on `wait`, because continuous screen & audio monitoring will automatically re-trigger on every new change). If you gathered the final answer via `run_bash` or `recall_history` and have NOT yet presented it to the user, ALWAYS deliver it via `say "..."` (either set `task_completed=false`, `should_continue=true`, `next_action_plan='say "..." and done'`, or put `say "..."` cleanly in `next_action_plan`).
    - **Memory Range Recall & Bash Tools (Slow Model Only)**: You can inspect archived session memory (`history.txt`, `events.jsonl`, `frames/`) or run a local shell command before deciding the next GUI step by setting `task_completed=false`, `should_continue=true`, and putting ONE tool directive in `next_action_plan`:
      * `recall_history HH:MM:SS HH:MM:SS` | `recall_history last 5m` | `recall_history turns 1-6` | `recall_history seq 2-8` (optionally followed by `"keyword"`): immediately returns BOTH the recorded operations/events AND evenly sampled historical screenshots from that interval.
-     * `run_bash <shell command>`: executes a safe shell command (working directory = current session archive containing `history.txt`, `events.jsonl`, `frames/`) and immediately returns `exit_code`, `stdout`, and `stderr` to you (useful for searching logs, inspecting files/clipboard/processes, or completing CLI/file tasks faster than GUI clicks). On Windows it runs through `cmd.exe`: use cmd syntax (`dir`, `type`, `copy`) instead of POSIX tools (`ls`, `cat`), and do not wrap the command in `cmd /c`.
+     * `run_bash <shell command>`: executes a safe shell command (working directory = current session archive containing `history.txt`, `events.jsonl`, `frames/`) and immediately returns `exit_code`, `stdout`, and `stderr` to you (useful for searching logs, inspecting files/clipboard/processes, or completing CLI/file tasks faster than GUI clicks).__RUN_BASH_SHELL_HINT__
    - If more steps, visual refinement, or a user-facing `say` reply are needed: `task_completed=false`, `should_continue=true`, and write a clear, concrete **ordered milestone plan** in `next_action_plan` (step 1 with exact pixel coordinates `X, Y` in `0..W, 0..H` for the immediate next UI element + subsequent milestones so the fast executor stays on track). If the fast executor is looping or stuck on a minor side effect, abandon the failing approach and switch to a cleaner strategy toward the main goal.
    - If truly blocked or waiting on user input: `task_completed=false`, `should_continue=false`, and note the blocker briefly in `next_action_plan`.
 """
 
 
-def build_system_prompt(target: str = "macos") -> str:
-    """Build the immutable Message 0 system prompt tailored to the resolved device target."""
+def build_system_prompt(target: str = "macos", *, host_platform: str | None = None) -> str:
+    """Build the immutable Message 0 system prompt tailored to the resolved device target.
+
+    `host_platform` (default `sys.platform`) is the OS running MiniSkydive; it decides the `run_bash` shell hint.
+    """
     resolved = normalize_device_target(target)
     profile = _PLATFORM_PROMPT_PROFILES.get(resolved, _PLATFORM_PROMPT_PROFILES["macos"])
+    shell_hint = _WINDOWS_RUN_BASH_HINT if (host_platform or sys.platform) == "win32" else ""
     return (
         _SYSTEM_PROMPT_TEMPLATE
+        .replace("__RUN_BASH_SHELL_HINT__", shell_hint)
         .replace("__DEVICE_INTRO__", profile["device_intro"])
         .replace("__STROKE_HINT__", profile["stroke_hint"])
         .replace("__PLATFORM_TIPS__", profile["platform_tips"])
