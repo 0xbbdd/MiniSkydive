@@ -33,18 +33,3 @@ In newly written JSONL, use **event_id** for identity, **writer_id** to group
 records from one active history writer, and **idx** as that writer's local
 counter. Use line order for append order and **ts** for event time; these need
 not be the same. Older logs are not rewritten.
-
-### Calibrating normalized pointer actions
-
-The Windows companion maps the first and last screenshot pixels to the first
-and last display pixels. If a model still misses targets consistently in one
-direction, measure several clicks across the display before adjusting it.
-
-For app sessions using `coord_space = "normalized"`, set
-`normalized_pointer_offset_x` and `normalized_pointer_offset_y` in the
-`[agent]` section of `config.toml` and restart the server. Both default to
-zero. Use 1000 times the median of (target minus observed) divided by the
-display dimension minus one, separately for each axis. Positive values move
-right and down. Check the result on new targets after changing models or
-capture resolution. These offsets affect pointer actions including both drag
-endpoints. They do not move annotations or pixel-space commands.

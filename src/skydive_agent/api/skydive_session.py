@@ -154,7 +154,6 @@ def translate_command_to_skydive(
     display_id: int = 0,
     coord_space: str = "normalized",
     model_frame: ScreenFrame | None = None,
-    normalized_pointer_offset: tuple[float, float] = (0.0, 0.0),
 ) -> tuple[str | None, dict[str, Any] | None]:
     """Translate an ActionCommand into MiniSkydive Swift CommandParser grammar.
 
@@ -172,10 +171,7 @@ def translate_command_to_skydive(
             sx = float(nx) * (w / float(src_w)) if src_w != w else float(nx)
             sy = float(ny) * (h / float(src_h)) if src_h != h else float(ny)
             return max(0, min(w - 1, int(round(sx)))), max(0, min(h - 1, int(round(sy))))
-        # Correct the pointer before rounding so the cursor and the click agree.
-        # Annotations and pixel-space commands keep their original coordinates.
-        dx, dy = normalized_pointer_offset if verb not in _OVERLAY_VERBS else (0.0, 0.0)
-        return _pixel(float(nx) + dx, w, coord_space), _pixel(float(ny) + dy, h, coord_space)
+        return _pixel(float(nx), w, coord_space), _pixel(float(ny), h, coord_space)
 
     if verb in _OVERLAY_VERBS:
         parts = [verb]
@@ -439,14 +435,12 @@ class _SkydiveWireExecutor:
             return await self._local_executor().execute(cmd, frame)
 
         use_frame = self._session.latest_app_frame or frame
-        agent = self._session.runtime.cfg.agent
         wire_line, target = translate_command_to_skydive(
             cmd,
             use_frame,
             display_id=self._session.display_id,
-            coord_space=agent.coord_space,
+            coord_space=self._session.runtime.cfg.agent.coord_space,
             model_frame=frame,
-            normalized_pointer_offset=(agent.normalized_pointer_offset_x, agent.normalized_pointer_offset_y),
         )
         if wire_line is None:
             return ActionResult(command=cmd, ok=True, elapsed_ms=(time.perf_counter() - t0) * 1000.0)
