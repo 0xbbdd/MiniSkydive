@@ -244,6 +244,16 @@ def test_instant_app_tables_are_per_target_and_keep_scanning_past_unavailable_ap
     assert match_instant_partial_prep("打开备忘录和计算器", target="linux").args["text"] == "Calculator"
     assert match_instant_partial_prep("打开终端和微信", target="android").args["text"] == "WeChat"
 
+    # Windows opens Notepad for both 记事本 and 备忘录; Android covers common third-party apps
+    assert match_instant_partial_prep("打开记事本", target="windows").args["text"] == "Notepad"
+    assert match_instant_partial_prep("打开备忘录", target="windows").args["text"] == "Notepad"
+    assert match_instant_partial_prep("打开QQ", target="android").args["text"] == "QQ"
+    assert match_instant_partial_prep("打开QQ音乐", target="android") is None
+    assert match_instant_partial_prep("打开快手", target="android").args["text"] == "快手"
+    assert match_instant_partial_prep("打开支付宝", target="android") is None  # payment words never pre-launch
+    assert match_instant_partial_prep("打开高德地图导航回家", target="android").args["text"] == "Amap"
+    assert match_instant_partial_prep("打开淘宝", target="windows") is None
+
     # Every app listed in a non-macOS table resolves in that target's executor alias map
     for target, alias_map in (
         ("windows", WINDOWS_APP_ALIASES),
