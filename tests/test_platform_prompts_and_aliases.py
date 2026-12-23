@@ -10,7 +10,7 @@ from starlette.testclient import TestClient
 from skydive_agent.actions.android_executor import ANDROID_APP_PACKAGES
 from skydive_agent.actions.executor import DryRunExecutor
 from skydive_agent.actions.linux_executor import LINUX_APP_ALIASES
-from skydive_agent.actions.parser import match_instant_partial_prep
+from skydive_agent.actions.parser import _INSTANT_APP_KEYWORDS, match_instant_partial_prep
 from skydive_agent.actions.windows_executor import WINDOWS_APP_ALIASES
 from skydive_agent.agent import SHARED_SYSTEM_PROMPT, SkyDiveRuntime, build_system_prompt
 from skydive_agent.api.server import create_app
@@ -235,3 +235,20 @@ def test_instant_partial_prep_is_target_aware_and_backed_by_executor_aliases() -
         assert alias in WINDOWS_APP_ALIASES
     for alias in ("system settings", "visual studio code", "feishu", "lark"):
         assert alias in LINUX_APP_ALIASES
+
+
+def test_instant_app_tables_are_per_target_and_keep_scanning_past_unavailable_apps() -> None:
+    # Each target has its own keyword table; an app missing on a target never blocks later matches.
+    assert match_instant_partial_prep("用画图打开系统设置").args["text"] == "System Settings"
+    assert match_instant_partial_prep("打开 Safari 再打开微信", target="windows").args["text"] == "WeChat"
+    assert match_instant_partial_prep("打开备忘录和计算器", target="linux").args["text"] == "Calculator"
+    assert match_instant_partial_prep("打开终端和微信", target="android").args["text"] == "WeChat"
+
+    # Every app listed in a non-macOS table resolves in that target's executor alias map
+    for target, alias_map in (
+        ("windows", WINDOWS_APP_ALIASES),
+        ("linux", LINUX_APP_ALIASES),
+        ("android", ANDROID_APP_PACKAGES),
+    ):
+        for _pattern, app in _INSTANT_APP_KEYWORDS[target]:
+            assert app.lower() in alias_map, f"{target} instant table lists {app!r} without an executor alias"

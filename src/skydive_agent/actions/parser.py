@@ -451,61 +451,60 @@ _INSTANT_SITES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(?:\bgoogle\b|谷歌搜索)", re.IGNORECASE), "https://www.google.com"),
     (re.compile(r"(?:百度|\bbaidu\b)", re.IGNORECASE), "https://www.baidu.com"),
 )
-_INSTANT_APPS: tuple[tuple[re.Pattern[str], str], ...] = (
-    (re.compile(r"(?:vs\s*code|visual\s*studio\s*code)", re.IGNORECASE), "Visual Studio Code"),
-    (re.compile(r"(?:谷歌浏览器|浏览器|\bchrome\b)", re.IGNORECASE), "Google Chrome"),
-    (re.compile(r"\bsafari\b", re.IGNORECASE), "Safari"),
-    (re.compile(r"(?:终端|\bterminal\b)", re.IGNORECASE), "Terminal"),
-    (re.compile(r"(?:备忘录|\bnotes\b)", re.IGNORECASE), "Notes"),
-    (re.compile(r"(?:计算器|\bcalculator\b)", re.IGNORECASE), "Calculator"),
-    (re.compile(r"(?:微信|\bwechat\b)", re.IGNORECASE), "WeChat"),
-    (re.compile(r"(?:飞书|\blark\b|\bfeishu\b)", re.IGNORECASE), "Lark"),
-    (re.compile(r"(?:无边记|\bfreeform\b)", re.IGNORECASE), "Freeform"),
-    (re.compile(r"(?:画板|白板)", re.IGNORECASE), "Whiteboard"),
-    (re.compile(r"(?:画图|\bmspaint\b|\bpaint\b)", re.IGNORECASE), "Paint"),
-    (re.compile(r"(?:访达|\bfinder\b)", re.IGNORECASE), "Finder"),
-    (re.compile(r"(?:系统设置|\bsettings\b)", re.IGNORECASE), "System Settings"),
-    (re.compile(r"(?:邮件|\bmail\b)", re.IGNORECASE), "Mail"),
-    (re.compile(r"(?:日历|\bcalendar\b)", re.IGNORECASE), "Calendar"),
-)
-
-_INSTANT_APP_OVERRIDES: dict[str, dict[str, str | None]] = {
-    "macos": {
-        "Whiteboard": "Freeform",
-        "Paint": None,
-    },
-    "windows": {
-        "Safari": None,
-        "Freeform": None,
-        "Whiteboard": "Paint",
-        "Finder": "Explorer",
-        "System Settings": "Settings",
-        "Mail": None,
-        "Calendar": None,
-    },
-    "linux": {
-        "Safari": None,
-        "Notes": None,
-        "Freeform": None,
-        "Whiteboard": None,
-        "Paint": None,
-        "Finder": "Files",
-        "System Settings": "Settings",
-        "Mail": None,
-        "Calendar": None,
-    },
-    "android": {
-        "Visual Studio Code": None,
-        "Safari": None,
-        "Terminal": None,
-        "Notes": None,
-        "Freeform": None,
-        "Whiteboard": None,
-        "Paint": None,
-        "Finder": None,
-        "System Settings": "Settings",
-        "Mail": None,
-    },
+# Zero-LLM speculative app launch: one independent keyword table per device target.
+# Each table lists only apps that the target's executor can actually open (see
+# WINDOWS_APP_ALIASES / LINUX_APP_ALIASES / ANDROID_APP_PACKAGES), checked in order.
+# Edit a platform's table freely without affecting the others.
+_INSTANT_APP_KEYWORDS: dict[str, tuple[tuple[str, str], ...]] = {
+    "macos": (
+        (r"(?:vs\s*code|visual\s*studio\s*code)", "Visual Studio Code"),
+        (r"(?:谷歌浏览器|浏览器|\bchrome\b)", "Google Chrome"),
+        (r"\bsafari\b", "Safari"),
+        (r"(?:终端|\bterminal\b)", "Terminal"),
+        (r"(?:备忘录|\bnotes\b)", "Notes"),
+        (r"(?:计算器|\bcalculator\b)", "Calculator"),
+        (r"(?:微信|\bwechat\b)", "WeChat"),
+        (r"(?:飞书|\blark\b|\bfeishu\b)", "Lark"),
+        (r"(?:无边记|画板|白板|\bfreeform\b)", "Freeform"),
+        (r"(?:访达|\bfinder\b)", "Finder"),
+        (r"(?:系统设置|\bsettings\b)", "System Settings"),
+        (r"(?:邮件|\bmail\b)", "Mail"),
+        (r"(?:日历|\bcalendar\b)", "Calendar"),
+    ),
+    "windows": (
+        (r"(?:vs\s*code|visual\s*studio\s*code)", "Visual Studio Code"),
+        (r"(?:谷歌浏览器|浏览器|\bchrome\b)", "Google Chrome"),
+        (r"(?:终端|\bterminal\b)", "Terminal"),
+        (r"(?:备忘录|\bnotes\b)", "Notes"),
+        (r"(?:计算器|\bcalculator\b)", "Calculator"),
+        (r"(?:微信|\bwechat\b)", "WeChat"),
+        (r"(?:飞书|\blark\b|\bfeishu\b)", "Lark"),
+        (r"(?:画板|白板|画图|\bmspaint\b|\bpaint\b)", "Paint"),
+        (r"(?:访达|\bfinder\b)", "Explorer"),
+        (r"(?:系统设置|\bsettings\b)", "Settings"),
+    ),
+    "linux": (
+        (r"(?:vs\s*code|visual\s*studio\s*code)", "Visual Studio Code"),
+        (r"(?:谷歌浏览器|浏览器|\bchrome\b)", "Google Chrome"),
+        (r"(?:终端|\bterminal\b)", "Terminal"),
+        (r"(?:计算器|\bcalculator\b)", "Calculator"),
+        (r"(?:微信|\bwechat\b)", "WeChat"),
+        (r"(?:飞书|\blark\b|\bfeishu\b)", "Lark"),
+        (r"(?:访达|\bfinder\b)", "Files"),
+        (r"(?:系统设置|\bsettings\b)", "Settings"),
+    ),
+    "android": (
+        (r"(?:谷歌浏览器|浏览器|\bchrome\b)", "Google Chrome"),
+        (r"(?:计算器|\bcalculator\b)", "Calculator"),
+        (r"(?:微信|\bwechat\b)", "WeChat"),
+        (r"(?:飞书|\blark\b|\bfeishu\b)", "Lark"),
+        (r"(?:系统设置|\bsettings\b)", "Settings"),
+        (r"(?:日历|\bcalendar\b)", "Calendar"),
+    ),
+}
+_INSTANT_APPS_BY_TARGET: dict[str, tuple[tuple[re.Pattern[str], str], ...]] = {
+    target: tuple((re.compile(pattern, re.IGNORECASE), app) for pattern, app in table)
+    for target, table in _INSTANT_APP_KEYWORDS.items()
 }
 
 
@@ -547,11 +546,7 @@ def match_instant_partial_prep(partial_text: str, *, target: str | None = None) 
     for pat, url in _INSTANT_SITES:
         if pat.search(text):
             return ActionCommand(verb="open_url", args={"text": url}, raw=f'open_url "{url}"')
-    overrides = _INSTANT_APP_OVERRIDES[_resolve_instant_target(target)]
-    for pat, app in _INSTANT_APPS:
+    for pat, app in _INSTANT_APPS_BY_TARGET[_resolve_instant_target(target)]:
         if pat.search(text):
-            resolved_app = overrides.get(app, app)
-            if not resolved_app:
-                return None
-            return ActionCommand(verb="open_app", args={"text": resolved_app}, raw=f'open_app "{resolved_app}"')
+            return ActionCommand(verb="open_app", args={"text": app}, raw=f'open_app "{app}"')
     return None
