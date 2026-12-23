@@ -1069,7 +1069,7 @@ class SkydiveAppSession:
 
                 cleaned_len = len(partial.strip("。，！？,.!?…~～、 "))
                 cfg_a = self.runtime.cfg.agent
-                has_instant = match_instant_partial_prep(partial) is not None
+                has_instant = match_instant_partial_prep(partial, target=self._resolved_target()) is not None
                 if (
                     cfg_a.early_action_on_partial
                     and (

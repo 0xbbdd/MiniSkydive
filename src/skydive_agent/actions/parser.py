@@ -5,6 +5,7 @@ import json
 import math
 import re
 import shlex
+import sys
 
 from ..types import ActionCommand
 
@@ -459,12 +460,72 @@ _INSTANT_APPS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(?:计算器|\bcalculator\b)", re.IGNORECASE), "Calculator"),
     (re.compile(r"(?:微信|\bwechat\b)", re.IGNORECASE), "WeChat"),
     (re.compile(r"(?:飞书|\blark\b|\bfeishu\b)", re.IGNORECASE), "Lark"),
-    (re.compile(r"(?:无边记|画板|白板|\bfreeform\b)", re.IGNORECASE), "Freeform"),
+    (re.compile(r"(?:无边记|\bfreeform\b)", re.IGNORECASE), "Freeform"),
+    (re.compile(r"(?:画板|白板)", re.IGNORECASE), "Whiteboard"),
+    (re.compile(r"(?:画图|\bmspaint\b|\bpaint\b)", re.IGNORECASE), "Paint"),
     (re.compile(r"(?:访达|\bfinder\b)", re.IGNORECASE), "Finder"),
     (re.compile(r"(?:系统设置|\bsettings\b)", re.IGNORECASE), "System Settings"),
     (re.compile(r"(?:邮件|\bmail\b)", re.IGNORECASE), "Mail"),
     (re.compile(r"(?:日历|\bcalendar\b)", re.IGNORECASE), "Calendar"),
 )
+
+_INSTANT_APP_OVERRIDES: dict[str, dict[str, str | None]] = {
+    "macos": {
+        "Whiteboard": "Freeform",
+        "Paint": None,
+    },
+    "windows": {
+        "Safari": None,
+        "Freeform": None,
+        "Whiteboard": "Paint",
+        "Finder": "Explorer",
+        "System Settings": "Settings",
+        "Mail": None,
+        "Calendar": None,
+    },
+    "linux": {
+        "Safari": None,
+        "Notes": None,
+        "Freeform": None,
+        "Whiteboard": None,
+        "Paint": None,
+        "Finder": "Files",
+        "System Settings": "Settings",
+        "Mail": None,
+        "Calendar": None,
+    },
+    "android": {
+        "Visual Studio Code": None,
+        "Safari": None,
+        "Terminal": None,
+        "Notes": None,
+        "Freeform": None,
+        "Whiteboard": None,
+        "Paint": None,
+        "Finder": None,
+        "System Settings": "Settings",
+        "Mail": None,
+    },
+}
+
+
+def _resolve_instant_target(target: str | None) -> str:
+    if target is None:
+        return "macos"
+    t = target.strip().lower()
+    if t in ("android", "phone", "mobile", "adb"):
+        return "android"
+    if t in ("windows", "win", "win32"):
+        return "windows"
+    if t in ("linux", "x11", "wayland", "ubuntu"):
+        return "linux"
+    if t in ("macos", "mac", "darwin"):
+        return "macos"
+    if sys.platform == "win32":
+        return "windows"
+    if sys.platform.startswith("linux"):
+        return "linux"
+    return "macos"
 
 
 def match_instant_clear(text: str) -> ActionCommand | None:
@@ -474,7 +535,7 @@ def match_instant_clear(text: str) -> ActionCommand | None:
     return None
 
 
-def match_instant_partial_prep(partial_text: str) -> ActionCommand | None:
+def match_instant_partial_prep(partial_text: str, *, target: str | None = None) -> ActionCommand | None:
     """Zero-LLM overlay clear or speculative reversible app/site open mid-sentence."""
     text = (partial_text or "").strip()
     if clear := match_instant_clear(text):
@@ -486,7 +547,11 @@ def match_instant_partial_prep(partial_text: str) -> ActionCommand | None:
     for pat, url in _INSTANT_SITES:
         if pat.search(text):
             return ActionCommand(verb="open_url", args={"text": url}, raw=f'open_url "{url}"')
+    overrides = _INSTANT_APP_OVERRIDES[_resolve_instant_target(target)]
     for pat, app in _INSTANT_APPS:
         if pat.search(text):
-            return ActionCommand(verb="open_app", args={"text": app}, raw=f'open_app "{app}"')
+            resolved_app = overrides.get(app, app)
+            if not resolved_app:
+                return None
+            return ActionCommand(verb="open_app", args={"text": resolved_app}, raw=f'open_app "{resolved_app}"')
     return None
