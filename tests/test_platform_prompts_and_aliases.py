@@ -10,7 +10,7 @@ from starlette.testclient import TestClient
 from skydive_agent.actions.android_executor import ANDROID_APP_PACKAGES
 from skydive_agent.actions.executor import DryRunExecutor
 from skydive_agent.actions.linux_executor import LINUX_APP_ALIASES
-from skydive_agent.actions.parser import match_instant_partial_prep
+from skydive_agent.actions.parser import _INSTANT_APP_KEYWORDS, match_instant_partial_prep
 from skydive_agent.actions.windows_executor import WINDOWS_APP_ALIASES
 from skydive_agent.agent import SHARED_SYSTEM_PROMPT, SkyDiveRuntime, build_system_prompt
 from skydive_agent.api.server import create_app
@@ -237,6 +237,33 @@ def test_instant_partial_prep_is_target_aware_and_backed_by_executor_aliases() -
         assert alias in LINUX_APP_ALIASES
 
 
+def test_instant_app_tables_are_per_target_and_keep_scanning_past_unavailable_apps() -> None:
+    # Each target has its own keyword table; an app missing on a target never blocks later matches.
+    assert match_instant_partial_prep("用画图打开系统设置").args["text"] == "System Settings"
+    assert match_instant_partial_prep("打开 Safari 再打开微信", target="windows").args["text"] == "WeChat"
+    assert match_instant_partial_prep("打开备忘录和计算器", target="linux").args["text"] == "Calculator"
+    assert match_instant_partial_prep("打开终端和微信", target="android").args["text"] == "WeChat"
+
+    # Windows opens Notepad for both 记事本 and 备忘录; Android covers common third-party apps
+    assert match_instant_partial_prep("打开记事本", target="windows").args["text"] == "Notepad"
+    assert match_instant_partial_prep("打开备忘录", target="windows").args["text"] == "Notepad"
+    assert match_instant_partial_prep("打开QQ", target="android").args["text"] == "QQ"
+    assert match_instant_partial_prep("打开QQ音乐", target="android") is None
+    assert match_instant_partial_prep("打开快手", target="android").args["text"] == "快手"
+    assert match_instant_partial_prep("打开支付宝", target="android") is None  # payment words never pre-launch
+    assert match_instant_partial_prep("打开高德地图导航回家", target="android").args["text"] == "Amap"
+    assert match_instant_partial_prep("打开淘宝", target="windows") is None
+
+    # Every app listed in a non-macOS table resolves in that target's executor alias map
+    for target, alias_map in (
+        ("windows", WINDOWS_APP_ALIASES),
+        ("linux", LINUX_APP_ALIASES),
+        ("android", ANDROID_APP_PACKAGES),
+    ):
+        for _pattern, app in _INSTANT_APP_KEYWORDS[target]:
+            assert app.lower() in alias_map, f"{target} instant table lists {app!r} without an executor alias"
+
+
 def test_run_bash_cmd_exe_hint_only_on_windows_hosts() -> None:
     for target in ("macos", "windows", "linux", "android"):
         win_host = build_system_prompt(target, host_platform="win32")
@@ -246,4 +273,3 @@ def test_run_bash_cmd_exe_hint_only_on_windows_hosts() -> None:
             prompt = build_system_prompt(target, host_platform=host)
             assert "cmd.exe" not in prompt
             assert "__RUN_BASH_SHELL_HINT__" not in prompt
-
