@@ -21,12 +21,20 @@ for cand in python3.12 python3.11 python3; do
   fi
 done
 
+# Silero VAD ONNX weights, installed WITHOUT the 2 GB PyTorch. Optional: if the download fails the
+# brain falls back to its built-in energy VAD, so warn and keep installing instead of aborting.
+install_silero_vad() {
+  if ! "$@" --no-deps silero-vad; then
+    echo "[WARN] silero-vad could not be installed; MiniSkydive will fall back to the built-in energy VAD." >&2
+    echo "       Retry later with: $* --no-deps silero-vad" >&2
+  fi
+}
+
 if [ -n "$PYTHON_BIN" ] && "$PYTHON_BIN" -m venv --help >/dev/null 2>&1; then
   "$PYTHON_BIN" -m venv "$ROOT/.venv"
   "$ROOT/.venv/bin/python" -m pip install --upgrade pip
   "$ROOT/.venv/bin/python" -m pip install -e "$ROOT" mss
-  # Install Silero VAD ONNX weights WITHOUT pulling 2GB PyTorch
-  "$ROOT/.venv/bin/python" -m pip install --no-deps silero-vad
+  install_silero_vad "$ROOT/.venv/bin/python" -m pip install
 else
   if ! command -v uv >/dev/null 2>&1; then
     curl -LsSf https://astral.sh/uv/install.sh | sh
@@ -34,8 +42,7 @@ else
   fi
   uv venv --python 3.12 "$ROOT/.venv"
   uv pip install --python "$ROOT/.venv/bin/python" -e "$ROOT" mss
-  # Install Silero VAD ONNX weights WITHOUT pulling 2GB PyTorch
-  uv pip install --python "$ROOT/.venv/bin/python" --no-deps silero-vad
+  install_silero_vad uv pip install --python "$ROOT/.venv/bin/python"
 fi
 
 if [ -x "$ROOT/.venv/bin/python" ]; then

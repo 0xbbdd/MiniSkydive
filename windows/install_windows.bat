@@ -26,6 +26,7 @@ echo [..] Installing Silero VAD ONNX weights ^(--no-deps: without the 2 GB PyTor
 ".venv\Scripts\python.exe" -m pip install --no-deps silero-vad
 if errorlevel 1 (
     echo [WARN] silero-vad could not be installed; MiniSkydive will fall back to the built-in energy VAD.
+    echo        Retry later with: .venv\Scripts\python.exe -m pip install --no-deps silero-vad
 )
 
 echo [..] Verifying local VAD...
