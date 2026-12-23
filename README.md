@@ -2,8 +2,9 @@
   <a href="https://miniskydive.github.io"><img src="assets/banner.png" width="100%" alt="MiniSkydive — An Open-Source Exploration of OpenAI's Skydive" /></a>
   <p><strong>You Speak, I Act</strong> — An open-source Skydive style desktop agent</p>
   <p><strong>macOS · Windows · Linux · Android Phone · MCP/Skill</strong></p>
+  <p><sub>💡 <strong>Platform Note:</strong> <strong>macOS</strong> currently delivers the best &amp; complete native experience; other OS builds (<strong>Windows · Linux · Android</strong>) are preview releases for early testing.</sub></p>
   <p>
-    <a href="MiniSkydive_Technical_Report.pdf"><img src="https://img.shields.io/badge/Paper-Technical%20Report%20(.pdf)-b31b1b?style=flat-square&logo=arxiv&logoColor=white" alt="Technical Report (PDF)" /></a>
+    <a href="https://arxiv.org/pdf/2612.35593"><img src="https://img.shields.io/badge/arXiv-2612.35593-b31b1b?style=flat-square&logo=arxiv&logoColor=white" alt="arXiv Paper (2612.35593)" /></a>
     <a href="skydive-arena"><img src="https://img.shields.io/badge/Benchmark-Skydive--Arena%20(13%20Tasks)-ea580c?style=flat-square&logo=googlechrome&logoColor=white" alt="Skydive-Arena Benchmark" /></a>
     <br />
     <a href="https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-macOS-arm64.dmg"><img src="https://img.shields.io/badge/macOS-.dmg-0ea5e9?style=flat-square&logo=apple&logoColor=white" alt="macOS App (.dmg)" /></a>
@@ -23,7 +24,7 @@
 </div>
 
 <p align="center">
-  [<a href="https://miniskydive.github.io">🌐 Project Homepage</a>] &nbsp;|&nbsp; [<a href="MiniSkydive_Technical_Report.pdf">📄 Technical Report</a>] &nbsp;|&nbsp; [<a href="skydive-arena">🏟️ Skydive-Arena Benchmark</a>]
+  [<a href="https://miniskydive.github.io">🌐 Project Homepage</a>] &nbsp;|&nbsp; [<a href="https://arxiv.org/pdf/2612.35593">📄 Paper (arXiv)</a>] &nbsp;|&nbsp; [<a href="skydive-arena">🏟️ Skydive-Arena Benchmark</a>]
   <br />
   [<a href="https://youtu.be/8TUHeB0NAtU">📽️ Demo Video (English)</a>] &nbsp;|&nbsp; [<a href="https://youtu.be/d3icdHYXgNI">📽️ 演示视频（中文）</a>]
 </p>
@@ -167,31 +168,33 @@ curl -X POST http://127.0.0.1:8790/v1/config \
 
 ## Quick Start
 
+> **Platform Experience Note:** **macOS** currently provides the best and most complete native experience (SwiftUI + ScreenCaptureKit + Metal overlay). **Windows, Linux, and Android** versions are currently preview builds intended for hands-on trial — feedback and community contributions are welcome!
+
 <div align="center">
 <table>
   <tr>
     <td align="center" width="20%">
       <img src="assets/platforms/macos.svg" width="38" height="38" alt="macOS" /><br />
       <strong>macOS</strong><br />
-      <sub>✓ Available</sub><br />
+      <sub>★ Best Experience</sub><br />
       <a href="https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-macOS-arm64.dmg">Apple Silicon (.dmg)</a> · <a href="https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-macOS-x86_64.dmg">Intel (.dmg)</a>
     </td>
     <td align="center" width="20%">
       <img src="assets/platforms/windows.svg" width="38" height="38" alt="Windows" /><br />
       <strong>Windows</strong><br />
-      <sub>✓ Available</sub><br />
+      <sub>Preview (For Trial)</sub><br />
       <a href="https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-Windows-x64-Setup.exe">Windows 10/11 (.exe)</a> · <a href="docs/windows.md">Guide</a>
     </td>
     <td align="center" width="20%">
       <img src="assets/platforms/linux.svg" width="38" height="38" alt="Linux" /><br />
       <strong>Linux</strong><br />
-      <sub>✓ Available</sub><br />
+      <sub>Preview (For Trial)</sub><br />
       <a href="https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-Linux-x86_64.run">Linux x86_64 (.run)</a> · <a href="docs/linux.md">Guide</a>
     </td>
     <td align="center" width="20%">
       <img src="assets/platforms/android.svg" width="38" height="38" alt="Phone" /><br />
       <strong>Phone</strong><br />
-      <sub>✓ Android App &amp; ADB</sub><br />
+      <sub>Preview (Android &amp; ADB)</sub><br />
       <a href="https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-Android.apk">Android (.apk)</a> · <a href="docs/phone.md">Guide</a>
     </td>
     <td align="center" width="20%">
@@ -261,21 +264,39 @@ Scan the group QR code with WeChat to join the MiniSkydive Discussion Group (val
 
 ## Citation
 
-If you find **MiniSkydive** or **Skydive-Arena** helpful in your research or applications, please consider citing our [Technical Report](MiniSkydive_Technical_Report.pdf):
+If you find **MiniSkydive** or **Skydive-Arena** helpful in your research or applications, please consider citing our [Paper (arXiv:2612.35593)](https://arxiv.org/pdf/2612.35593):
 
 ```bibtex
 @article{nie2026miniskydive,
   title   = {MiniSkydive: Exploring Open-Source Full-Duplex Agents for Real-Time Computer Use and Interaction},
   author  = {Nie, Chang and Liu, Xiaoyu and Ji, Yuhao and Dong, Shaoqi and Du, Yuxuan and Fu, Chaoyou},
-  journal = {Technical Report},
+  journal = {arXiv preprint arXiv:2612.35593},
   year    = {2026},
-  url     = {https://github.com/MiG-NJU/MiniSkydive/blob/main/MiniSkydive_Technical_Report.pdf}
+  url     = {https://arxiv.org/pdf/2612.35593}
 }
 ```
 
 ## Acknowledgments
 
 We gratefully acknowledge **SkyDive** for its pioneering work and inspiration in macOS computer-use interaction, native overlay design, and desktop agent architecture.
+
+## Contributors
+
+Thanks to everyone who has contributed to **MiniSkydive**! See [CONTRIBUTING.md](CONTRIBUTING.md) to get involved.
+
+<a href="https://github.com/MiG-NJU/MiniSkydive/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=MiG-NJU/MiniSkydive" alt="MiniSkydive Contributors" />
+</a>
+
+## Star History
+
+<a href="https://www.star-history.com/#MiG-NJU/MiniSkydive&Date">
+ <picture>
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=MiG-NJU/MiniSkydive&type=Date&theme=dark" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=MiG-NJU/MiniSkydive&type=Date" />
+   <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=MiG-NJU/MiniSkydive&type=Date" width="100%" />
+ </picture>
+</a>
 
 ## License
 
