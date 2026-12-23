@@ -24,3 +24,9 @@ cd MiniSkydive
 windows\install_windows.bat
 windows\start_windows.bat
 ```
+
+### 校准归一化指针坐标
+
+Windows 客户端将截图的首尾像素分别映射到屏幕的首尾像素。如果模型仍然向同一方向偏移，先在屏幕不同位置多次测量，再决定是否校准。
+
+在使用 `coord_space = "normalized"` 的应用会话中，可在 `config.toml` 的 `[agent]` 下设置 `normalized_pointer_offset_x` 和 `normalized_pointer_offset_y`，重启服务后生效。两项默认为零。分别按轴计算，取「目标坐标减实际落点」的中位数，乘以 1000，再除以对应屏幕尺寸减一。正值向右、向下修正。更换模型或截图分辨率后，请用新目标复测。校准作用于指针操作，包括拖动起点和终点，不影响标注和像素坐标指令。

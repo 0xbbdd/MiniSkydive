@@ -1241,3 +1241,24 @@ def test_issue25_windows_stdio_pipe_exits_cleanly_on_eof(monkeypatch) -> None:
     assert replies[0]["id"] == 1 and replies[0]["result"]["serverInfo"]["name"] == SERVER_NAME
     assert replies[1]["id"] == 2 and len(replies[1]["result"]["tools"]) == 4
     assert replies[2]["id"] is None and replies[2]["error"]["code"] == -32700
+
+
+def test_normalized_pointer_calibration_precedes_rounding_and_clamps():
+    frame = ScreenFrame(jpeg_bytes=b"", width=1001, height=501)
+    offset = (4.0, -6.0)
+    click = ActionCommand("click", {"x": 500, "y": 500}, "click 500 500")
+    line, target = translate_command_to_skydive(click, frame, normalized_pointer_offset=offset)
+    assert line == "click 504 247"
+    fractional = (0.6, -1.2)
+    assert translate_command_to_skydive(
+        click, frame, normalized_pointer_offset=fractional
+    )[0] == "click 501 249"
+    assert target == {"x": 504, "y": 247, "display": 0}
+    assert translate_command_to_skydive(click, frame)[0] == "click 500 250"
+    assert translate_command_to_skydive(
+        click, frame, coord_space="pixel", normalized_pointer_offset=offset
+    )[0] == "click 500 500"
+    drag = ActionCommand("drag", {"x1": 0, "y1": 0, "x2": 1000, "y2": 1000}, "drag 0 0 1000 1000")
+    assert translate_command_to_skydive(drag, frame, normalized_pointer_offset=offset)[0] == "drag 4 0 1000 497"
+    label = ActionCommand("label", {"x": 500, "y": 500, "text": "A"}, 'label 500 500 "A"')
+    assert translate_command_to_skydive(label, frame, normalized_pointer_offset=offset)[0].startswith("label 500 250 ")

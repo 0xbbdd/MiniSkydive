@@ -160,7 +160,7 @@ def test_windows_struct_sizing_coord_mapping_and_unicode_encoding():
 
     frame = ScreenFrame(jpeg_bytes=b"", width=1280, height=720, seq=1)
     px, py = map_windows_coords(640, 360, frame=frame, primary_bounds=(0, 0, 2560, 1440), coord_space="pixel")
-    assert (px, py) == (1280, 720)
+    assert (px, py) == (1281, 721)  # nearest pixel on the inclusive display interval
 
     # Multi-monitor virtual desktop (-1920, 0, 4480, 1440): primary origin (0, 0) maps to ~28086
     ax, ay = normalize_to_win32_absolute(0, 720, (-1920, 0, 4480, 1440))
@@ -1715,3 +1715,14 @@ def test_run_safe_bash_strips_cmd_c_prefix_on_windows(tmp_path):
     res = asyncio.run(run_safe_bash("cmd /c dir /b", cwd=tmp_path))
     assert res.blocked is False and res.exit_code == 0
     assert res.command == "dir /b"
+
+
+def test_windows_pixel_mapping_preserves_identity_and_corners():
+    frame = ScreenFrame(jpeg_bytes=b"", width=1280, height=720)
+    for x, y in [(0, 0), (640, 360), (960, 540), (1279, 719)]:
+        assert map_windows_coords(x, y, frame=frame, primary_bounds=(0, 0, 1280, 720)) == (x, y)
+    bounds = (-2560, 10, 2560, 1440)
+    assert map_windows_coords(1279, 719, frame=frame, primary_bounds=bounds) == (-1, 1449)
+    assert map_windows_coords(-10, 800, frame=frame, primary_bounds=bounds) == (-2560, 1449)
+    tiny = ScreenFrame(jpeg_bytes=b"", width=1, height=1)
+    assert map_windows_coords(0, 0, frame=tiny, primary_bounds=bounds) == (-2560, 10)
