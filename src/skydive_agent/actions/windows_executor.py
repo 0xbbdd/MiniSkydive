@@ -800,8 +800,10 @@ def map_windows_coords(
     ox, oy, pw, ph = primary_bounds
     pw, ph = max(1, pw), max(1, ph)
     if coord_space == "pixel" and frame is not None and frame.width > 0 and frame.height > 0:
-        nx = max(0.0, min(1.0, float(x) / float(frame.width)))
-        ny = max(0.0, min(1.0, float(y) / float(frame.height)))
+        # The wire protocol maps 1000 to the last pixel, not the frame extent.
+        # Use the same inclusive interval on both sides so 1:1 maps are exact.
+        nx = max(0.0, min(1.0, float(x) / max(1, frame.width - 1)))
+        ny = max(0.0, min(1.0, float(y) / max(1, frame.height - 1)))
     elif coord_space == "pixel":
         return (
             ox + max(0, min(pw - 1, int(round(float(x))))),
