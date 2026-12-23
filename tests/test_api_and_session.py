@@ -1153,6 +1153,7 @@ def test_mcp_stdio_subprocess_roundtrip() -> None:
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
+        encoding="utf-8",
         env=env,
     )
     try:

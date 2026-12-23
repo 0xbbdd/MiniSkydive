@@ -113,13 +113,22 @@ def test_android_executor_touch_scroll_cjk_and_apps(monkeypatch):
         r_rot = await ex.execute(parse_action_line("click 640 288"), landscape_frame)
         assert r_rot.ok and shell_calls[-1] == "input tap 1200 540"
 
-        # Switch back to portrait and test natural touchscreen scroll (dy < 0 => swipe finger UP)
+        # Switch back to portrait and test touchscreen scroll: DY>0 scrolls DOWN => finger swipes UP
         _DEVICE_DIMENSIONS["phone-1"] = (1080, 2400)
-        r_scr = await ex.execute(parse_action_line("scroll 288 640 0 -5"), portrait_frame)
+        r_scr = await ex.execute(parse_action_line("scroll 288 640 0 5"), portrait_frame)
         assert r_scr.ok
         parts = shell_calls[-1].split()
         # `input swipe sx sy ex ey 280` -> ey < sy (finger moves UP to scroll content down)
         assert parts[:2] == ["input", "swipe"] and int(parts[5]) < int(parts[3])
+        # DY<0 scrolls UP => finger swipes DOWN (ey > sy); DX>0 scrolls RIGHT => finger swipes LEFT (ex < sx)
+        r_scr_up = await ex.execute(parse_action_line("scroll 288 640 0 -5"), portrait_frame)
+        assert r_scr_up.ok
+        parts_up = shell_calls[-1].split()
+        assert parts_up[:2] == ["input", "swipe"] and int(parts_up[5]) > int(parts_up[3])
+        r_scr_right = await ex.execute(parse_action_line("scroll 288 640 5 0"), portrait_frame)
+        assert r_scr_right.ok
+        parts_right = shell_calls[-1].split()
+        assert parts_right[:2] == ["input", "swipe"] and int(parts_right[4]) < int(parts_right[2])
 
         # CJK text via ADBKeyboard base64 broadcast
         r_cjk = await ex.execute(parse_action_line('type "你好世界"'), portrait_frame)
@@ -440,6 +449,7 @@ from skydive_agent.actions.windows_executor import (
     INPUT_MOUSE,
     KEYEVENTF_KEYUP,
     KEYEVENTF_UNICODE,
+    MOUSEEVENTF_HWHEEL,
     MOUSEEVENTF_LEFTDOWN,
     MOUSEEVENTF_LEFTUP,
     MOUSEEVENTF_RIGHTDOWN,
@@ -683,9 +693,9 @@ def test_strict_win32_gdi_capture_sendinput_and_esc_monitor(monkeypatch):
     assert left_downs == left_ups >= 5
     assert right_downs == right_ups == 1
 
-    # Verify negative wheel scroll (-5 * 120 = -600 -> uint32 0xFFFFFDA8)
+    # Verify wheel scroll: DY<0 scrolls UP => positive wheel delta (5 notches * 120 = +600)
     wheels = [e for e in fake.sent_inputs if e["type"] == "mouse" and (e["flags"] & MOUSEEVENTF_WHEEL)]
-    assert len(wheels) == 1 and wheels[0]["data"] == ((-600) & 0xFFFFFFFF)
+    assert len(wheels) == 1 and wheels[0]["data"] == 600
 
     # Verify Ctrl down & up around 'C' for `hotkey cmd+c`
     ctrl_downs = [e for e in fake.sent_inputs if e["type"] == "key" and e["vk"] == 0x11 and not (e["flags"] & KEYEVENTF_KEYUP)]
@@ -734,6 +744,49 @@ def test_strict_win32_gdi_capture_sendinput_and_esc_monitor(monkeypatch):
             mon.stop()
 
     asyncio.run(run_esc_test())
+
+
+def test_windows_scroll_direction_and_pixel_ticks(monkeypatch):
+    """Protocol convention: DY>0 scrolls DOWN, DY<0 scrolls UP, DX>0 scrolls RIGHT (pixels).
+
+    Windows wheel deltas are positive when rotated forward (= scroll UP), so DY>0 must map to a
+    negative delta. Large pixel deltas are converted to notches (~60 px per notch, capped at 20).
+    """
+    fake = _FakeWin32Env(640, 360)
+    monkeypatch.setattr(win_mod, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(ctypes, "windll", fake.windll, raising=False)
+    win_mod._DPI_INITIALIZED = False
+    ex = WindowsExecutor(app_open_wait_ms=0, coord_space="pixel")
+    frame = ScreenFrame(jpeg_bytes=b"", width=320, height=180, seq=1)
+
+    async def run_scroll(raw: str) -> list[dict[str, Any]]:
+        fake.sent_inputs.clear()
+        cmd = parse_action_line(raw)
+        assert cmd is not None, raw
+        res = await ex.execute(cmd, frame)
+        assert res.ok, res.error
+        return [e for e in fake.sent_inputs if e["type"] == "mouse" and (e["flags"] & (MOUSEEVENTF_WHEEL | MOUSEEVENTF_HWHEEL))]
+
+    # DY>0 = scroll down -> negative wheel delta (5 px -> 5 notches)
+    w = asyncio.run(run_scroll("scroll 160 90 0 5"))
+    assert len(w) == 1 and (w[0]["flags"] & MOUSEEVENTF_WHEEL)
+    assert w[0]["data"] == ((-600) & 0xFFFFFFFF)
+
+    # DY<0 = scroll up -> positive wheel delta
+    w = asyncio.run(run_scroll("scroll 160 90 0 -5"))
+    assert len(w) == 1 and w[0]["data"] == 600
+
+    # Large pixel delta: 480 px -> 480 // 60 = 8 notches (NOT 480 notches)
+    w = asyncio.run(run_scroll("scroll 160 90 0 480"))
+    assert len(w) == 1 and w[0]["data"] == ((-8 * 120) & 0xFFFFFFFF)
+
+    # DX>0 = scroll right -> positive HWHEEL
+    w = asyncio.run(run_scroll("scroll 160 90 5 0"))
+    assert len(w) == 1 and (w[0]["flags"] & MOUSEEVENTF_HWHEEL) and w[0]["data"] == 600
+
+    # DX<0 = scroll left -> negative HWHEEL
+    w = asyncio.run(run_scroll("scroll 160 90 -5 0"))
+    assert len(w) == 1 and (w[0]["flags"] & MOUSEEVENTF_HWHEEL) and w[0]["data"] == ((-600) & 0xFFFFFFFF)
 
 
 class _RecordingTk:
@@ -1549,3 +1602,116 @@ def test_sync_runtime_config_applies_virtual_cursor(monkeypatch: Any) -> None:
     client._sync_runtime_config_from_backend()
 
     assert client.virtual_cursor_enabled is False
+
+
+# === test_windows_bash_tool.py ===
+"""Windows-only run_safe_bash helpers: cmd /c wrapper, output decoding, destructive-command filter."""
+import asyncio
+import sys
+from types import SimpleNamespace
+
+import pytest
+
+from skydive_agent.actions import bash_tool as bash_tool_mod
+from skydive_agent.actions.bash_tool import (
+    check_bash_safety,
+    decode_process_output,
+    normalize_bash_command,
+    parse_bash_directive,
+    run_safe_bash,
+)
+
+
+def test_normalize_bash_command_strips_cmd_wrapper_on_windows_only():
+    def win(cmd: str) -> str:
+        return normalize_bash_command(cmd, platform="win32")
+
+    assert win("cmd /c dir /b") == "dir /b"
+    assert win("cmd.exe /c dir /b") == "dir /b"
+    assert win("CMD /C dir /b") == "dir /b"
+    assert win("cmd /d /c dir /b") == "dir /b"
+    assert win('cmd /c "dir /b"') == "dir /b"
+    assert win("cmd /c cmd /c dir /b") == "dir /b"
+    assert win("dir /b") == "dir /b"
+    assert win("echo cmd /c is fine") == "echo cmd /c is fine"
+    assert win("") == ""
+    # Other hosts keep the command untouched
+    assert normalize_bash_command("cmd /c dir /b", platform="linux") == "cmd /c dir /b"
+    assert normalize_bash_command("cmd /c dir /b", platform="darwin") == "cmd /c dir /b"
+
+
+def test_parse_bash_directive_normalizes_cmd_wrapper_on_windows(monkeypatch):
+    monkeypatch.setattr(bash_tool_mod, "sys", SimpleNamespace(platform="win32"))
+    assert parse_bash_directive("run_bash cmd /c dir /b") == "dir /b"
+    assert parse_bash_directive("bash cmd.exe /c echo hi") == "echo hi"
+    assert parse_bash_directive("run_bash dir /b") == "dir /b"
+    monkeypatch.setattr(bash_tool_mod, "sys", SimpleNamespace(platform="linux"))
+    assert parse_bash_directive("run_bash cmd /c dir /b") == "cmd /c dir /b"
+
+
+def test_decode_process_output_windows_code_page_fallbacks(monkeypatch):
+    assert decode_process_output("中文.txt".encode("utf-8"), platform="win32") == "中文.txt"
+    # Chinese Windows: console OEM code page is cp936/GBK
+    monkeypatch.setattr(bash_tool_mod, "_windows_fallback_encodings", lambda: ("gbk",))
+    assert decode_process_output("测试文件.txt".encode("gbk"), platform="win32") == "测试文件.txt"
+    # Western Windows: cmd built-ins write the OEM code page (cp850), not the ANSI one (cp1252)
+    monkeypatch.setattr(bash_tool_mod, "_windows_fallback_encodings", lambda: ("cp850", "cp1252"))
+    assert decode_process_output("café.txt".encode("cp850"), platform="win32") == "café.txt"
+    # A missing codec (e.g. "oem" off Windows) is skipped
+    monkeypatch.setattr(bash_tool_mod, "_windows_fallback_encodings", lambda: ("no-such-codec", "gbk"))
+    assert decode_process_output("测试文件.txt".encode("gbk"), platform="win32") == "测试文件.txt"
+    # Non-Windows hosts keep plain UTF-8 decoding
+    gbk = "测试".encode("gbk")
+    assert decode_process_output(gbk, platform="linux") == gbk.decode("utf-8", errors="replace")
+
+
+def test_check_bash_safety_blocks_windows_destructive_commands():
+    for cmd in (
+        "rd /s /q C:\\",
+        'rmdir /s /q "C:\\"',
+        "rd /q/s C:\\",
+        "rd /s /q %USERPROFILE%",
+        "rd /s /q $env:USERPROFILE",
+        "rd /s /q C:\\Users\\me",
+        "rmdir /s /q C:\\Users",
+        "del /f /s /q C:\\*",
+        "del /s /q C:\\",
+        "del /s /q %SYSTEMDRIVE%\\*",
+        "format C:",
+        "Remove-Item -Recurse -Force C:\\",
+        "Remove-Item C:\\ -Recurse -Force",
+        "Remove-Item -Recurse -Force $env:USERPROFILE",
+        "ri $HOME -r",
+        'powershell -NoProfile -Command "Remove-Item -Recurse -Force C:\\"',
+        "pwsh -c 'rm -r -fo ~'",
+        "cd /d C:\\ && rd /s /q C:\\",
+    ):
+        assert check_bash_safety(cmd, platform="win32") is not None, cmd
+    for cmd in (
+        "dir /b",
+        "dir C:\\",
+        'type "C:\\Users\\me\\notes.txt"',
+        "rd /s /q .\\build",
+        "rd /s /q C:\\Users\\me\\Downloads\\tmp",
+        "del /q foo.txt",
+        "echo format C: is fine",
+        "Remove-Item -Recurse D:\\tmp\\foo",
+        "Remove-Item -Recurse C:\\Users\\me\\project\\build",
+    ):
+        assert check_bash_safety(cmd, platform="win32") is None, cmd
+    # Windows-only patterns are not applied on other hosts
+    assert check_bash_safety("rd /s /q C:\\", platform="linux") is None
+
+
+def test_run_safe_bash_normalizes_nested_cmd_wrapper_before_safety(tmp_path, monkeypatch):
+    monkeypatch.setattr(bash_tool_mod, "sys", SimpleNamespace(platform="win32"))
+    blocked = asyncio.run(run_safe_bash("cmd /c rd /s /q C:\\", cwd=tmp_path))
+    assert blocked.blocked is True and blocked.exit_code == -1
+    assert blocked.command == "rd /s /q C:\\"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="cmd.exe specific")
+def test_run_safe_bash_strips_cmd_c_prefix_on_windows(tmp_path):
+    res = asyncio.run(run_safe_bash("cmd /c dir /b", cwd=tmp_path))
+    assert res.blocked is False and res.exit_code == 0
+    assert res.command == "dir /b"

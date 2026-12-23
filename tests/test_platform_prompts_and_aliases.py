@@ -262,3 +262,14 @@ def test_instant_app_tables_are_per_target_and_keep_scanning_past_unavailable_ap
     ):
         for _pattern, app in _INSTANT_APP_KEYWORDS[target]:
             assert app.lower() in alias_map, f"{target} instant table lists {app!r} without an executor alias"
+
+
+def test_run_bash_cmd_exe_hint_only_on_windows_hosts() -> None:
+    for target in ("macos", "windows", "linux", "android"):
+        win_host = build_system_prompt(target, host_platform="win32")
+        assert "runs through `cmd.exe`" in win_host
+        assert "do not wrap the command in `cmd /c`" in win_host
+        for host in ("darwin", "linux"):
+            prompt = build_system_prompt(target, host_platform=host)
+            assert "cmd.exe" not in prompt
+            assert "__RUN_BASH_SHELL_HINT__" not in prompt
