@@ -1726,3 +1726,96 @@ def test_windows_pixel_mapping_preserves_identity_and_corners():
     assert map_windows_coords(-10, 800, frame=frame, primary_bounds=bounds) == (-2560, 1449)
     tiny = ScreenFrame(jpeg_bytes=b"", width=1, height=1)
     assert map_windows_coords(0, 0, frame=tiny, primary_bounds=bounds) == (-2560, 10)
+
+
+# === test_windows_frame_publisher.py ===
+import asyncio
+import importlib.util
+import json
+import time
+from pathlib import Path
+
+from skydive_agent.types import ScreenFrame
+
+
+def test_concurrent_frame_producers_send_distinct_paired_ids():
+    path = Path(__file__).resolve().parents[1] / "windows" / "miniskydive_win.py"
+    spec = importlib.util.spec_from_file_location("miniskydive_win_frames", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    async def check():
+        first_binary = asyncio.Event()
+        unblock = asyncio.Event()
+        sent = []
+
+        class Socket:
+            async def send(self, value):
+                sent.append(value)
+                if len(sent) == 1:
+                    first_binary.set()
+                    await unblock.wait()
+
+        pub = module._FramePublisher(Socket(), time.monotonic())
+        streaming = ScreenFrame(jpeg_bytes=b"ordinary-image", width=4, height=4)
+        requested = ScreenFrame(jpeg_bytes=b"requested-image", width=5, height=5)
+        video_task = asyncio.create_task(pub.publish(streaming, "media.frame.meta", change_ratio=0.1))
+        await first_binary.wait()
+        fresh_task = asyncio.create_task(pub.publish(requested, "media.frame.result", request_id="r1", ok=True))
+        await asyncio.sleep(0)
+        assert len(sent) == 1
+        unblock.set()
+        await asyncio.gather(video_task, fresh_task)
+        b1, meta, b2, result = sent
+        assert module.MEDIA_HEADER.unpack_from(b1)[2] == json.loads(meta)["data"]["seq"] == 1
+        assert module.MEDIA_HEADER.unpack_from(b2)[2] == json.loads(result)["data"]["seq"] == 2
+        assert b1[module.MEDIA_HEADER.size:] == streaming.jpeg_bytes
+        assert b2[module.MEDIA_HEADER.size:] == requested.jpeg_bytes
+        assert pub.latest.seq == 2
+
+    asyncio.run(check())
+
+
+# === test_windows_stop_semantics.py ===
+import importlib.util
+import queue
+from pathlib import Path
+from threading import Event
+from unittest.mock import Mock
+
+import pytest
+
+
+def _stop_client_module():
+    path = Path(__file__).resolve().parents[1] / "windows" / "miniskydive_win.py"
+    spec = importlib.util.spec_from_file_location("miniskydive_win_stop", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.parametrize("phase", ["Action", "Planning", "Tool", "Search", "Opening"])
+def test_active_backend_phase_keeps_stop_visible(phase):
+    module = _stop_client_module()
+    client = module.MiniSkydiveWindowsClient.__new__(module.MiniSkydiveWindowsClient)
+    client.ui_queue = queue.Queue()
+    client.state_lbl, client.dot_lbl, client.stop_btn = Mock(), Mock(), Mock()
+    client._cursor_item_ids = []
+    client.dpi_scale = 1.0
+    client.entry = Mock()
+    client.task_active = False
+    client.stop_flag = Event()
+    client.stop_flag.set()
+    client._ink_items, client._caption_ids = [], []
+
+    client.ui_queue.put(("status", ("Working", phase)))
+    client._ui_tick()
+    client.state_lbl.configure.assert_called_with(text=phase.upper())
+    client.stop_btn.pack.assert_called_once()
+    assert client.task_active
+    client.ui_queue.put(("status", ("Listening", None)))
+    client._ui_tick()
+    client.stop_btn.pack_forget.assert_called_once()
+    assert not client.task_active
