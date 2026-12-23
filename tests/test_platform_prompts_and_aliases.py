@@ -235,3 +235,15 @@ def test_instant_partial_prep_is_target_aware_and_backed_by_executor_aliases() -
         assert alias in WINDOWS_APP_ALIASES
     for alias in ("system settings", "visual studio code", "feishu", "lark"):
         assert alias in LINUX_APP_ALIASES
+
+
+def test_run_bash_cmd_exe_hint_only_on_windows_hosts() -> None:
+    for target in ("macos", "windows", "linux", "android"):
+        win_host = build_system_prompt(target, host_platform="win32")
+        assert "runs through `cmd.exe`" in win_host
+        assert "do not wrap the command in `cmd /c`" in win_host
+        for host in ("darwin", "linux"):
+            prompt = build_system_prompt(target, host_platform=host)
+            assert "cmd.exe" not in prompt
+            assert "__RUN_BASH_SHELL_HINT__" not in prompt
+
