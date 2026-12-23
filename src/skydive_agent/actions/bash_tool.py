@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import locale
 import re
+import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -20,48 +21,72 @@ _DANGEROUS_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r":\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:"), "fork bomb"),
 )
 
-# Windows cmd.exe / PowerShell destructive equivalents (anchored at command start or after separators)
+# ---------------------------------------------------------------------------
+# Windows-only handling. `run_safe_bash` runs through `cmd.exe` on Windows hosts, so the helpers
+# below only act when the host is Windows (pass `platform="win32"` to exercise them elsewhere).
+# ---------------------------------------------------------------------------
+
+
+def _is_windows(platform: str | None = None) -> bool:
+    return (platform or sys.platform) == "win32"
+
+
+# One command segment (stops at cmd/PowerShell separators) and the protected targets: a drive root,
+# `C:\Users` or one user profile directly under it, `~`, and profile/drive variables.
+_WIN_SEG = r"[^\n;&|]*"
+_WIN_TARGET = (
+    r"[\s\"'](?:"
+    r"[a-z]:[\\/]?(?:users(?:[\\/][^\\/\s\"'*;&|]+)?[\\/]?)?"
+    r"|~[\\/]?"
+    r"|\$(?:env:)?(?:userprofile|home)[\\/]?"
+    r"|%(?:userprofile|homedrive|systemdrive)%[\\/]?"
+    r"|%homedrive%%homepath%[\\/]?"
+    r")(?=[\s\"'*;&|)}]|$)"
+)
+_WIN_START = r"(?:^|[;&|({]\s*)"
+
+# Windows cmd.exe / PowerShell destructive equivalents; switches and the target may appear in any order.
 _WINDOWS_DANGEROUS_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (
-        re.compile(
-            r"(?:^|[;&|]\s*)(?:rd|rmdir)\s+(?:/[a-z]\s+)*/s\b[^\n]*?"
-            r"(?:[a-z]:[\\/]?(?=\s|$|[\"'*])|\$(?:(?:env:)?USERPROFILE|HOME)\b|%USERPROFILE%)",
-            re.IGNORECASE,
-        ),
+        re.compile(_WIN_START + rf"(?:rd|rmdir)\b(?={_WIN_SEG}/s\b)(?={_WIN_SEG}{_WIN_TARGET})", re.IGNORECASE),
         "recursive delete on a drive root / user profile",
     ),
     (
-        re.compile(
-            r"(?:^|[;&|]\s*)del\s+(?:/[a-z]\s+)*/s\b[^\n]*?[a-z]:[\\/]?(?=\s|$|[\"'*])",
-            re.IGNORECASE,
-        ),
-        "recursive delete on a drive root",
+        re.compile(_WIN_START + rf"(?:del|erase)\b(?={_WIN_SEG}/s\b)(?={_WIN_SEG}{_WIN_TARGET})", re.IGNORECASE),
+        "recursive delete on a drive root / user profile",
     ),
     (
-        re.compile(r"(?:^|[;&|]\s*)format(?:\.com)?\s+(?:/\S+\s+)*[a-z]:", re.IGNORECASE),
+        re.compile(_WIN_START + r"format(?:\.com)?\s+(?:/\S+\s+)*[a-z]:", re.IGNORECASE),
         "disk formatting",
     ),
     (
+        # PowerShell Remove-Item and its aliases; `-r`, `-rec`, `-Recurse` are all accepted by PowerShell.
         re.compile(
-            r"(?:^|[;&|]\s*)(?:Remove-Item|ri|rm)\b[^\n]*?-Recurse\b[^\n]*?"
-            r"(?:[a-z]:[\\/]?(?=\s|$|[\"'*])|\$(?:(?:env:)?USERPROFILE|HOME)\b|%USERPROFILE%)",
+            _WIN_START + rf"(?:remove-item|ri|rm|rmdir|rd|del|erase)\b(?={_WIN_SEG}\s-r[a-z]*\b)(?={_WIN_SEG}{_WIN_TARGET})",
             re.IGNORECASE,
         ),
         "recursive delete on a drive root / user profile",
     ),
 )
 
+# Turning quotes into separators exposes commands nested in `powershell -Command "..."`,
+# `pwsh -c '...'` or `cmd /c "..."` to the anchored patterns above.
+_QUOTE_CHARS_RE = re.compile(r"[\"'`]")
+
 _CMD_WRAPPER_RE = re.compile(r"^cmd(?:\.exe)?\s+(?:(?:/[a-z0-9]+)\s+)*/[ck]\s+", re.IGNORECASE)
 
 
-def normalize_bash_command(command: str) -> str:
-    """Normalize a model-supplied shell command for the host shell.
+def normalize_bash_command(command: str, *, platform: str | None = None) -> str:
+    """Normalize a model-supplied shell command for the host shell (Windows only).
 
     On Windows `run_safe_bash` already executes through `cmd.exe`, so a `cmd /c ...`
     prefix written by the model becomes a nested `cmd.exe /c "cmd /c ..."` and fails
     with a cmd parsing error. Strip leading `cmd`/`cmd.exe` `/c`/`/k` wrappers (and an
     outer quote pair around the remaining command, e.g. `cmd /c "dir /b"`).
+    Other hosts get the command back unchanged.
     """
+    if not _is_windows(platform):
+        return command
     original = (command or "").strip()
     cmd = original
     while cmd:
@@ -75,21 +100,41 @@ def normalize_bash_command(command: str) -> str:
     return cmd or original
 
 
-def decode_process_output(raw: bytes) -> str:
-    """Decode subprocess output bytes: UTF-8 first, then the system ANSI code page.
+def _windows_fallback_encodings() -> tuple[str, ...]:
+    """Encodings to try after UTF-8 on Windows: console OEM code page first, then the ANSI code page.
 
-    On Chinese Windows, `cmd.exe` built-ins (dir / type / ...) emit GBK/cp936 bytes;
-    strict UTF-8 decoding would turn those into U+FFFD mojibake.
+    `cmd.exe` built-ins (dir / type / ...) write piped output in the console code page, which defaults
+    to the OEM code page (cp936 on Chinese Windows, cp437/cp850 on Western Windows).
+    """
+    return ("oem", locale.getpreferredencoding(False) or "utf-8")
+
+
+def decode_process_output(raw: bytes, *, platform: str | None = None) -> str:
+    """Decode subprocess output bytes.
+
+    Non-Windows hosts decode UTF-8 (replacing invalid bytes). On Windows, try strict UTF-8 first,
+    then the console OEM and ANSI code pages, so GBK/cp936 output from `cmd.exe` is not mojibake.
     """
     if not raw:
         return ""
+    if not _is_windows(platform):
+        return raw.decode("utf-8", errors="replace")
     try:
         return raw.decode("utf-8")
     except UnicodeDecodeError:
-        fallback = locale.getpreferredencoding(False) or "utf-8"
-        if fallback.lower().replace("_", "-") in ("utf-8", "utf8"):
-            return raw.decode("utf-8", errors="replace")
-        return raw.decode(fallback, errors="replace")
+        pass
+    encodings = _windows_fallback_encodings()
+    for enc in encodings:
+        try:
+            return raw.decode(enc)
+        except (LookupError, UnicodeDecodeError):
+            continue
+    for enc in encodings:
+        try:
+            return raw.decode(enc, errors="replace")
+        except LookupError:
+            continue
+    return raw.decode("utf-8", errors="replace")
 
 
 @dataclass
@@ -144,13 +189,18 @@ def parse_bash_directive(plan: str) -> str | None:
         inner = cmd[1:-1]
         if cmd[0] not in inner:
             cmd = inner
-    return normalize_bash_command(cmd) or None
+    return normalize_bash_command(cmd).strip() or None
 
 
-def check_bash_safety(command: str) -> str | None:
-    for pat, reason in _DANGEROUS_PATTERNS + _WINDOWS_DANGEROUS_PATTERNS:
+def check_bash_safety(command: str, *, platform: str | None = None) -> str | None:
+    for pat, reason in _DANGEROUS_PATTERNS:
         if pat.search(command):
             return reason
+    if _is_windows(platform):
+        for view in (command, _QUOTE_CHARS_RE.sub(";", command)):
+            for pat, reason in _WINDOWS_DANGEROUS_PATTERNS:
+                if pat.search(view):
+                    return reason
     return None
 
 
