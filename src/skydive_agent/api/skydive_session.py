@@ -1260,16 +1260,20 @@ class SkydiveAppSession:
         if etype == "media.frame.meta":
             if self._resolved_target() == "android":
                 return
+            seq = d.get("seq")
+            frame = self._app_frames_by_seq.get(seq) if type(seq) is int else self.latest_app_frame
+            if frame is None:
+                return
             if isinstance(d.get("display"), int):
                 self.display_id = d["display"]
             if self._realtime_active():
-                if self.live_on and self.latest_app_frame is not None:
+                if self.live_on:
                     await self._ensure_realtime_bridge().push_frame(
-                        self.latest_app_frame,
+                        frame,
                         float(d.get("change_ratio") or 0.0),
                     )
                 return
-            await self._maybe_trigger_screen_watch(d)
+            await self._maybe_trigger_screen_watch(d, frame_override=frame)
             return
 
         if etype == "media.frame.result":
