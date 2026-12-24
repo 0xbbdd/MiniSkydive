@@ -339,6 +339,15 @@ class _FramePublisher:
             await self._ws.send(json.dumps({"type": event_type, "data": {**data, "seq": frame.seq}}))
 
 
+def _session_task_id(payload: dict[str, Any]) -> str | None:
+    """The brain numbers tasks from 1 in every session, so key the local history by session too."""
+    tid = payload.get("task_id")
+    if tid in (None, ""):
+        return None
+    session = payload.get("session")
+    return f"{session}/{tid}" if session else str(tid)
+
+
 class MiniSkydiveWindowsClient(RichWindowsUIMixin):
     def __init__(
         self,
@@ -369,7 +378,6 @@ class MiniSkydiveWindowsClient(RichWindowsUIMixin):
         saved_init = _load_saved_win_settings()
         self.virtual_cursor_enabled = bool(saved_init.get("virtual_cursor", virtual_cursor))
         self.ui_language_pref = str(saved_init.get("ui_language") or "auto")
-        self.reply_language = str(saved_init.get("reply_language") or "follow_ui")
         self.theme_pref = str(saved_init.get("theme") or "auto")
         self.route_replies_to_captions = bool(saved_init.get("route_replies_to_captions", True))
         self.tasks_history: list[dict[str, Any]] = []
@@ -1115,13 +1123,16 @@ class MiniSkydiveWindowsClient(RichWindowsUIMixin):
                     self._show_reply_card(str(payload), is_warning=True)
                 else:
                     self._show_caption(str(payload), 8000)
+            elif kind == "session_started":
+                if getattr(self, "_rich_ui", False):
+                    self._end_stale_tasks()
             elif kind == "task":
                 if isinstance(payload, dict):
                     self._record_task(
                         str(payload.get("title") or payload.get("goal") or ""),
                         state=str(payload.get("state") or "active"),
                         note=str(payload.get("note") or payload.get("detail") or "") or None,
-                        task_id=payload.get("task_id"), notes=payload.get("notes"),
+                        task_id=_session_task_id(payload), notes=payload.get("notes"),
                     )
             elif kind == "ripple":
                 self._show_ripple(int(payload[0]), int(payload[1]))
@@ -1437,6 +1448,9 @@ class MiniSkydiveWindowsClient(RichWindowsUIMixin):
                             d = msg.get("data") or {}
                             if etype == "session.created":
                                 self.session_id = str(d.get("session") or "")
+                                # A new /v1/session starts empty: tasks still active from an earlier
+                                # connection will never receive their final task.updated.
+                                self.ui_queue.put(("session_started", self.session_id))
                             elif etype == "live.state":
                                 on_val = bool(d.get("on", False))
                                 self.live_on = on_val
@@ -1461,7 +1475,7 @@ class MiniSkydiveWindowsClient(RichWindowsUIMixin):
                             elif etype == "say":
                                 self.ui_queue.put(("say", d.get("text", "")))
                             elif etype == "task.updated":
-                                self.ui_queue.put(("task", d))
+                                self.ui_queue.put(("task", {**d, "session": self.session_id}))
                             elif etype == "cursor.move":
                                 nx_val = d.get("nx")
                                 ny_val = d.get("ny")

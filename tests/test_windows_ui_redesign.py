@@ -80,7 +80,6 @@ def test_language_theme_and_task_history_state(tmp_path: Path, monkeypatch: Any)
     client._save_settings_fn = miniskydive_win._save_win_settings
     client._load_settings_fn = miniskydive_win._load_saved_win_settings
     client.ui_language_pref = "en"
-    client.reply_language = "follow_ui"
     client.theme_pref = "dark"
     client.tasks_history = []
 
@@ -149,6 +148,58 @@ def test_rich_bar_keeps_stop_available_for_backend_phase():
         assert client._status_visual(client.status_label)[2]
     client._apply_status_badge("Listening", "Listening")
     assert not client._status_visual(client.status_label)[2]
+
+
+def test_reconnect_ends_stale_tasks_and_keeps_sessions_apart():
+    """A task active when the connection drops never gets its final task.updated (the new /v1/session
+    starts empty and numbers its tasks from 1 again), so it must not keep the bar busy. The events go
+    through ui_queue and _ui_tick exactly as the network thread sends them."""
+    import queue
+    import threading
+    from unittest.mock import Mock
+
+    client = miniskydive_win.MiniSkydiveWindowsClient.__new__(miniskydive_win.MiniSkydiveWindowsClient)
+    client.p = ui_theme.get_palette("light")
+    client.ui_language_pref = "en"
+    client._rich_ui = client.live_on = client._reachable = True
+    client._settings_win = client._history_win = client._active_drawer = None
+    client._caption_win = client._reply_win = None
+    client.tasks_history = []
+    client.ui_queue = queue.Queue()
+    client.stop_flag = threading.Event()
+    client.root, client.canvas = Mock(), Mock()
+    client._ink_items, client._caption_ids, client._cursor_item_ids = [], [], []
+    client._caption_expiry = client._cursor_expiry = client._reply_expiry = 0.0
+    client._cursor_pos = client._cursor_target = (0.0, 0.0)
+    for name in ("_redraw_rich_bar", "_tick_rich_waveform", "_refresh_overlay_platform_mask",
+                 "_render_virtual_cursor_step", "_clear_rich_caption"):
+        setattr(client, name, Mock())
+
+    def recv(*events):  # what the network thread puts on ui_queue for each server message
+        for event in events:
+            client.ui_queue.put(event)
+        client._ui_tick()
+
+    def task(session, tid, title, state="active"):
+        return ("task", {"task_id": tid, "title": title, "state": state, "notes": [], "session": session})
+
+    busy = lambda: client._status_visual(client.status_label)[2]  # noqa: E731
+    recv(("session_started", "s_old"), task("s_old", "1", "Fill the sheet"), ("status", ("Working", "Working")))
+    assert busy()
+    recv(("status", ("Reconnecting", "Reconnecting")))
+    recv(("session_started", "s_new"), ("status", ("Listening", "Listening")))
+    assert not busy()
+    assert client.tasks_history[0]["state"] == "stopped"
+    assert client.tasks_history[0]["notes"] == [client._t("note_interrupted")]
+
+    recv(task("s_new", "1", "Open the browser"))
+    assert [(i["title"], i["state"]) for i in client.tasks_history] == [
+        ("Open the browser", "active"), ("Fill the sheet", "stopped")]
+    assert busy()
+    recv(task("s_new", "1", "Open the browser", state="done"))
+    assert not busy()
+    assert miniskydive_win._session_task_id({"task_id": 3}) == "3"
+    assert miniskydive_win._session_task_id({"task_id": ""}) is None
 
 
 def test_config_validation_and_secret_placeholders():

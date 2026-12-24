@@ -7,7 +7,6 @@ import sys
 from typing import Any
 
 SUPPORTED_UI_LANGUAGES = ("auto", "en", "zh-CN")
-SUPPORTED_REPLY_LANGUAGES = ("follow_ui", "follow_input", "en", "zh-CN")
 
 STRINGS: dict[str, dict[str, str]] = {
     "en": {
@@ -83,11 +82,6 @@ STRINGS: dict[str, dict[str, str]] = {
         "grp_lang_theme": "Language & appearance",
         "lbl_ui_lang": "Interface language",
         "opt_auto": "System",
-        "lbl_reply_lang": "Reply preference",
-        "opt_follow_ui": "Interface",
-        "opt_follow_input": "Input",
-        "opt_reply_en": "EN",
-        "opt_reply_zh": "中文",
         "lbl_theme": "Appearance",
         "opt_dark": "Dark",
         "opt_light": "Light",
@@ -128,6 +122,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "badge_active": "ACTIVE",
         "badge_done": "DONE",
         "badge_stopped": "STOPPED",
+        "note_interrupted": "Interrupted: the connection to the brain was lost.",
         "card_warning": "Notice",
         "lbl_ws": "WebSocket URL",
         "lbl_asr_endpoint": "ASR endpoint",
@@ -219,11 +214,6 @@ STRINGS: dict[str, dict[str, str]] = {
         "grp_lang_theme": "语言与外观",
         "lbl_ui_lang": "界面语言",
         "opt_auto": "跟随系统",
-        "lbl_reply_lang": "回复语言偏好",
-        "opt_follow_ui": "跟随界面",
-        "opt_follow_input": "跟随输入",
-        "opt_reply_en": "EN",
-        "opt_reply_zh": "中文",
         "lbl_theme": "外观",
         "opt_dark": "深色",
         "opt_light": "浅色",
@@ -264,6 +254,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "badge_active": "进行中",
         "badge_done": "已完成",
         "badge_stopped": "已停止",
+        "note_interrupted": "已中断：与后端的连接断开。",
         "card_warning": "提示",
         "lbl_ws": "实时接口地址",
         "lbl_asr_endpoint": "语音接口地址",

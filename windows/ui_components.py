@@ -861,6 +861,24 @@ class RichWindowsUIMixin:
             if self._history_win:
                 self._draw_history()
 
+    def _end_stale_tasks(self):
+        """Called when a new /v1/session starts. It has no tasks yet, so anything still active
+        belongs to a dropped connection and must not keep the bar in its working state."""
+        note = self._t("note_interrupted")
+        changed = False
+        for item in self.tasks_history:
+            if item["state"] == "active":
+                item["state"] = "stopped"
+                if note not in item["notes"]:
+                    item["notes"].append(note)
+                changed = True
+        if changed and getattr(self, "_rich_ui", False):
+            self._redraw_rich_bar()
+            if self._active_drawer == "activity":
+                self._draw_drawer()
+            if self._history_win:
+                self._draw_history()
+
     def _format_age(self, ts):
         delta = max(0, int(time.time() - ts))
         if delta < 60:
@@ -1406,15 +1424,6 @@ class RichWindowsUIMixin:
                         [("auto", t("opt_auto")), ("en", "English"), ("zh-CN", "简体中文")],
                         self.ui_language_pref, self.set_ui_language)
 
-        def reply(value):
-            self.reply_language = value
-            self._save_settings_fn({"reply_language": value})
-            self._draw_settings()
-
-        self._segmented(self._row(group, "lbl_reply_lang", 43),
-                        [("follow_ui", t("opt_follow_ui")), ("follow_input", t("opt_follow_input")),
-                         ("en", t("opt_reply_en")), ("zh-CN", t("opt_reply_zh"))],
-                        self.reply_language, reply)
         self._segmented(self._row(group, "lbl_theme", 43),
                         [("auto", t("opt_auto")), ("light", t("opt_light")), ("dark", t("opt_dark")),
                          ("glass", t("opt_glass"))],
