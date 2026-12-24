@@ -944,3 +944,165 @@ def test_linux_session_request_cmd_suppresses_synthetic_esc_across_processes(mon
         assert linux_executor.recent_synthetic_linux_esc(window_s=0.25) is True
 
     asyncio.run(_check())
+
+
+# ---------------------------------------------------------------------------
+# 7. Linux HUD Ink Overlay (pen / marker / path / positioned label / ripple / clear)
+# ---------------------------------------------------------------------------
+def test_linux_ink_command_parsing_pen_marker_label_caption_and_clear() -> None:
+    from linux.miniskydive_linux import _parse_ink_command
+
+    pen = _parse_ink_command(
+        {
+            "shape": "pen",
+            "color": "coral",
+            "ttl_ms": 12000,
+            "params": {"norm_points": [[0.1, 0.2], [0.5, 0.5]], "width": 6},
+        },
+        1920,
+        1080,
+    )
+    assert pen == {
+        "op": "stroke",
+        "shape": "pen",
+        "points": [[192.0, 216.0], [960.0, 540.0]],
+        "color": "#FF685C",
+        "width": 6.0,
+        "alpha": 0.92,
+        "ttl_s": 12.0,
+    }
+
+    marker = _parse_ink_command(
+        {
+            "shape": "marker",
+            "color": "amber",
+            "params": {"points": [[100, 100], [500, 100]], "frame_w": 1000, "frame_h": 500},
+        },
+        2000,
+        1000,
+    )
+    assert marker is not None
+    assert marker["op"] == "stroke"
+    assert marker["shape"] == "marker"
+    assert marker["color"] == "#FFB547"
+    assert marker["alpha"] == 0.38
+    assert marker["width"] == 22.0
+    assert marker["points"] == [[200.0, 200.0], [1000.0, 200.0]]
+
+    lbl = _parse_ink_command(
+        {
+            "shape": "label",
+            "color": "#22D3EE",
+            "params": {"nx": 0.25, "ny": 0.5, "text": "点这里", "bg": False},
+        },
+        1600,
+        900,
+    )
+    assert lbl is not None
+    assert lbl["op"] == "label"
+    assert (lbl["x"], lbl["y"]) == (400, 450)
+    assert lbl["text"] == "点这里"
+    assert lbl["color"] == "#22D3EE"
+    assert lbl["bg"] is False
+
+    assert _parse_ink_command({"shape": "caption", "params": {"text": "底部字幕"}}, 1600, 900) == {
+        "op": "caption",
+        "text": "底部字幕",
+        "ttl_ms": 10000,
+    }
+    assert _parse_ink_command({"shape": "clear", "params": {}}, 1600, 900) == {"op": "clear"}
+
+
+def test_linux_client_dispatches_ink_strokes_positioned_labels_and_clear() -> None:
+    client = MiniSkydiveLinuxClient(
+        "ws://127.0.0.1:8790/v1/session",
+        tk_module=_HeadlessLinuxTkStub,
+        owns_backend=False,
+    )
+    try:
+        # 1. With active overlay backend: strokes, labels, ripples, and clear are forwarded
+        sent: list[dict[str, Any]] = []
+        client._ink_overlay.send = lambda cmd: (sent.append(cmd) or True)  # type: ignore[method-assign]
+        client.ui_queue.put(
+            (
+                "ink",
+                {
+                    "shape": "pen",
+                    "color": "sky",
+                    "params": {"norm_points": [[0.2, 0.2], [0.4, 0.4]]},
+                },
+            )
+        )
+        client.ui_queue.put(
+            (
+                "ink",
+                {
+                    "shape": "label",
+                    "color": "emerald",
+                    "params": {"nx": 0.5, "ny": 0.25, "text": "Save button"},
+                },
+            )
+        )
+        client.ui_queue.put(("ripple", (320, 240)))
+        client._ui_tick()
+        assert [c["op"] for c in sent] == ["stroke", "label", "ripple"]
+        assert len(client._active_ink) == 2
+        assert client.caption_lbl.get() == ""  # positioned label did not clobber bottom caption
+
+        # Clear empties ink and notifies overlay
+        client.ui_queue.put(("ink", {"shape": "clear", "params": {}}))
+        client._ui_tick()
+        assert sent[-1] == {"op": "clear"}
+        assert client._active_ink == []
+
+        # 2. Without GTK overlay backend: positioned label falls back to positioned Tk window
+        client._ink_overlay.send = lambda _cmd: False  # type: ignore[method-assign]
+        client.ui_queue.put(
+            (
+                "ink",
+                {
+                    "shape": "label",
+                    "color": "rose",
+                    "params": {"nx": 0.5, "ny": 0.5, "text": "Here"},
+                },
+            )
+        )
+        client._ui_tick()
+        assert len(client._fallback_label_wins) == 1
+        lw, _ = client._fallback_label_wins[0]
+        assert str(lw.config_kwargs.get("geometry", "")).startswith("+")
+        client._on_stop_clicked()
+        assert client._fallback_label_wins == []
+    finally:
+        client._quit_app()
+
+
+def test_linux_ink_overlay_lazy_process_roundtrip(tmp_path: Path, monkeypatch: Any) -> None:
+    from linux.miniskydive_linux import _LinuxInkOverlay
+
+    log_file = tmp_path / "ink_cmds.jsonl"
+    helper = tmp_path / "fake_ink_helper.py"
+    helper.write_text(
+        "import sys\n"
+        "sys.stdout.buffer.write(b'INK_OK\\n')\n"
+        "sys.stdout.buffer.flush()\n"
+        f"out = open({str(log_file)!r}, 'w', encoding='utf-8')\n"
+        "for line in sys.stdin:\n"
+        "    out.write(line)\n"
+        "    out.flush()\n"
+        "out.close()\n"
+    )
+    monkeypatch.setenv("DISPLAY", ":0")
+    ov = _LinuxInkOverlay(origin_x=0, origin_y=0, width=1280, height=720, enabled=True, helper=helper)
+    ov._find_gtk_python = lambda: sys.executable  # type: ignore[method-assign]
+    try:
+        # `clear` before any drawing must be a no-op and never spawn the helper process.
+        assert ov.send({"op": "clear"}) is True
+        assert ov._proc is None
+        assert ov.send({"op": "stroke", "points": [[10, 10], [50, 50]], "color": "#FF685C"}) is True
+        assert ov._proc is not None
+        assert ov.send({"op": "clear"}) is True
+    finally:
+        ov.close()
+    lines = [json.loads(x) for x in log_file.read_text(encoding="utf-8").splitlines() if x.strip()]
+    assert [x["op"] for x in lines] == ["stroke", "clear"]

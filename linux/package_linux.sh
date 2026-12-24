@@ -26,6 +26,7 @@ rsync -a --exclude '__pycache__' --exclude '*.pyc' --exclude '*.pyo' --exclude '
   "$ROOT/src" "$PKG/"
 rsync -a --exclude '.DS_Store' "$ROOT/plugin" "$PKG/"
 cp "$ROOT/linux/miniskydive_linux.py" "$PKG/linux/miniskydive_linux.py"
+cp "$ROOT/linux/_ink_overlay_helper.py" "$PKG/linux/_ink_overlay_helper.py"
 cp "$ROOT/linux/install_linux.sh" "$PKG/linux/install_linux.sh"
 cp "$ROOT/linux/start_linux.sh" "$PKG/linux/start_linux.sh"
 chmod +x "$PKG/linux/install_linux.sh" "$PKG/linux/start_linux.sh"
@@ -279,6 +280,7 @@ VERIFY_DIR="$STAGE/verify_extract"
 "$RUN_PATH" --target "$VERIFY_DIR" --no-launch
 test -x "$VERIFY_DIR/MiniSkydive"
 test -f "$VERIFY_DIR/linux/miniskydive_linux.py"
+test -f "$VERIFY_DIR/linux/_ink_overlay_helper.py"
 test -f "$VERIFY_DIR/runtime/bootstrap.sh"
 
 RUN_SHA="$(shasum -a 256 "$RUN_PATH" | awk '{print $1}')"

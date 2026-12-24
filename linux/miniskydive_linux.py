@@ -18,7 +18,9 @@ import json
 import os
 import queue
 import re
+import shutil
 import struct
+import subprocess
 import sys
 import threading
 import time
@@ -127,6 +129,224 @@ def _compute_masked_screen_diff(prev_gray: np.ndarray | None, gray: np.ndarray) 
 
 _X11_ERR_HANDLER_TYPE = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)
 _NOOP_X11_ERR_HANDLER = _X11_ERR_HANDLER_TYPE(lambda _dpy, _ev: 0)
+
+INK_HELPER_PATH = Path(__file__).with_name("_ink_overlay_helper.py")
+INK_PALETTE: dict[str, str] = {
+    "coral": "#FF685C",
+    "amber": "#FFB547",
+    "gold": "#F5C451",
+    "sky": "#38BDF8",
+    "cyan": "#22D3EE",
+    "mint": "#34D399",
+    "emerald": "#10B981",
+    "green": "#22C55E",
+    "rose": "#F472B6",
+    "pink": "#EC4899",
+    "red": "#EF4444",
+    "violet": "#A78BFA",
+    "purple": "#9333EA",
+    "blue": "#3B82F6",
+    "orange": "#FB923C",
+    "yellow": "#FACC15",
+    "white": "#F8FAFC",
+    "ink": "#162235",
+    "black": "#111827",
+    "gray": "#94A3B8",
+    "grey": "#94A3B8",
+    "brown": "#92400E",
+}
+
+
+def _resolve_hex_color(name: str | None, default: str = "#FF685C") -> str:
+    if not name:
+        return default
+    s = name.strip()
+    if s.startswith("#") and len(s) == 7:
+        return s
+    return INK_PALETTE.get(s.lower(), default)
+
+
+def _parse_ink_command(data: dict[str, Any], screen_w: int, screen_h: int) -> dict[str, Any] | None:
+    """Normalize an `ink.draw` event into a screen-space overlay command."""
+    shape = str(data.get("shape", "")).lower()
+    if shape == "clear":
+        return {"op": "clear"}
+    params = data.get("params") or {}
+    raw_ttl = int(data.get("ttl_ms") or 10_000)
+    ttl_s = min(20.0, max(2.0, (raw_ttl if raw_ttl > 0 else 10_000) / 1000.0))
+
+    if shape == "caption":
+        txt = str(params.get("text", "")).strip()
+        return {"op": "caption", "text": txt, "ttl_ms": int(ttl_s * 1000)} if txt else None
+
+    color = _resolve_hex_color(data.get("color"), "#FFB547" if shape == "marker" else "#FF685C")
+    fw = max(1.0, float(params.get("frame_w") or screen_w or 1))
+    fh = max(1.0, float(params.get("frame_h") or screen_h or 1))
+
+    if shape == "label":
+        txt = str(params.get("text", "")).strip()
+        if not txt:
+            return None
+        nx = params.get("nx")
+        ny = params.get("ny")
+        if nx is not None and ny is not None:
+            lx = int(round(max(0.0, min(1.0, float(nx))) * screen_w))
+            ly = int(round(max(0.0, min(1.0, float(ny))) * screen_h))
+        else:
+            lx = int(round(max(0.0, min(1.0, float(params.get("x", 0)) / fw)) * screen_w))
+            ly = int(round(max(0.0, min(1.0, float(params.get("y", 0)) / fh)) * screen_h))
+        return {
+            "op": "label",
+            "x": lx,
+            "y": ly,
+            "text": txt,
+            "color": color,
+            "bg": bool(params.get("bg", True)),
+            "ttl_s": ttl_s,
+        }
+
+    pts: list[list[float]] = []
+    npts = params.get("norm_points") or []
+    if npts:
+        for pair in npts:
+            if len(pair) >= 2:
+                pts.append([round(float(pair[0]) * screen_w, 1), round(float(pair[1]) * screen_h, 1)])
+    else:
+        for pair in params.get("points") or []:
+            if len(pair) >= 2:
+                pts.append([round(float(pair[0]) / fw * screen_w, 1), round(float(pair[1]) / fh * screen_h, 1)])
+    if len(pts) < 2:
+        return None
+    is_marker = shape == "marker"
+    width = max(2.0, float(params.get("width") or (22.0 if is_marker else 5.0)))
+    return {
+        "op": "stroke",
+        "shape": shape or "pen",
+        "points": pts,
+        "color": color,
+        "width": width,
+        "alpha": 0.38 if is_marker else 0.92,
+        "ttl_s": ttl_s,
+    }
+
+
+class _LinuxInkOverlay:
+    """Lazy launcher for the GTK3+Cairo transparent click-through RGBA HUD overlay helper."""
+
+    def __init__(
+        self,
+        *,
+        origin_x: int,
+        origin_y: int,
+        width: int,
+        height: int,
+        enabled: bool = True,
+        helper: Path = INK_HELPER_PATH,
+    ) -> None:
+        self._ox = int(origin_x)
+        self._oy = int(origin_y)
+        self._w = max(1, int(width))
+        self._h = max(1, int(height))
+        self._enabled = bool(enabled)
+        self._helper = helper
+        self._proc: subprocess.Popen[bytes] | None = None
+        self._failed = False
+
+    def _find_gtk_python(self) -> str | None:
+        probe = "import cairo, gi; gi.require_version('Gtk', '3.0'); from gi.repository import Gtk"
+        seen: set[str] = set()
+        for cand in (os.environ.get("MINISKYDIVE_PORTAL_PYTHON", "").strip(), "/usr/bin/python3", shutil.which("python3") or ""):
+            if not cand or cand in seen or not os.path.exists(cand):
+                continue
+            seen.add(cand)
+            try:
+                res = subprocess.run([cand, "-c", probe], capture_output=True, timeout=6)
+                if res.returncode == 0:
+                    return cand
+            except Exception:
+                continue
+        return None
+
+    def _ensure_started(self) -> bool:
+        if not self._enabled or self._failed:
+            return False
+        if self._proc is not None and self._proc.poll() is None:
+            return True
+        if not self._helper.is_file() or not os.environ.get("DISPLAY"):
+            self._failed = True
+            return False
+        py = self._find_gtk_python()
+        if py is None:
+            self._failed = True
+            return False
+        env = dict(os.environ)
+        env["GDK_BACKEND"] = "x11"
+        try:
+            proc = subprocess.Popen(
+                [
+                    py,
+                    str(self._helper),
+                    "--origin-x",
+                    str(self._ox),
+                    "--origin-y",
+                    str(self._oy),
+                    "--width",
+                    str(self._w),
+                    "--height",
+                    str(self._h),
+                ],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                env=env,
+            )
+            header = proc.stdout.readline().decode("utf-8", "replace").strip() if proc.stdout else ""
+            if header == "INK_OK" and proc.poll() is None:
+                self._proc = proc
+                return True
+            self._proc = proc
+            self.close()
+        except Exception:
+            pass
+        self._failed = True
+        return False
+
+    def send(self, cmd: dict[str, Any]) -> bool:
+        if cmd.get("op") == "clear" and (self._proc is None or self._proc.poll() is not None):
+            return True
+        if not self._ensure_started():
+            return False
+        proc = self._proc
+        if proc is None or proc.stdin is None or proc.poll() is not None:
+            return False
+        try:
+            proc.stdin.write((json.dumps(cmd) + "\n").encode("utf-8"))
+            proc.stdin.flush()
+            return True
+        except OSError:
+            self.close()
+            self._failed = True
+            return False
+
+    def close(self) -> None:
+        proc = self._proc
+        self._proc = None
+        if proc is None:
+            return
+        for stream in (proc.stdin, proc.stdout):
+            if stream is not None:
+                try:
+                    stream.close()
+                except Exception:
+                    pass
+        try:
+            proc.wait(timeout=1.5)
+        except subprocess.TimeoutExpired:
+            proc.terminate()
+            try:
+                proc.wait(timeout=1.0)
+            except subprocess.TimeoutExpired:
+                proc.kill()
 
 
 def _set_noop_x11_error_handler(x11: Any) -> Any:
@@ -353,6 +573,15 @@ class MiniSkydiveLinuxClient:
         self._cursor_pos: tuple[float, float] = (self.screen_w * 0.5, self.screen_h * 0.5)
         self._cursor_target: tuple[float, float] = self._cursor_pos
         self._cursor_visible: bool = False
+        self._ink_overlay = _LinuxInkOverlay(
+            origin_x=self.origin_x,
+            origin_y=self.origin_y,
+            width=self.screen_w,
+            height=self.screen_h,
+            enabled=self.tk is not _HeadlessLinuxTkStub,
+        )
+        self._active_ink: list[tuple[dict[str, Any], float]] = []
+        self._fallback_label_wins: list[tuple[Any, float]] = []
 
     def _sp(self, px: int) -> int:
         return max(1, int(round(px * self.dpi_scale)))
@@ -571,6 +800,7 @@ class MiniSkydiveLinuxClient:
             self._show_caption("Not sent: backend disconnected. Retry after reconnecting.")
 
     def _on_stop_clicked(self) -> None:
+        self._clear_ink()
         self._hide_caption()
         self._post_net("json", {"type": "computer.input.nack", "data": {"scope": "user"}})
 
@@ -642,8 +872,68 @@ class MiniSkydiveLinuxClient:
     def _quit_app(self) -> None:
         self.stop_flag.set()
         self._wake_live_event()
+        self._clear_ink()
+        if getattr(self, "_ink_overlay", None) is not None:
+            self._ink_overlay.close()
         self._request_owned_backend_shutdown()
         self.root.destroy()
+
+    def _clear_ink(self) -> None:
+        if getattr(self, "_active_ink", None):
+            self._active_ink.clear()
+        if getattr(self, "_ink_overlay", None) is not None:
+            self._ink_overlay.send({"op": "clear"})
+        for win, _exp in list(getattr(self, "_fallback_label_wins", [])):
+            try:
+                if callable(getattr(win, "destroy", None)):
+                    win.destroy()
+                elif callable(getattr(win, "withdraw", None)):
+                    win.withdraw()
+            except Exception:
+                pass
+        if getattr(self, "_fallback_label_wins", None) is not None:
+            self._fallback_label_wins.clear()
+
+    def _show_fallback_label(self, cmd: dict[str, Any], expiry: float) -> None:
+        tk = self.tk
+        sp = self._sp
+        lw = tk.Toplevel(self.root)
+        lw.overrideredirect(True)
+        lw.attributes("-topmost", True)
+        bg = "#111827" if cmd.get("bg", True) else "#0F172A"
+        fg = "#F8FAFC" if cmd.get("bg", True) else str(cmd.get("color") or "#FF685C")
+        lw.configure(bg=bg, highlightthickness=2, highlightbackground=str(cmd.get("color") or "#FF685C"))
+        lbl = tk.Label(lw, text=str(cmd.get("text") or ""), fg=fg, bg=bg, font=("Sans", 10, "bold"), padx=sp(10), pady=sp(4))
+        lbl.pack()
+        lw.update_idletasks()
+        gx = self.origin_x + max(8, min(self.screen_w - 80, int(cmd.get("x", 0))))
+        gy = self.origin_y + max(8, min(self.screen_h - 40, int(cmd.get("y", 0))))
+        lw.geometry(f"+{gx}+{gy}")
+        if lw.winfo_id():
+            _try_make_x11_window_click_through(int(lw.winfo_id()))
+        self._fallback_label_wins.append((lw, expiry))
+
+    def _apply_ink(self, payload: dict[str, Any]) -> None:
+        cmd = _parse_ink_command(payload, self.screen_w, self.screen_h)
+        if cmd is None:
+            return
+        op = cmd["op"]
+        if op == "clear":
+            self._clear_ink()
+            self._hide_caption()
+            return
+        if op == "caption":
+            self._show_caption(cmd["text"], int(cmd.get("ttl_ms") or 7000))
+            return
+        expiry = time.monotonic() + float(cmd.get("ttl_s", 10.0))
+        self._active_ink = [(old, max(exp, expiry)) for old, exp in self._active_ink]
+        self._active_ink.append((cmd, expiry))
+        rendered = self._ink_overlay.send(cmd)
+        if not rendered and op == "label":
+            self._show_fallback_label(cmd, expiry)
+
+    def _show_ripple(self, px: int, py: int) -> None:
+        self._ink_overlay.send({"op": "ripple", "x": int(px), "y": int(py), "color": "#22D3EE", "ttl_s": 0.45})
 
     def _show_caption(self, text: str, ttl_ms: int = 6500) -> None:
         clean = text.strip()
@@ -948,15 +1238,28 @@ class MiniSkydiveLinuxClient:
             elif kind == "say":
                 self._show_caption(str(payload), 7000)
             elif kind == "ink":
-                shape = str(payload.get("shape", "")).lower()
-                if shape == "clear":
-                    self._hide_caption()
-                elif shape in ("caption", "label"):
-                    txt = str((payload.get("params") or {}).get("text", "")).strip()
-                    if txt:
-                        self._show_caption(txt, int(payload.get("ttl_ms") or 7000))
+                self._apply_ink(payload)
+            elif kind == "ripple":
+                self._show_ripple(int(payload[0]), int(payload[1]))
             elif kind == "cursor":
                 self._move_virtual_cursor(int(payload[0]), int(payload[1]), str(payload[2]))
+
+        if getattr(self, "_active_ink", None):
+            self._active_ink = [(c, exp) for c, exp in self._active_ink if now < exp]
+        if getattr(self, "_fallback_label_wins", None):
+            keep_labels: list[tuple[Any, float]] = []
+            for win, exp in self._fallback_label_wins:
+                if now >= exp:
+                    try:
+                        if callable(getattr(win, "destroy", None)):
+                            win.destroy()
+                        elif callable(getattr(win, "withdraw", None)):
+                            win.withdraw()
+                    except Exception:
+                        pass
+                else:
+                    keep_labels.append((win, exp))
+            self._fallback_label_wins = keep_labels
 
         if self._caption_expiry > 0 and now >= self._caption_expiry:
             self._hide_caption()
@@ -1306,6 +1609,8 @@ class MiniSkydiveLinuxClient:
                                             rx = int(float(tgt.get("x", 0)) / f_ref.width * self.screen_w)
                                             ry = int(float(tgt.get("y", 0)) / f_ref.height * self.screen_h)
                                             self.ui_queue.put(("cursor", (rx, ry, parsed.verb)))
+                                            if parsed.verb in ("click", "double_click", "right_click", "drag"):
+                                                self.ui_queue.put(("ripple", (rx, ry)))
                                         res = await self.executor.execute(parsed, frames.latest)
                                         ok, err = res.ok, res.error
                                     exec_ms = round((time.perf_counter() - t_exec0) * 1000.0, 1)
