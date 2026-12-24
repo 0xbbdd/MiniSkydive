@@ -3,7 +3,7 @@
 Zero Electron / zero heavy Qt dependency — runs directly on standard Python (`tkinter` + Win32 `ctypes` + `websockets` + `sounddevice`):
   - Full-screen click-through topmost overlay (`WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST`)
     for on-screen ink (`pen`, `marker`, `label`, `caption`, `clear`) with automatic smooth expiry
-  - Draggable bottom-center dark floating bar (`Listening` / `Working` / `Paused`, Live Mic, Text bar, `Stop`)
+  - Draggable bottom-center adaptive floating bar (`Listening` / `Working` / `Paused`, Live Mic, Text bar, `Stop`)
   - Full `/v1/session` protocol client: 24 kHz live microphone streaming, change-gated screen streaming,
     on-demand `media.frame.request` (`fresh_frame`), and Win32 `SendInput` command execution
 """
@@ -41,6 +41,18 @@ from skydive_agent.actions.windows_executor import (
 )
 from skydive_agent.api.skydive_session import resample_pcm16
 from skydive_agent.types import ScreenFrame
+
+if __package__:
+    from .ui_components import RichWindowsUIMixin
+    from .ui_i18n import resolve_language, tr
+    from .ui_theme import is_rich_tk
+else:
+    _WIN_DIR = str(Path(__file__).resolve().parent)
+    if _WIN_DIR not in sys.path:
+        sys.path.insert(0, _WIN_DIR)
+    from ui_components import RichWindowsUIMixin
+    from ui_i18n import resolve_language, tr
+    from ui_theme import is_rich_tk
 
 MEDIA_HEADER = struct.Struct(">BdI")
 _NO_PROXY_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -327,7 +339,16 @@ class _FramePublisher:
             await self._ws.send(json.dumps({"type": event_type, "data": {**data, "seq": frame.seq}}))
 
 
-class MiniSkydiveWindowsClient:
+def _session_task_id(payload: dict[str, Any]) -> str | None:
+    """The brain numbers tasks from 1 in every session, so key the local history by session too."""
+    tid = payload.get("task_id")
+    if tid in (None, ""):
+        return None
+    session = payload.get("session")
+    return f"{session}/{tid}" if session else str(tid)
+
+
+class MiniSkydiveWindowsClient(RichWindowsUIMixin):
     def __init__(
         self,
         ws_url: str,
@@ -344,12 +365,23 @@ class MiniSkydiveWindowsClient:
             self.tk = tk_mod
         else:
             self.tk = tk_module
+        self._rich_ui = is_rich_tk(self.tk)
+        self._save_settings_fn = _save_win_settings
+        self._load_settings_fn = _load_saved_win_settings
+        self._clean_ascii_fn = _clean_ascii_field
+        self._opener_ref = _NO_PROXY_OPENER
+        self._set_click_through = _make_win32_click_through
         self.ws_url = ws_url
         self.max_edge = max_edge
         self.jpeg_quality = 58
         self.owns_backend = bool(owns_backend)
         saved_init = _load_saved_win_settings()
         self.virtual_cursor_enabled = bool(saved_init.get("virtual_cursor", virtual_cursor))
+        self.ui_language_pref = str(saved_init.get("ui_language") or "auto")
+        self.theme_pref = str(saved_init.get("theme") or "auto")
+        self.route_replies_to_captions = bool(saved_init.get("route_replies_to_captions", True))
+        self.tasks_history: list[dict[str, Any]] = []
+        self._reply_expiry: float = 0.0
         self.session_id: str = ""
         self.ui_queue: queue.Queue[tuple[str, Any]] = queue.Queue()
         self.out_queue: asyncio.Queue[tuple[str, Any]] | None = None
@@ -371,8 +403,11 @@ class MiniSkydiveWindowsClient:
         self.dpi_scale = _detect_dpi_scale(self.root)
 
         self._drag_origin = (0, 0)
-        self._build_floating_bar()
-        self._layout_floating_bar()
+        if self._rich_ui:
+            self._build_rich_floating_bar()
+        else:
+            self._build_floating_bar()
+            self._layout_floating_bar()
         self._build_overlay_window()
 
         self._ink_items: list[tuple[list[int], float]] = []
@@ -384,7 +419,7 @@ class MiniSkydiveWindowsClient:
         self._cursor_verb: str = "move"
         self._cursor_expiry: float = 0.0
 
-    def _sp(self, px: int) -> int:
+    def _sp(self, px: float) -> int:
         return max(1, int(round(px * self.dpi_scale)))
 
     def _layout_floating_bar(self) -> None:
@@ -518,9 +553,13 @@ class MiniSkydiveWindowsClient:
             self.root.after(80, self._refresh_overlay_platform_mask)
 
     def _on_drag_start(self, event: Any) -> None:
+        self._dragging = False
         self._drag_origin = (event.x_root - self.root.winfo_x(), event.y_root - self.root.winfo_y())
 
     def _on_drag_move(self, event: Any) -> None:
+        if getattr(self, "_rich_ui", False):
+            self._rich_on_drag_move(event)
+            return
         nx = event.x_root - self._drag_origin[0]
         ny = event.y_root - self._drag_origin[1]
         self.root.geometry(f"+{nx}+{ny}")
@@ -560,9 +599,19 @@ class MiniSkydiveWindowsClient:
 
     def _apply_status_badge(self, lbl: str, label: str | None = None) -> None:
         self.status_label = lbl
-        self.state_lbl.configure(text=lbl.upper()[:12])
         low = (label or lbl).lower()
         is_work = low in ("working", "action", "thinking", "planning", "search", "tool")
+        if getattr(self, "_rich_ui", False):
+            # Backend phases such as "Opening" still belong to a running task.
+            self._backend_working = is_work
+            online = low not in ("offline", "connecting", "reconnecting")
+            if online != self._reachable:
+                self._reachable = online
+                if self._settings_win:
+                    self._update_connection()
+            self._redraw_rich_bar()
+            return
+        self.state_lbl.configure(text=lbl.upper()[:12])
         if is_work:
             dot_col = "#38BDF8"
         elif low in ("offline", "reconnecting"):
@@ -581,6 +630,12 @@ class MiniSkydiveWindowsClient:
 
     def _apply_live_state(self, on: bool, *, status_hint: str | None = None) -> None:
         self.live_on = bool(on)
+        if getattr(self, "_rich_ui", False):
+            if status_hint and not self.task_active:
+                self.status_label = status_hint
+            self._redraw_rich_bar()
+            self._wake_live_event()
+            return
         self.mic_btn.configure(
             text="🎙 Mic ON" if self.live_on else "🔇 Mic OFF",
             bg="#1D4ED8" if self.live_on else "#334155",
@@ -648,6 +703,9 @@ class MiniSkydiveWindowsClient:
             return False, err_msg
 
     def _open_settings_dialog(self) -> None:
+        if getattr(self, "_rich_ui", False):
+            self._open_rich_settings_dialog(active_tab="api")
+            return
         tk = self.tk
         http_base = self._http_base()
         cfg_data: dict[str, Any] = {}
@@ -869,6 +927,8 @@ class MiniSkydiveWindowsClient:
         self._ink_items.clear()
         self._caption_ids.clear()
         self._caption_expiry = 0.0
+        if getattr(self, "_rich_ui", False):
+            self._clear_rich_caption()
         self._cursor_item_ids.clear()
         self._cursor_expiry = 0.0
 
@@ -892,6 +952,9 @@ class MiniSkydiveWindowsClient:
         self._render_virtual_cursor_step()
 
     def _render_virtual_cursor_step(self) -> None:
+        if getattr(self, "_rich_ui", False):
+            self._render_rich_cursor_step()
+            return
         if not self.virtual_cursor_enabled or self._cursor_expiry <= 0.0:
             return
         cx, cy = self._cursor_pos
@@ -930,6 +993,9 @@ class MiniSkydiveWindowsClient:
         self._ink_items.append((ids, self._cursor_expiry))
 
     def _show_caption(self, text: str, ttl_ms: int = 6500) -> None:
+        if getattr(self, "_rich_ui", False):
+            self._show_rich_caption(text, ttl_ms)
+            return
         for cid in self._caption_ids:
             self.canvas.delete(cid)
         self._caption_ids.clear()
@@ -1034,7 +1100,9 @@ class MiniSkydiveWindowsClient:
                 kind, payload = self.ui_queue.get_nowait()
             except queue.Empty:
                 break
-            if kind == "status":
+            if kind == "ui_callback":
+                payload()
+            elif kind == "status":
                 label, detail = payload if isinstance(payload, tuple) else (str(payload), None)
                 self._apply_status_badge(detail or label, label)
             elif kind == "live_state":
@@ -1045,7 +1113,27 @@ class MiniSkydiveWindowsClient:
             elif kind == "ink":
                 self._apply_ink(payload)
             elif kind == "say":
-                self._show_caption(str(payload), 7000)
+                say_txt = str(payload)
+                if getattr(self, "_rich_ui", False) and not getattr(self, "route_replies_to_captions", True):
+                    self._show_reply_card(say_txt, is_warning=("UIPI" in say_txt))
+                else:
+                    self._show_caption(say_txt, 7000)
+            elif kind == "uipi_warn":
+                if getattr(self, "_rich_ui", False):
+                    self._show_reply_card(str(payload), is_warning=True)
+                else:
+                    self._show_caption(str(payload), 8000)
+            elif kind == "session_started":
+                if getattr(self, "_rich_ui", False):
+                    self._end_stale_tasks()
+            elif kind == "task":
+                if isinstance(payload, dict):
+                    self._record_task(
+                        str(payload.get("title") or payload.get("goal") or ""),
+                        state=str(payload.get("state") or "active"),
+                        note=str(payload.get("note") or payload.get("detail") or "") or None,
+                        task_id=_session_task_id(payload), notes=payload.get("notes"),
+                    )
             elif kind == "ripple":
                 self._show_ripple(int(payload[0]), int(payload[1]))
             elif kind == "cursor":
@@ -1074,10 +1162,18 @@ class MiniSkydiveWindowsClient:
         elif self._cursor_item_ids and now >= self._cursor_expiry:
             self._clear_virtual_cursor()
 
-        if self._caption_ids and now >= self._caption_expiry:
+        if (self._caption_ids or getattr(self, "_caption_win", None) is not None) and now >= self._caption_expiry:
             for cid in self._caption_ids:
                 self.canvas.delete(cid)
             self._caption_ids.clear()
+            if getattr(self, "_rich_ui", False):
+                self._clear_rich_caption()
+
+        if getattr(self, "_rich_ui", False):
+            self._tick_rich_waveform()
+            reply_win = getattr(self, "_reply_win", None)
+            if reply_win is not None and now >= getattr(self, "_reply_expiry", 0.0):
+                self._clear_reply()
 
         if sys.platform != "win32":
             self._refresh_overlay_platform_mask()
@@ -1104,6 +1200,9 @@ class MiniSkydiveWindowsClient:
         asr_sec: dict[str, Any] = {}
         if saved.get("asr_mode"):
             asr_sec["mode"] = str(saved["asr_mode"])
+        for key in ("endpoint", "model"):
+            if saved.get(f"asr_{key}"):
+                asr_sec[key] = _clean_ascii_field(str(saved[f"asr_{key}"]))
         if saved.get("asr_api_key"):
             asr_sec["api_key"] = _clean_ascii_field(str(saved["asr_api_key"]))
         if asr_sec:
@@ -1332,7 +1431,7 @@ class MiniSkydiveWindowsClient:
                                 if not warned_unavailable:
                                     warned_unavailable = True
                                     print(f"[WIN-AUDIO] Microphone stream unavailable: {last_exc}", flush=True)
-                                    self.ui_queue.put(("say", "Microphone unavailable — check Windows Privacy → Microphone settings."))
+                                    self.ui_queue.put(("say", tr(resolve_language(self.ui_language_pref), "msg_mic_unavailable")))
                                 await asyncio.sleep(2.0)
 
                     tasks = [
@@ -1349,6 +1448,9 @@ class MiniSkydiveWindowsClient:
                             d = msg.get("data") or {}
                             if etype == "session.created":
                                 self.session_id = str(d.get("session") or "")
+                                # A new /v1/session starts empty: tasks still active from an earlier
+                                # connection will never receive their final task.updated.
+                                self.ui_queue.put(("session_started", self.session_id))
                             elif etype == "live.state":
                                 on_val = bool(d.get("on", False))
                                 self.live_on = on_val
@@ -1372,6 +1474,8 @@ class MiniSkydiveWindowsClient:
                                 self.ui_queue.put(("ink", d))
                             elif etype == "say":
                                 self.ui_queue.put(("say", d.get("text", "")))
+                            elif etype == "task.updated":
+                                self.ui_queue.put(("task", {**d, "session": self.session_id}))
                             elif etype == "cursor.move":
                                 nx_val = d.get("nx")
                                 ny_val = d.get("ny")
@@ -1424,7 +1528,7 @@ class MiniSkydiveWindowsClient:
                                         res = await self.executor.execute(parsed, frames.latest)
                                         ok, err = res.ok, res.error
                                         if not ok and err and "Windows UIPI" in str(err):
-                                            self.ui_queue.put(("say", "⚠ 目标窗口为管理员权限（Windows UIPI 拦截），请人工接管或在 ⚙ 设置中点击「Restart as Admin」。"))
+                                            self.ui_queue.put(("uipi_warn", tr(resolve_language(self.ui_language_pref), "msg_uipi_toast")))
                                     exec_ms = round((time.perf_counter() - t_exec0) * 1000.0, 1)
                                     results.append({"cmd_id": cid, "ok": ok, "error": err, "exec_ms": exec_ms, "at": time.time()})
                                 await ws.send(json.dumps({"type": "computer.command.results", "data": {"results": results}}))
