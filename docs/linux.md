@@ -13,9 +13,13 @@ MiniSkydive runs natively on Linux (`x86_64` — Ubuntu, Debian, Fedora, Arch, X
    - Verifies SHA-256 payload integrity and installs into `~/.local/share/MiniSkydive`.
    - Creates `~/.local/bin/miniskydive` CLI launcher and an Application Menu shortcut (`~/.local/share/applications/miniskydive.desktop`).
    - Bundles standalone `uv` + offline `silero_vad.onnx` & `SenseVoice-Small int8` (bootstraps an isolated Python 3.12 runtime automatically on first run).
-3. *(Recommended desktop input packages)* For native GUI clicking & CJK clipboard paste:
+3. *(Recommended desktop packages)* For smooth PipeWire video capture, native GUI clicking, and CJK input:
+   - **Ubuntu / Debian (GNOME Wayland, recommended)**: uses XDG Desktop Portal (`ScreenCast` + `RemoteDesktop`) for PipeWire streaming and native pointer/scroll/keyboard injection — no root or `ydotoold` required:
+     ```bash
+     sudo apt install -y python3-tk python3-gi gstreamer1.0-tools gstreamer1.0-pipewire wl-clipboard libportaudio2
+     ```
+   - **wlroots Wayland (Sway / Hyprland)**: `sudo apt install -y python3-tk ydotool wtype wl-clipboard grim libportaudio2` (ensure `ydotoold` is running if using `ydotool`)
    - **Ubuntu / Debian (X11)**: `sudo apt install -y python3-tk xdotool xclip libportaudio2`
-   - **Wayland**: `sudo apt install -y python3-tk ydotool wtype wl-clipboard grim libportaudio2`
 4. Click **`⚙`** on the bottom Floating Bar to choose **HTTP VLM**, **OpenAI Realtime**, or **Gemini Live**, enter your API Key, and toggle **`↖ Virtual AI Cursor ON / OFF`**. The dialog also edits **Capture max edge** (640–3840) and **Capture JPEG quality** (30–95) — the same values as `config.toml`'s `[agent] watch_max_edge` / `jpeg_quality`, re-synced from `/v1/config` on every connect/reconnect.
 
 ## Option 2 · Run from Source on Linux

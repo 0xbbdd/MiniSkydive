@@ -583,6 +583,7 @@ class SkydiveAppSession:
         self.latest_app_frame: ScreenFrame | None = None
         self.latest_app_seq: int = 0
         self._last_app_frame_at: float = 0.0
+        self._session_created: bool = False
         self.client_capabilities: set[str] = set()
         self._app_frames_by_seq: dict[int, ScreenFrame] = {}
         self._fresh_frame_futures: dict[str, asyncio.Future[ScreenFrame | None]] = {}
@@ -695,6 +696,12 @@ class SkydiveAppSession:
             adb_path=cfg_a.adb_path,
         )
 
+    def _client_owns_linux_capture(self) -> bool:
+        """True when the connected native Linux client owns XDG Portal ScreenCast capture."""
+        return self._resolved_target() == "linux" and (
+            not self._session_created or "fresh_frame" in self.client_capabilities
+        )
+
     def _provide_latest_frame(self, seq: int) -> ScreenFrame:
         max_edge = max(640, self.runtime.cfg.agent.watch_max_edge)
         quality = getattr(self.runtime.cfg.agent, "jpeg_quality", 48)
@@ -714,7 +721,11 @@ class SkydiveAppSession:
             (target == "android")
             or (target == "macos" and sys.platform == "darwin")
             or (target == "windows" and sys.platform == "win32")
-            or (target == "linux" and sys.platform.startswith("linux"))
+            or (
+                target == "linux"
+                and sys.platform.startswith("linux")
+                and not self._client_owns_linux_capture()
+            )
         )
         if can_local and not self.runtime.cfg.agent.dry_run:
             try:
@@ -1027,9 +1038,12 @@ class SkydiveAppSession:
         if (
             self.latest_app_frame is None
             and (
-                self._resolved_target() not in ("android",)
-                and sys.platform not in ("darwin", "win32")
-                and not sys.platform.startswith("linux")
+                (
+                    self._resolved_target() not in ("android",)
+                    and sys.platform not in ("darwin", "win32")
+                    and not sys.platform.startswith("linux")
+                )
+                or (self._resolved_target() == "linux" and "fresh_frame" in self.client_capabilities)
                 or self.runtime.cfg.agent.dry_run
             )
             and not match_instant_clear(goal)
@@ -1254,6 +1268,7 @@ class SkydiveAppSession:
             return
 
         if etype == "session.create":
+            self._session_created = True
             modes = d.get("modes") or []
             displays = d.get("displays") or []
             self.modes = MODES.intersection(modes) | {"drive", "dry-run"}
@@ -1539,6 +1554,12 @@ class SkydiveAppSession:
         rh = min(fh - ry, max(1, int(math.ceil((int(ys.max()) - int(ys.min()) + 1) * sy))))
         return small, [rx, ry, rw, rh], fw, fh, true_ratio
 
+    def _should_skip_local_watch(self) -> bool:
+        """Avoid opening a competing local capture session when a native Linux client owns streaming."""
+        if self._client_owns_linux_capture():
+            return True
+        return self._last_app_frame_at > 0 and (time.monotonic() - self._last_app_frame_at) < 4.0
+
     async def _local_screen_watch_loop(self) -> None:
         """Fallback macOS Quartz screen-change watcher when the Swift App's ScreenCaptureKit stream
         is inactive (e.g. ad-hoc rebuild TCC reset), keeping live video/screen narration 100% active.
@@ -1552,8 +1573,8 @@ class SkydiveAppSession:
             # Do not compete with slow-thinking frame recorder; only poll when idle or waiting in fast stream
             if not self.runtime.is_idle and not getattr(self.runtime, "_waiting_for_stream", False):
                 continue
-            # Sleep silently at 0% CPU whenever Swift ScreenCaptureKit is actively streaming frames
-            if self._last_app_frame_at > 0 and (time.monotonic() - self._last_app_frame_at) < 2.2:
+            # Sleep silently at 0% CPU whenever the App client owns or is actively streaming frames
+            if self._should_skip_local_watch():
                 self._local_watch_prev_gray = None
                 continue
             try:

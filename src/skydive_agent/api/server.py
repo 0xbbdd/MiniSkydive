@@ -532,27 +532,32 @@ def create_app(cfg: AppConfig | None = None, *, runtime: SkyDiveRuntime | None =
 
     async def device_screenshot(_req: Request) -> Response:
         # Serve live JPEG from the active device target (Phone via ADB, Windows, or macOS)
+        linux_client_owns_capture = False
         for sess in list(sessions._app_sessions.values()):
             if sess._resolved_target() != "android" and sess.latest_app_frame is not None:
                 return Response(sess.latest_app_frame.jpeg_bytes, media_type="image/jpeg")
-        try:
-            frame = await asyncio.to_thread(
-                rt._capture_native_screen,
-                max_edge=max(640, rt.cfg.agent.watch_max_edge),
-                jpeg_quality=58,
-                seq=0,
-            )
-            return Response(frame.jpeg_bytes, media_type="image/jpeg")
-        except Exception:
-            if rt.latest_frame is not None:
-                return Response(rt.latest_frame.jpeg_bytes, media_type="image/jpeg")
-            from PIL import Image
-            import io
+            if sess._client_owns_linux_capture():
+                linux_client_owns_capture = True
+        if not linux_client_owns_capture:
+            try:
+                frame = await asyncio.to_thread(
+                    rt._capture_native_screen,
+                    max_edge=max(640, rt.cfg.agent.watch_max_edge),
+                    jpeg_quality=58,
+                    seq=0,
+                )
+                return Response(frame.jpeg_bytes, media_type="image/jpeg")
+            except Exception:
+                pass
+        if rt.latest_frame is not None:
+            return Response(rt.latest_frame.jpeg_bytes, media_type="image/jpeg")
+        from PIL import Image
+        import io
 
-            im = Image.new("RGB", (640, 400), (18, 24, 38))
-            buf = io.BytesIO()
-            im.save(buf, format="JPEG", quality=60)
-            return Response(buf.getvalue(), media_type="image/jpeg")
+        im = Image.new("RGB", (640, 400), (18, 24, 38))
+        buf = io.BytesIO()
+        im.save(buf, format="JPEG", quality=60)
+        return Response(buf.getvalue(), media_type="image/jpeg")
 
     async def shutdown_server(req: Request) -> JSONResponse:
         if not _is_loopback_request(req):

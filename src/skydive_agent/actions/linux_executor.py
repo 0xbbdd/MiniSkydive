@@ -1,8 +1,9 @@
 """Native Linux (X11 / Wayland / Xvfb) executor (`LinuxExecutor`) and screen capture.
 
 Works out-of-the-box across Ubuntu, Debian, Fedora, Arch, and Xvfb virtual displays:
-  - Screen capture fallback chain: `mss` (XShm) -> `PIL.ImageGrab` -> `grim` (Wayland) ->
-    `gnome-screenshot` / `spectacle` -> `scrot` -> ImageMagick `import -window root`
+  - Screen capture fallback chain: XDG portal `ScreenCast` (GNOME Wayland, no capture sound) ->
+    `mss` (XShm) -> `PIL.ImageGrab` -> `grim` (Wayland) -> `gnome-screenshot` / `spectacle` ->
+    `scrot` -> ImageMagick `import -window root`
   - Input injection: `xdotool` (X11) / `ydotool` + `wtype` (Wayland) / `ctypes` `libX11+libXtst` fallback
   - Cross-platform shortcut normalization (`cmd+c` -> `ctrl+c`, `cmd+l` -> `ctrl+l` on Linux)
   - Full CJK / Unicode text entry (`wtype` / `xdotool type` / `wl-copy` & `xclip` clipboard fallback)
@@ -17,6 +18,7 @@ import math
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -128,6 +130,112 @@ X11_KEYSYM_MAP: dict[str, str] = {
     "\\": "backslash",
     "`": "grave",
 }
+
+# Linux evdev keycodes (`linux/input-event-codes.h`) for XDG RemoteDesktop & `ydotool key`
+LINUX_EVDEV_KEYCODES: dict[str, int] = {
+    "Escape": 1,
+    "1": 2, "2": 3, "3": 4, "4": 5, "5": 6, "6": 7, "7": 8, "8": 9, "9": 10, "0": 11,
+    "minus": 12, "equal": 13, "BackSpace": 14, "Tab": 15,
+    "q": 16, "w": 17, "e": 18, "r": 19, "t": 20, "y": 21, "u": 22, "i": 23, "o": 24, "p": 25,
+    "bracketleft": 26, "bracketright": 27, "Return": 28, "ctrl": 29,
+    "a": 30, "s": 31, "d": 32, "f": 33, "g": 34, "h": 35, "j": 36, "k": 37, "l": 38,
+    "semicolon": 39, "apostrophe": 40, "grave": 41, "shift": 42, "backslash": 43,
+    "z": 44, "x": 45, "c": 46, "v": 47, "b": 48, "n": 49, "m": 50,
+    "comma": 51, "period": 52, "slash": 53, "alt": 56, "space": 57, "Caps_Lock": 58,
+    "F1": 59, "F2": 60, "F3": 61, "F4": 62, "F5": 63, "F6": 64, "F7": 65, "F8": 66, "F9": 67, "F10": 68,
+    "F11": 87, "F12": 88,
+    "Home": 102, "Up": 103, "Prior": 104, "Left": 105, "Right": 106,
+    "End": 107, "Down": 108, "Next": 109, "Insert": 110, "Delete": 111,
+    "super": 125,
+}
+
+# Standard X11/XKB keysyms for XDG RemoteDesktop `NotifyKeyboardKeysym`
+X11_NAMED_KEYSYMS: dict[str, int] = {
+    "Return": 0xFF0D, "Escape": 0xFF1B, "Tab": 0xFF09, "BackSpace": 0xFF08,
+    "Delete": 0xFFFF, "Insert": 0xFF63, "Caps_Lock": 0xFFE5, "space": 0x0020,
+    "Home": 0xFF50, "Left": 0xFF51, "Up": 0xFF52, "Right": 0xFF53, "Down": 0xFF54,
+    "Prior": 0xFF55, "Next": 0xFF56, "End": 0xFF57,
+    "ctrl": 0xFFE3, "shift": 0xFFE1, "alt": 0xFFE9, "super": 0xFFEB,
+    "F1": 0xFFBE, "F2": 0xFFBF, "F3": 0xFFC0, "F4": 0xFFC1, "F5": 0xFFC2, "F6": 0xFFC3,
+    "F7": 0xFFC4, "F8": 0xFFC5, "F9": 0xFFC6, "F10": 0xFFC7, "F11": 0xFFC8, "F12": 0xFFC9,
+    "plus": 0x002B, "minus": 0x002D, "equal": 0x003D, "bracketleft": 0x005B, "bracketright": 0x005D,
+    "semicolon": 0x003B, "apostrophe": 0x0027, "comma": 0x002C, "period": 0x002E,
+    "slash": 0x002F, "backslash": 0x005C, "grave": 0x0060,
+}
+
+
+def keys_to_evdev_keycodes(norm_keys: list[str]) -> list[int] | None:
+    """Convert normalized Linux key names to evdev keycodes, or ``None`` if any key is unmapped."""
+    codes: list[int] = []
+    for k in norm_keys:
+        if k == "plus":
+            # Shift + `=` on US layout
+            for kc in (LINUX_EVDEV_KEYCODES["shift"], LINUX_EVDEV_KEYCODES["equal"]):
+                if kc not in codes:
+                    codes.append(kc)
+            continue
+        kc = LINUX_EVDEV_KEYCODES.get(k)
+        if kc is None:
+            kc = LINUX_EVDEV_KEYCODES.get(k.lower())
+        if kc is None:
+            return None
+        if kc not in codes:
+            codes.append(kc)
+    return codes
+
+
+def keys_to_x11_keysyms(norm_keys: list[str]) -> list[int] | None:
+    """Convert normalized Linux key names to X11/XKB keysyms."""
+    syms: list[int] = []
+    for k in norm_keys:
+        ks = X11_NAMED_KEYSYMS.get(k)
+        if ks is None and len(k) == 1:
+            cp = ord(k)
+            ks = cp if 0x20 <= cp <= 0x7E else (0x01000000 | cp)
+        if ks is None:
+            return None
+        syms.append(ks)
+    return syms
+
+
+def text_to_x11_keysyms(text: str) -> list[int]:
+    """Encode arbitrary text into X11/XKB keysyms for `RemoteDesktop.NotifyKeyboardKeysym`."""
+    out: list[int] = []
+    for ch in text:
+        if ch == "\n":
+            out.append(0xFF0D)
+        elif ch == "\t":
+            out.append(0xFF09)
+        elif ch == "\r":
+            continue
+        else:
+            cp = ord(ch)
+            out.append(cp if 0x20 <= cp <= 0x7E else (0x01000000 | cp))
+    return out
+
+
+def _ydotool_socket_available(env: dict[str, str] | None = None) -> bool:
+    """Return True only when a live `ydotoold` Unix socket exists."""
+    e = env if env is not None else os.environ
+    candidates: list[str] = []
+    explicit = (e.get("YDOTOOL_SOCKET") or "").strip()
+    if explicit:
+        candidates.append(explicit)
+    else:
+        runtime_dir = (e.get("XDG_RUNTIME_DIR") or "").strip()
+        if runtime_dir:
+            candidates.append(os.path.join(runtime_dir, ".ydotool_socket"))
+        elif hasattr(os, "getuid"):
+            candidates.append(f"/run/user/{os.getuid()}/.ydotool_socket")
+        candidates.append("/tmp/.ydotool_socket")
+    for path in candidates:
+        try:
+            st = os.stat(path)
+            if stat.S_ISSOCK(st.st_mode):
+                return True
+        except OSError:
+            continue
+    return False
 
 _XRANDR_CUR_RE = re.compile(r"current\s+(\d+)\s*x\s*(\d+)", re.IGNORECASE)
 _XRANDR_PRI_RE = re.compile(r"connected(?:\s+primary)?\s+(\d+)x(\d+)\+(-?\d+)\+(-?\d+)")
@@ -253,6 +361,17 @@ def capture_linux_screen(
     seq: int = 0,
 ) -> ScreenFrame:
     """Capture primary Linux desktop screen across X11, Wayland, and Xvfb."""
+    # 0. GNOME Wayland: reuse one long-lived XDG portal ScreenCast stream. Every one-shot
+    #    screenshot tool (gnome-screenshot, Pillow's ImageGrab fallback, grim, scrot) makes
+    #    GNOME Shell play the `screen-capture` event sound, which a capture loop repeats forever.
+    if detect_linux_session_type() == "wayland":
+        from .portal_screencast import PortalUnavailable, capture_screen_via_portal
+
+        try:
+            return capture_screen_via_portal(max_edge=max_edge, jpeg_quality=jpeg_quality, seq=seq)
+        except PortalUnavailable:
+            pass
+
     # 1. Fast XShm capture via `mss` if installed (works on X11 & XWayland & Xvfb)
     if os.environ.get("DISPLAY") and detect_linux_session_type() != "wayland":
         try:
@@ -314,7 +433,8 @@ def check_linux_permissions() -> dict[str, Any]:
     session_type = detect_linux_session_type()
     ox, oy, sw, sh = get_linux_primary_bounds()
     has_xdotool = bool(shutil.which("xdotool"))
-    has_ydotool = bool(shutil.which("ydotool"))
+    has_ydotool_bin = bool(shutil.which("ydotool"))
+    has_ydotoold = has_ydotool_bin and _ydotool_socket_available()
     has_wtype = bool(shutil.which("wtype"))
     has_xtest = False
     if sys.platform.startswith("linux"):
@@ -333,28 +453,48 @@ def check_linux_permissions() -> dict[str, Any]:
     except Exception:
         pass
 
+    portal_reason = None
+    has_portal_rd = False
+    if session_type == "wayland":
+        from .portal_screencast import portal_remote_desktop_available, portal_unavailable_reason
+
+        portal_reason = portal_unavailable_reason()
+        has_portal_rd = portal_remote_desktop_available()
     capture_tool = (
-        "mss"
-        if has_mss
-        else next(
-            (t for t in ("grim", "scrot", "gnome-screenshot", "spectacle", "import") if shutil.which(t)),
-            "pil_imagegrab",
+        "portal_screencast"
+        if portal_reason is None
+        else (
+            "mss"
+            if has_mss
+            else next(
+                (t for t in ("grim", "scrot", "gnome-screenshot", "spectacle", "import") if shutil.which(t)),
+                "pil_imagegrab",
+            )
         )
     )
-    input_backend = (
-        "xdotool"
-        if (session_type != "wayland" and has_xdotool)
-        else ("ydotool" if has_ydotool else ("xtest_ctypes" if has_xtest else "none"))
-    )
+    if session_type == "wayland":
+        input_backend = (
+            "portal_remote_desktop"
+            if has_portal_rd
+            else ("ydotool" if has_ydotoold else ("wtype" if has_wtype else "none"))
+        )
+    else:
+        input_backend = (
+            "xdotool"
+            if has_xdotool
+            else ("xtest_ctypes" if has_xtest else ("ydotool" if has_ydotoold else "none"))
+        )
     return {
         "platform": sys.platform,
         "session_type": session_type,
         "display": os.environ.get("DISPLAY", ""),
         "wayland_display": os.environ.get("WAYLAND_DISPLAY", ""),
         "capture_backend": capture_tool,
+        "portal_capture_unavailable_reason": portal_reason,
         "input_backend": input_backend,
+        "ydotool_daemon_running": has_ydotoold,
         "screen_recording": session_type in ("x11", "wayland") and (has_mss or capture_tool != "none"),
-        "accessibility": input_backend != "none" or has_wtype,
+        "accessibility": input_backend != "none",
         "origin_x": ox,
         "origin_y": oy,
         "width": sw,
@@ -555,6 +695,7 @@ class LinuxExecutor:
         runner: Callable[[list[str], bytes | None], subprocess.CompletedProcess[bytes]] | None = None,
     ) -> None:
         self.coord_space = coord_space
+        self._custom_bounds_provider = bounds_provider is not None
         self._bounds_provider = bounds_provider or get_linux_primary_bounds
         self._runner = runner
         self._xtest: _XTestFallback | None = None
@@ -582,14 +723,25 @@ class LinuxExecutor:
         if self._runner is not None:
             # In injected test runner mode, treat xdotool/xdg-open/xclip as available unless overridden
             return name in ("xdotool", "xdg-open", "xclip")
+        if name == "ydotool":
+            return bool(shutil.which("ydotool")) and _ydotool_socket_available()
         return bool(shutil.which(name))
+
+    def _effective_bounds(self) -> tuple[int, int, int, int]:
+        if not self._custom_bounds_provider and self._runner is None and detect_linux_session_type() == "wayland":
+            from .portal_screencast import portal_stream_bounds
+
+            pbounds = portal_stream_bounds()
+            if pbounds is not None:
+                return pbounds
+        return self._bounds_provider()
 
     def _map_xy(self, x: float, y: float, frame: ScreenFrame | None) -> tuple[int, int]:
         return coords_to_linux_screen(
             x,
             y,
             frame=frame,
-            bounds=self._bounds_provider(),
+            bounds=self._effective_bounds(),
             coord_space=self.coord_space,
         )
 
@@ -602,8 +754,25 @@ class LinuxExecutor:
             return 2
         return 1
 
+    def _run_ydotool_checked(self, argv: list[str]) -> None:
+        res = self._run_cmd(argv)
+        if res.returncode != 0:
+            detail = (res.stderr or res.stdout or b"").decode("utf-8", errors="replace").strip()
+            raise RuntimeError(f"ydotool failed ({' '.join(argv)}): {detail or f'rc={res.returncode}'}")
+
     def _pointer_sync(self, ops: list[tuple[str, int, int]]) -> None:
-        if self._has_tool("xdotool") and detect_linux_session_type() != "wayland":
+        is_wayland = detect_linux_session_type() == "wayland"
+
+        if is_wayland and self._runner is None:
+            from .portal_screencast import portal_send_input
+
+            if portal_send_input(
+                {"op": "pointer_ops", "ops": [[k, int(a), int(b)] for k, a, b in ops]},
+                need_pointer=True,
+            ):
+                return
+
+        if self._has_tool("xdotool") and not is_wayland:
             args = ["xdotool"]
             for kind, a, b in ops:
                 if kind in ("move", "move_fast"):
@@ -618,6 +787,23 @@ class LinuxExecutor:
                     args.extend(["mousedown", str(a)])
                 elif kind == "up":
                     args.extend(["mouseup", str(a)])
+                elif kind == "scroll":
+                    # X11 wheel buttons: 4=up, 5=down, 6=left, 7=right
+                    dx_ticks, dy_ticks = int(a), int(b)
+                    if dy_ticks != 0:
+                        btn = 4 if dy_ticks < 0 else 5
+                        cnt = abs(dy_ticks)
+                        if cnt > 1:
+                            args.extend(["click", "--repeat", str(cnt), "--delay", "55", str(btn)])
+                        else:
+                            args.extend(["click", str(btn)])
+                    if dx_ticks != 0:
+                        btn = 6 if dx_ticks < 0 else 7
+                        cnt = abs(dx_ticks)
+                        if cnt > 1:
+                            args.extend(["click", "--repeat", str(cnt), "--delay", "55", str(btn)])
+                        else:
+                            args.extend(["click", str(btn)])
             res = self._run_cmd(args)
             if res.returncode != 0:
                 raise RuntimeError(f"xdotool failed: {res.stderr.decode('utf-8', errors='replace').strip()}")
@@ -626,21 +812,28 @@ class LinuxExecutor:
         if self._has_tool("ydotool"):
             for kind, a, b in ops:
                 if kind in ("move", "move_fast"):
-                    self._run_cmd(["ydotool", "mousemove", "--absolute", "-x", str(a), "-y", str(b)])
+                    self._run_ydotool_checked(["ydotool", "mousemove", "--absolute", "-x", str(a), "-y", str(b)])
                 elif kind == "click":
                     code = "0xC0" if a == 1 else ("0xC1" if a == 3 else "0xC2")
                     for _ in range(max(1, b)):
-                        self._run_cmd(["ydotool", "click", code])
+                        self._run_ydotool_checked(["ydotool", "click", code])
                 elif kind == "down":
                     code = "0x40" if a == 1 else ("0x41" if a == 3 else "0x42")
-                    self._run_cmd(["ydotool", "click", code])
+                    self._run_ydotool_checked(["ydotool", "click", code])
                 elif kind == "up":
                     code = "0x80" if a == 1 else ("0x81" if a == 3 else "0x82")
-                    self._run_cmd(["ydotool", "click", code])
+                    self._run_ydotool_checked(["ydotool", "click", code])
+                elif kind == "scroll":
+                    # `ydotool mousemove -w`: positive y scrolls up, negative y scrolls down.
+                    dx_ticks, dy_ticks = int(a), int(b)
+                    if dx_ticks != 0 or dy_ticks != 0:
+                        self._run_ydotool_checked(
+                            ["ydotool", "mousemove", "-w", "--", "-x", str(dx_ticks), "-y", str(-dy_ticks)]
+                        )
             return
 
         # Zero-CLI X11 fallback via libX11 + libXtst
-        if sys.platform.startswith("linux") and os.environ.get("DISPLAY"):
+        if not is_wayland and sys.platform.startswith("linux") and os.environ.get("DISPLAY"):
             if self._xtest is None:
                 self._xtest = _XTestFallback()
             expanded: list[tuple[str, int, int]] = []
@@ -651,18 +844,49 @@ class LinuxExecutor:
                     for _ in range(max(1, b)):
                         expanded.append(("down", a, 0))
                         expanded.append(("up", a, 0))
+                elif kind == "scroll":
+                    dx_ticks, dy_ticks = int(a), int(b)
+                    if dy_ticks != 0:
+                        btn = 4 if dy_ticks < 0 else 5
+                        for _ in range(abs(dy_ticks)):
+                            expanded.append(("down", btn, 0))
+                            expanded.append(("up", btn, 0))
+                    if dx_ticks != 0:
+                        btn = 6 if dx_ticks < 0 else 7
+                        for _ in range(abs(dx_ticks)):
+                            expanded.append(("down", btn, 0))
+                            expanded.append(("up", btn, 0))
                 else:
                     expanded.append((kind, a, b))
             self._xtest.pointer_op(expanded)
             return
 
-        raise RuntimeError("No Linux pointer backend available (install `xdotool` for X11 or `ydotool` for Wayland)")
+        raise RuntimeError(
+            "No Linux pointer backend available (on GNOME Wayland grant RemoteDesktop portal access, "
+            "on wlroots Wayland run `ydotoold` + `ydotool`, or on X11 install `xdotool`)"
+        )
 
     def _type_text_sync(self, text: str) -> None:
         if not text:
             return
         is_wayland = detect_linux_session_type() == "wayland"
         has_non_ascii = any(ord(ch) > 127 for ch in text)
+
+        if is_wayland and self._runner is None:
+            from .portal_screencast import portal_send_input
+
+            if (has_non_ascii or "\n" in text) and self._has_tool("wl-copy"):
+                c_res = self._run_cmd(["wl-copy"], stdin_bytes=text.encode("utf-8"))
+                if c_res.returncode == 0:
+                    time.sleep(0.03)
+                    if portal_send_input(
+                        {"op": "press_keys", "keycodes": [LINUX_EVDEV_KEYCODES["ctrl"], LINUX_EVDEV_KEYCODES["v"]]},
+                        need_keyboard=True,
+                    ):
+                        return
+            syms = text_to_x11_keysyms(text)
+            if syms and portal_send_input({"op": "type_keysyms", "keysyms": syms}, need_keyboard=True):
+                return
 
         if is_wayland and self._has_tool("wtype"):
             res = self._run_cmd(["wtype", "--", text])
@@ -684,13 +908,14 @@ class LinuxExecutor:
         if is_wayland and self._has_tool("wl-copy") and self._has_tool("ydotool"):
             c_res = self._run_cmd(["wl-copy"], stdin_bytes=text.encode("utf-8"))
             if c_res.returncode == 0:
-                self._run_cmd(["ydotool", "key", "29:1", "47:1", "47:0", "29:0"])  # Ctrl+V
+                if self._runner is None:
+                    time.sleep(0.03)
+                self._run_ydotool_checked(["ydotool", "key", "29:1", "47:1", "47:0", "29:0"])  # Ctrl+V
                 return
 
         if not has_non_ascii and self._has_tool("ydotool"):
-            res = self._run_cmd(["ydotool", "type", "--", text])
-            if res.returncode == 0:
-                return
+            self._run_ydotool_checked(["ydotool", "type", "--", text])
+            return
 
         # Zero-dependency X11 XTest fallback when `xdotool` is not installed on vanilla Ubuntu/Linux
         if not is_wayland and sys.platform.startswith("linux") and os.environ.get("DISPLAY"):
@@ -705,7 +930,10 @@ class LinuxExecutor:
                 self._xtest.type_ascii(text)
                 return
 
-        raise RuntimeError("Linux text entry unavailable (install `xdotool` + `xclip` on X11, or `wtype` on Wayland)")
+        raise RuntimeError(
+            "Linux text entry unavailable (on GNOME Wayland grant RemoteDesktop portal access + install `wl-clipboard`, "
+            "on wlroots Wayland install `wtype` or run `ydotoold`, or on X11 install `xdotool` + `xclip`)"
+        )
 
     def _press_keys_sync(self, keys: list[str]) -> None:
         norm = normalize_linux_keys(keys)
@@ -713,11 +941,27 @@ class LinuxExecutor:
             return
         combo = "+".join(norm)
         is_wayland = detect_linux_session_type() == "wayland"
+
+        if is_wayland and self._runner is None:
+            from .portal_screencast import portal_send_input
+
+            keycodes = keys_to_evdev_keycodes(norm)
+            keysyms = keys_to_x11_keysyms(norm)
+            if keycodes or keysyms:
+                payload: dict[str, Any] = {"op": "press_keys"}
+                if keycodes:
+                    payload["keycodes"] = keycodes
+                if keysyms:
+                    payload["keysyms"] = keysyms
+                if portal_send_input(payload, need_keyboard=True):
+                    return
+
         if not is_wayland and self._has_tool("xdotool"):
             res = self._run_cmd(["xdotool", "key", "--clearmodifiers", combo])
             if res.returncode != 0:
                 raise RuntimeError(f"xdotool key {combo} failed: {res.stderr.decode('utf-8', errors='replace').strip()}")
             return
+
         if is_wayland and self._has_tool("wtype"):
             w_args = ["wtype"]
             mods = [k for k in norm[:-1] if k in ("ctrl", "alt", "shift", "super")]
@@ -731,12 +975,24 @@ class LinuxExecutor:
             res = self._run_cmd(w_args)
             if res.returncode == 0:
                 return
+
+        if is_wayland and self._has_tool("ydotool"):
+            keycodes = keys_to_evdev_keycodes(norm)
+            if keycodes:
+                seq = [f"{kc}:1" for kc in keycodes] + [f"{kc}:0" for kc in reversed(keycodes)]
+                self._run_ydotool_checked(["ydotool", "key", *seq])
+                return
+
         if not is_wayland and sys.platform.startswith("linux") and os.environ.get("DISPLAY"):
             if self._xtest is None:
                 self._xtest = _XTestFallback()
             self._xtest.press_keys(norm)
             return
-        raise RuntimeError(f"Linux key press unavailable for `{combo}` (install `xdotool` or `wtype`)")
+
+        raise RuntimeError(
+            f"Linux key press unavailable for `{combo}` (on GNOME Wayland grant RemoteDesktop portal access, "
+            "on wlroots Wayland install `wtype` or run `ydotoold`, or on X11 install `xdotool`)"
+        )
 
     def _open_app_sync(self, raw_name: str) -> None:
         name = raw_name.strip().strip('"').strip("'")
@@ -860,14 +1116,17 @@ class LinuxExecutor:
                 px, py = self._map_xy(a["x"], a["y"], frame)
                 dx = int(a.get("dx", 0))
                 dy = int(a.get("dy", 0))
-                ops = [("move", px, py)]
-                # X11 wheel buttons: 4=up, 5=down, 6=left, 7=right
+                dx_ticks = 0
+                dy_ticks = 0
                 if dy != 0:
-                    ticks = max(1, min(20, abs(dy) if abs(dy) <= 20 else max(1, abs(dy) // 60)))
-                    ops.append(("click", 4 if dy < 0 else 5, ticks))
+                    mag_y = max(1, min(20, abs(dy) if abs(dy) <= 20 else max(1, abs(dy) // 60)))
+                    dy_ticks = mag_y if dy > 0 else -mag_y
                 if dx != 0:
-                    ticks_x = max(1, min(20, abs(dx) if abs(dx) <= 20 else max(1, abs(dx) // 60)))
-                    ops.append(("click", 6 if dx < 0 else 7, ticks_x))
+                    mag_x = max(1, min(20, abs(dx) if abs(dx) <= 20 else max(1, abs(dx) // 60)))
+                    dx_ticks = mag_x if dx > 0 else -mag_x
+                ops = [("move", px, py)]
+                if dx_ticks != 0 or dy_ticks != 0:
+                    ops.append(("scroll", dx_ticks, dy_ticks))
                 await asyncio.to_thread(self._pointer_sync, ops)
             elif v == "type":
                 await asyncio.to_thread(self._type_text_sync, str(a.get("text", "")))
