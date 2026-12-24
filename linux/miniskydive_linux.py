@@ -42,6 +42,13 @@ from skydive_agent.actions.parser import parse_action_line
 from skydive_agent.api.skydive_session import resample_pcm16
 from skydive_agent.types import ScreenFrame
 
+if __package__:
+    from .ui_components import RichLinuxUIMixin
+    from .ui_theme import is_rich_tk
+else:
+    from ui_components import RichLinuxUIMixin
+    from ui_theme import is_rich_tk
+
 MEDIA_HEADER = struct.Struct(">BdI")
 _NO_PROXY_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 _UNICODE_DASH_RE = re.compile(r"[\u2010-\u2015\u2212\ufe58\ufe63\uff0d]")
@@ -512,7 +519,16 @@ class _FramePublisher:
             await self._ws.send(json.dumps({"type": event_type, "data": {**data, "seq": frame.seq}}))
 
 
-class MiniSkydiveLinuxClient:
+def _session_task_id(payload: dict[str, Any]) -> str | None:
+    """The brain numbers tasks from 1 in every session, so key the local history by session too."""
+    tid = payload.get("task_id")
+    if tid in (None, ""):
+        return None
+    session = payload.get("session")
+    return f"{session}/{tid}" if session else str(tid)
+
+
+class MiniSkydiveLinuxClient(RichLinuxUIMixin):
     def __init__(
         self,
         ws_url: str,
@@ -528,12 +544,25 @@ class MiniSkydiveLinuxClient:
             self.tk = tk_mod
         else:
             self.tk = tk_module
+        self._rich_ui = is_rich_tk(self.tk)
+        self._save_settings_fn = _save_linux_settings
+        self._load_settings_fn = _load_saved_linux_settings
+        self._clean_ascii_fn = _clean_ascii_field
+        self._opener_ref = _NO_PROXY_OPENER
+        self._set_click_through = _try_make_x11_window_click_through
+        self._set_borderless_fn = _set_x11_borderless_managed
         self.ws_url = ws_url
         self.max_edge = max_edge
         self.jpeg_quality = 58
         self.owns_backend = bool(owns_backend)
         saved = _load_saved_linux_settings()
         self.virtual_cursor_enabled = bool(saved.get("virtual_cursor", virtual_cursor))
+        self.ui_language_pref = str(saved.get("ui_language") or "auto")
+        self.theme_pref = str(saved.get("theme") or "auto")
+        self.route_replies_to_captions = bool(saved.get("route_replies_to_captions", True))
+        self.tasks_history: list[dict[str, Any]] = []
+        self._reply_expiry: float = 0.0
+        self._backend_working: bool = False
         self.session_id: str = ""
         self.ui_queue: queue.Queue[tuple[str, Any]] = queue.Queue()
         self.out_queue: asyncio.Queue[tuple[str, Any]] | None = None
@@ -559,8 +588,11 @@ class MiniSkydiveLinuxClient:
         self.dpi_scale = _detect_dpi_scale(self.root)
 
         self._drag_origin = (0, 0)
-        self._build_floating_bar()
-        self._layout_floating_bar()
+        if self._rich_ui:
+            self._build_rich_floating_bar()
+        else:
+            self._build_floating_bar()
+            self._layout_floating_bar()
         self.root.update_idletasks()
         if self.root.winfo_id():
             _set_x11_borderless_managed(int(self.root.winfo_id()))
@@ -583,7 +615,7 @@ class MiniSkydiveLinuxClient:
         self._active_ink: list[tuple[dict[str, Any], float]] = []
         self._fallback_label_wins: list[tuple[Any, float]] = []
 
-    def _sp(self, px: int) -> int:
+    def _sp(self, px: float) -> int:
         return max(1, int(round(px * self.dpi_scale)))
 
     def _layout_floating_bar(self) -> None:
@@ -772,9 +804,13 @@ class MiniSkydiveLinuxClient:
         self.cursor_win = cur_win
 
     def _on_drag_start(self, event: Any) -> None:
+        self._dragging = False
         self._drag_origin = (event.x_root - self.root.winfo_x(), event.y_root - self.root.winfo_y())
 
     def _on_drag_move(self, event: Any) -> None:
+        if getattr(self, "_rich_ui", False):
+            self._rich_on_drag_move(event)
+            return
         nx = event.x_root - self._drag_origin[0]
         ny = event.y_root - self._drag_origin[1]
         self.root.geometry(f"+{nx}+{ny}")
@@ -815,9 +851,19 @@ class MiniSkydiveLinuxClient:
 
     def _apply_status_badge(self, lbl: str, label: str | None = None) -> None:
         self.status_label = lbl
-        self.state_lbl.configure(text=lbl.upper()[:12])
         low = (label or lbl).lower()
         is_work = low in ("working", "action", "thinking", "planning", "search", "tool")
+        self._backend_working = is_work
+        if getattr(self, "_rich_ui", False):
+            if low in ("offline", "reconnecting"):
+                self._reachable = False
+            elif low not in ("connecting",):
+                self._reachable = True
+            self._redraw_rich_bar()
+            if getattr(self, "_settings_win", None):
+                self._update_connection()
+            return
+        self.state_lbl.configure(text=lbl.upper()[:12])
         if is_work:
             dot_col = "#38BDF8"
         elif low in ("offline", "reconnecting"):
@@ -836,6 +882,12 @@ class MiniSkydiveLinuxClient:
 
     def _apply_live_state(self, on: bool, *, status_hint: str | None = None) -> None:
         self.live_on = bool(on)
+        if getattr(self, "_rich_ui", False):
+            if status_hint and not self.task_active:
+                self.status_label = status_hint
+            self._redraw_rich_bar()
+            self._wake_live_event()
+            return
         self.mic_btn.configure(
             text="● Mic ON" if self.live_on else "○ Mic OFF",
             bg="#1D4ED8" if self.live_on else "#334155",
@@ -875,6 +927,8 @@ class MiniSkydiveLinuxClient:
         self._clear_ink()
         if getattr(self, "_ink_overlay", None) is not None:
             self._ink_overlay.close()
+        if getattr(self, "_rich_ui", False):
+            self._close_rich_windows()
         self._request_owned_backend_shutdown()
         self.root.destroy()
 
@@ -936,6 +990,9 @@ class MiniSkydiveLinuxClient:
         self._ink_overlay.send({"op": "ripple", "x": int(px), "y": int(py), "color": "#22D3EE", "ttl_s": 0.45})
 
     def _show_caption(self, text: str, ttl_ms: int = 6500) -> None:
+        if getattr(self, "_rich_ui", False):
+            self._show_rich_caption(text, ttl_ms)
+            return
         clean = text.strip()
         if not clean:
             self._hide_caption()
@@ -955,8 +1012,17 @@ class MiniSkydiveLinuxClient:
 
     def _hide_caption(self) -> None:
         self._caption_expiry = 0.0
+        if getattr(self, "_rich_ui", False):
+            self._clear_rich_caption()
+            return
         if callable(getattr(self.caption_win, "withdraw", None)):
             self.caption_win.withdraw()
+
+    def _clear_virtual_cursor(self) -> None:
+        self._cursor_visible = False
+        self._cursor_expiry = 0.0
+        if getattr(self, "cursor_win", None) is not None and callable(getattr(self.cursor_win, "withdraw", None)):
+            self.cursor_win.withdraw()
 
     def _move_virtual_cursor(self, px: int, py: int, verb: str = "move") -> None:
         if not self.virtual_cursor_enabled:
@@ -1017,6 +1083,9 @@ class MiniSkydiveLinuxClient:
             return False, err_msg
 
     def _open_settings_dialog(self) -> None:
+        if getattr(self, "_rich_ui", False):
+            self._open_rich_settings_dialog()
+            return
         tk = self.tk
         sp = self._sp
         http_base = self._http_base()
@@ -1227,7 +1296,9 @@ class MiniSkydiveLinuxClient:
                 kind, payload = self.ui_queue.get_nowait()
             except queue.Empty:
                 break
-            if kind == "status":
+            if kind == "ui_callback":
+                payload()
+            elif kind == "status":
                 label, detail = payload if isinstance(payload, tuple) else (str(payload), None)
                 self._apply_status_badge(detail or label, label)
             elif kind == "live_state":
@@ -1236,7 +1307,23 @@ class MiniSkydiveLinuxClient:
                 else:
                     self._apply_live_state(bool(payload), status_hint="Listening" if payload else "Paused")
             elif kind == "say":
-                self._show_caption(str(payload), 7000)
+                say_txt = str(payload)
+                if getattr(self, "_rich_ui", False) and not getattr(self, "route_replies_to_captions", True):
+                    self._show_reply_card(say_txt)
+                else:
+                    self._show_caption(say_txt, 7000)
+            elif kind == "session_started":
+                if getattr(self, "_rich_ui", False):
+                    self._end_stale_tasks()
+            elif kind == "task":
+                if isinstance(payload, dict):
+                    self._record_task(
+                        str(payload.get("title") or payload.get("goal") or ""),
+                        state=str(payload.get("state") or "active"),
+                        note=str(payload.get("note") or payload.get("detail") or "") or None,
+                        task_id=_session_task_id(payload),
+                        notes=payload.get("notes"),
+                    )
             elif kind == "ink":
                 self._apply_ink(payload)
             elif kind == "ripple":
@@ -1266,11 +1353,14 @@ class MiniSkydiveLinuxClient:
 
         if self._cursor_visible:
             if now >= self._cursor_expiry:
-                self._cursor_visible = False
-                if callable(getattr(self.cursor_win, "withdraw", None)):
-                    self.cursor_win.withdraw()
+                self._clear_virtual_cursor()
             else:
                 self._render_virtual_cursor_step()
+
+        if getattr(self, "_rich_ui", False):
+            self._tick_rich_waveform()
+            if getattr(self, "_reply_win", None) is not None and now >= getattr(self, "_reply_expiry", 0.0):
+                self._clear_reply()
 
         if not self.stop_flag.is_set():
             self.root.after(35, self._ui_tick)
@@ -1294,6 +1384,9 @@ class MiniSkydiveLinuxClient:
         asr_sec: dict[str, Any] = {}
         if saved.get("asr_mode"):
             asr_sec["mode"] = str(saved["asr_mode"])
+        for key in ("endpoint", "model"):
+            if saved.get(f"asr_{key}"):
+                asr_sec[key] = _clean_ascii_field(str(saved[f"asr_{key}"]))
         if saved.get("asr_api_key"):
             asr_sec["api_key"] = _clean_ascii_field(str(saved["asr_api_key"]))
         if asr_sec:
@@ -1541,6 +1634,9 @@ class MiniSkydiveLinuxClient:
                             d = msg.get("data") or {}
                             if etype == "session.created":
                                 self.session_id = str(d.get("session") or "")
+                                # A new /v1/session starts empty: tasks still active from an earlier
+                                # connection will never receive their final task.updated.
+                                self.ui_queue.put(("session_started", self.session_id))
                             elif etype == "live.state":
                                 on_val = bool(d.get("on", False))
                                 self.live_on = on_val
@@ -1564,6 +1660,8 @@ class MiniSkydiveLinuxClient:
                                 self.ui_queue.put(("ink", d))
                             elif etype == "say":
                                 self.ui_queue.put(("say", d.get("text", "")))
+                            elif etype == "task.updated":
+                                self.ui_queue.put(("task", {**d, "session": self.session_id}))
                             elif etype == "cursor.move":
                                 nx_val = d.get("nx")
                                 ny_val = d.get("ny")
