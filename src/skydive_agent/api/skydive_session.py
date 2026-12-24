@@ -839,16 +839,33 @@ class SkydiveAppSession:
                 d["detail"] = detail
             await self.emit("computer.label.updated", **d)
 
+    @staticmethod
+    def _command_line_presses_esc(line: str) -> bool:
+        low = line.strip().lower()
+        if not low.startswith("press "):
+            return False
+        tokens = [tok.strip() for tok in low[6:].replace("+", " ").split() if tok.strip()]
+        return any(tok in ("esc", "escape") for tok in tokens)
+
     async def request_cmd(self, cmd_id: str, item: dict[str, Any], *, timeout: float = 30.0) -> dict[str, Any] | None:
         loop = asyncio.get_running_loop()
         fut: asyncio.Future[Any] = loop.create_future()
         self._pending[cmd_id] = fut
+        suppress_linux_esc = sys.platform.startswith("linux") and self._command_line_presses_esc(
+            str(item.get("line", ""))
+        )
+        if suppress_linux_esc:
+            from ..actions.linux_executor import begin_synthetic_linux_esc, end_synthetic_linux_esc
+
+            begin_synthetic_linux_esc()
         try:
             await self.emit("computer.commands", cmds=[item], frame_seq=item.get("frame_seq"))
             return await asyncio.wait_for(fut, timeout=timeout)
         except TimeoutError:
             return None
         finally:
+            if suppress_linux_esc:
+                end_synthetic_linux_esc()
             self._pending.pop(cmd_id, None)
 
     def _resolve(self, key: str, value: Any) -> None:

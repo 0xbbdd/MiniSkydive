@@ -24,6 +24,7 @@ import threading
 import time
 import urllib.request
 import webbrowser
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -266,6 +267,29 @@ def _try_make_x11_window_click_through(xid: int) -> None:
                 x11.XCloseDisplay(dpy)
     except Exception:
         pass
+
+
+class _FramePublisher:
+    """Assign frame IDs at publication, not across asynchronous capture."""
+
+    def __init__(self, ws: Any, t0: float) -> None:
+        self._ws = ws
+        self._t0 = t0
+        self._seq = 0
+        self._lock = asyncio.Lock()
+        self.latest: ScreenFrame | None = None
+
+    async def publish(self, frame: ScreenFrame, event_type: str, **data: Any) -> None:
+        # Both the video loop and the on-demand response use this path.
+        # Keep the JPEG and its reference paired while websocket.send yields.
+        async with self._lock:
+            self._seq += 1
+            frame = replace(frame, seq=self._seq)
+            await self._ws.send(
+                MEDIA_HEADER.pack(1, time.monotonic() - self._t0, frame.seq) + frame.jpeg_bytes
+            )
+            self.latest = frame
+            await self._ws.send(json.dumps({"type": event_type, "data": {**data, "seq": frame.seq}}))
 
 
 class MiniSkydiveLinuxClient:
@@ -526,16 +550,25 @@ class MiniSkydiveLinuxClient:
         ny = event.y_root - self._drag_origin[1]
         self.root.geometry(f"+{nx}+{ny}")
 
-    def _post_net(self, kind: str, payload: Any) -> None:
-        if self.net_loop and self.out_queue and not self.net_loop.is_closed():
-            self.net_loop.call_soon_threadsafe(self.out_queue.put_nowait, (kind, payload))
+    def _post_net(self, kind: str, payload: Any) -> bool:
+        loop, out_queue = self.net_loop, self.out_queue
+        if loop is None or out_queue is None or loop.is_closed():
+            return False
+        try:
+            # Bind to this connection's queue, never to a future connection.
+            loop.call_soon_threadsafe(out_queue.put_nowait, (kind, payload))
+        except RuntimeError:
+            return False
+        return True
 
     def _on_submit_text(self, _event: Any = None) -> None:
         txt = self.entry.get().strip()
         if not txt:
             return
-        self.entry.delete(0, "end")
-        self._post_net("json", {"type": "input.text.append", "data": {"text": txt}})
+        if self._post_net("json", {"type": "input.text.append", "data": {"text": txt}}):
+            self.entry.delete(0, "end")
+        else:
+            self._show_caption("Not sent: backend disconnected. Retry after reconnecting.")
 
     def _on_stop_clicked(self) -> None:
         self._hide_caption()
@@ -550,10 +583,10 @@ class MiniSkydiveLinuxClient:
             except Exception:
                 pass
 
-    def _apply_status_badge(self, lbl: str) -> None:
+    def _apply_status_badge(self, lbl: str, label: str | None = None) -> None:
         self.status_label = lbl
         self.state_lbl.configure(text=lbl.upper()[:12])
-        low = lbl.lower()
+        low = (label or lbl).lower()
         is_work = low in ("working", "action", "thinking", "planning", "search", "tool")
         if is_work:
             dot_col = "#38BDF8"
@@ -905,7 +938,8 @@ class MiniSkydiveLinuxClient:
             except queue.Empty:
                 break
             if kind == "status":
-                self._apply_status_badge(str(payload))
+                label, detail = payload if isinstance(payload, tuple) else (str(payload), None)
+                self._apply_status_badge(detail or label, label)
             elif kind == "live_state":
                 if isinstance(payload, dict):
                     self._apply_live_state(bool(payload.get("on", False)), status_hint=payload.get("status_hint"))
@@ -1020,9 +1054,7 @@ class MiniSkydiveLinuxClient:
 
         _ensure_loopback_no_proxy()
         self.net_loop = asyncio.get_running_loop()
-        self.out_queue = asyncio.Queue()
         self._live_state_event = asyncio.Event()
-        seq = 0
         t0 = time.monotonic()
 
         while not self.stop_flag.is_set():
@@ -1062,23 +1094,24 @@ class MiniSkydiveLinuxClient:
                     else:
                         await ws.send(json.dumps({"type": "live.stop", "id": "linux_live_stop", "ts": 0.0, "data": {}}))
 
-                    latest_sent_frame: dict[str, ScreenFrame | None] = {"frame": None}
+                    # Keep pending input scoped to this socket.
+                    out_queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
+                    self.out_queue = out_queue
+                    frames = _FramePublisher(ws, t0)
 
                     async def sender_loop() -> None:
-                        assert self.out_queue is not None
                         while not self.stop_flag.is_set():
-                            kind, payload = await self.out_queue.get()
+                            kind, payload = await out_queue.get()
                             if kind == "json":
                                 await ws.send(json.dumps(payload))
                             elif kind == "bytes":
                                 await ws.send(payload)
 
                     async def screen_loop() -> None:
-                        nonlocal seq
                         prev_gray: np.ndarray | None = None
                         last_emit = 0.0
                         while not self.stop_flag.is_set():
-                            if not self.live_on and latest_sent_frame["frame"] is not None:
+                            if not self.live_on and frames.latest is not None:
                                 prev_gray = None
                                 assert self._live_state_event is not None
                                 self._live_state_event.clear()
@@ -1094,7 +1127,7 @@ class MiniSkydiveLinuxClient:
                                     capture_linux_screen,
                                     max_edge=self.max_edge,
                                     jpeg_quality=self.jpeg_quality,
-                                    seq=seq + 1,
+                                    seq=0,
                                 )
                             except Exception:
                                 continue
@@ -1109,22 +1142,13 @@ class MiniSkydiveLinuxClient:
                                     continue
                             prev_gray = gray
                             last_emit = now
-                            seq += 1
-                            latest_sent_frame["frame"] = frame
-                            await ws.send(MEDIA_HEADER.pack(1, now - t0, seq) + frame.jpeg_bytes)
-                            await ws.send(
-                                json.dumps(
-                                    {
-                                        "type": "media.frame.meta",
-                                        "data": {
-                                            "seq": seq,
-                                            "display": 1,
-                                            "width": frame.width,
-                                            "height": frame.height,
-                                            "change_ratio": round(ratio, 4),
-                                        },
-                                    }
-                                )
+                            await frames.publish(
+                                frame,
+                                "media.frame.meta",
+                                display=1,
+                                width=frame.width,
+                                height=frame.height,
+                                change_ratio=round(ratio, 4),
                             )
 
                     async def mic_loop() -> None:
@@ -1221,10 +1245,11 @@ class MiniSkydiveLinuxClient:
                                     self._live_state_event.set()
                                 self.ui_queue.put(("live_state", {"on": on_val, "status_hint": "Listening" if on_val else "Paused"}))
                             elif etype == "computer.label.updated":
-                                lbl = d.get("detail") or d.get("label") or ("Listening" if self.live_on else "Paused")
+                                label = str(d.get("label") or ("Listening" if self.live_on else "Paused"))
+                                lbl = d.get("detail") or label
                                 if not self.live_on and str(lbl).lower() in ("idle", "listening"):
                                     lbl = "Paused"
-                                self.ui_queue.put(("status", lbl))
+                                self.ui_queue.put(("status", (label, str(lbl))))
                             elif etype == "live.activity":
                                 if d.get("active"):
                                     self.ui_queue.put(("status", "Hearing"))
@@ -1250,20 +1275,13 @@ class MiniSkydiveLinuxClient:
                             elif etype == "media.frame.request":
                                 req_id = d.get("request_id", "")
                                 try:
-                                    seq += 1
                                     fresh = await asyncio.to_thread(
                                         capture_linux_screen,
                                         max_edge=self.max_edge,
                                         jpeg_quality=self.jpeg_quality,
-                                        seq=seq,
+                                        seq=0,
                                     )
-                                    latest_sent_frame["frame"] = fresh
-                                    await ws.send(MEDIA_HEADER.pack(1, time.monotonic() - t0, seq) + fresh.jpeg_bytes)
-                                    await ws.send(
-                                        json.dumps(
-                                            {"type": "media.frame.result", "data": {"request_id": req_id, "ok": True, "seq": seq}}
-                                        )
-                                    )
+                                    await frames.publish(fresh, "media.frame.result", request_id=req_id, ok=True)
                                 except Exception:
                                     await ws.send(
                                         json.dumps({"type": "media.frame.result", "data": {"request_id": req_id, "ok": False}})
@@ -1283,22 +1301,27 @@ class MiniSkydiveLinuxClient:
                                     t_exec0 = time.perf_counter()
                                     if parsed is not None:
                                         tgt = item.get("target")
-                                        f_ref = latest_sent_frame["frame"]
+                                        f_ref = frames.latest
                                         if tgt and f_ref and f_ref.width > 0:
                                             rx = int(float(tgt.get("x", 0)) / f_ref.width * self.screen_w)
                                             ry = int(float(tgt.get("y", 0)) / f_ref.height * self.screen_h)
                                             self.ui_queue.put(("cursor", (rx, ry, parsed.verb)))
-                                        res = await self.executor.execute(parsed, latest_sent_frame["frame"])
+                                        res = await self.executor.execute(parsed, frames.latest)
                                         ok, err = res.ok, res.error
                                     exec_ms = round((time.perf_counter() - t_exec0) * 1000.0, 1)
                                     results.append({"cmd_id": cid, "ok": ok, "error": err, "exec_ms": exec_ms, "at": time.time()})
                                 await ws.send(json.dumps({"type": "computer.command.results", "data": {"results": results}}))
                     finally:
+                        self.out_queue = None
                         for t in tasks:
                             t.cancel()
                         await asyncio.gather(*tasks, return_exceptions=True)
             except Exception:
-                self.ui_queue.put(("status", "Offline"))
+                pass
+            finally:
+                self.out_queue = None
+            if not self.stop_flag.is_set():
+                self.ui_queue.put(("status", "Reconnecting"))
                 await asyncio.sleep(1.5)
 
     def run(self) -> None:

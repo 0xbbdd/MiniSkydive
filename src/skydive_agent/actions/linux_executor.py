@@ -22,6 +22,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import webbrowser
 from pathlib import Path
@@ -240,6 +241,42 @@ def _ydotool_socket_available(env: dict[str, str] | None = None) -> bool:
 _XRANDR_CUR_RE = re.compile(r"current\s+(\d+)\s*x\s*(\d+)", re.IGNORECASE)
 _XRANDR_PRI_RE = re.compile(r"connected(?:\s+primary)?\s+(\d+)x(\d+)\+(-?\d+)\+(-?\d+)")
 _XDPY_DIM_RE = re.compile(r"dimensions:\s+(\d+)x(\d+)\s+pixels")
+_LAST_SYNTHETIC_ESC_AT: float = 0.0
+_SYNTHETIC_ESC_INFLIGHT: int = 0
+_SYNTHETIC_ESC_DEADLINE: float = 0.0
+_SYNTHETIC_ESC_LOCK = threading.Lock()
+
+
+def note_synthetic_linux_esc() -> None:
+    global _LAST_SYNTHETIC_ESC_AT
+    with _SYNTHETIC_ESC_LOCK:
+        _LAST_SYNTHETIC_ESC_AT = time.monotonic()
+
+
+def begin_synthetic_linux_esc(max_hold_s: float = 1.5) -> None:
+    """Suppress Linux Esc monitoring while a client-dispatched `press esc` command is in flight."""
+    global _SYNTHETIC_ESC_INFLIGHT, _SYNTHETIC_ESC_DEADLINE, _LAST_SYNTHETIC_ESC_AT
+    now = time.monotonic()
+    with _SYNTHETIC_ESC_LOCK:
+        _SYNTHETIC_ESC_INFLIGHT += 1
+        _LAST_SYNTHETIC_ESC_AT = now
+        _SYNTHETIC_ESC_DEADLINE = max(_SYNTHETIC_ESC_DEADLINE, now + max(0.1, max_hold_s))
+
+
+def end_synthetic_linux_esc() -> None:
+    global _SYNTHETIC_ESC_INFLIGHT, _LAST_SYNTHETIC_ESC_AT
+    now = time.monotonic()
+    with _SYNTHETIC_ESC_LOCK:
+        _SYNTHETIC_ESC_INFLIGHT = max(0, _SYNTHETIC_ESC_INFLIGHT - 1)
+        _LAST_SYNTHETIC_ESC_AT = now
+
+
+def recent_synthetic_linux_esc(window_s: float = 0.25) -> bool:
+    now = time.monotonic()
+    with _SYNTHETIC_ESC_LOCK:
+        if _SYNTHETIC_ESC_INFLIGHT > 0 and now <= _SYNTHETIC_ESC_DEADLINE:
+            return True
+        return (now - _LAST_SYNTHETIC_ESC_AT) <= window_s
 
 
 def detect_linux_session_type(env: dict[str, str] | None = None) -> str:
@@ -939,6 +976,8 @@ class LinuxExecutor:
         norm = normalize_linux_keys(keys)
         if not norm:
             return
+        if "Escape" in norm:
+            note_synthetic_linux_esc()
         combo = "+".join(norm)
         is_wayland = detect_linux_session_type() == "wayland"
 
