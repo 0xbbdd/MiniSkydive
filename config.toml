@@ -4,8 +4,12 @@
 # via `POST /v1/config`, or directly inside the macOS App UI.
 
 [server]
-host = "127.0.0.1"
+host = "127.0.0.1"  # keep on loopback: the API has no login
 port = 8790
+# Browser pages from other origins (and DNS-rebinding hostnames) are refused. Native clients and the
+# built-in /console page need nothing here. Only add a web page you trust, e.g. "http://localhost:5173".
+allowed_origins = []
+allowed_hosts = []
 
 [llm]
 base_url = "http://127.0.0.1:8000/v1"

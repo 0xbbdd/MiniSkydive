@@ -48,6 +48,10 @@ def _default_user_data_dir() -> Path:
 class ServerConfig:
     host: str = "127.0.0.1"
     port: int = 8790
+    # Extra Host names (besides localhost and IP addresses) and extra browser origins that may use
+    # the local API. Empty by default: only native clients and the brain's own /console page.
+    allowed_hosts: list[str] = field(default_factory=list)
+    allowed_origins: list[str] = field(default_factory=list)
 
 
 @dataclass
