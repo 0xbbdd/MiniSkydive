@@ -272,3 +272,26 @@ func TestLivePythonBrainStartupWithPortConflictFallback(t *testing.T) {
 		t.Fatalf("expected immediate boot heartbeat in brain.log, got:\n%s", logTail)
 	}
 }
+
+func TestReadLogTailTruncationBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		name, log string
+		limit     int
+		want      string
+	}{
+		{"complete CRLF line", "old\r\n原因\r\nexit\r\n", len("原因\r\nexit"), "原因\r\nexit"},
+		{"partial line", "old\npartial\nexit", len("tial\nexit"), "exit"},
+		{"partial UTF-8 rune", "启动失败", len("失败") + 1, "失败"},
+		{"no complete rune", "失败", 2, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "brain.log")
+			if err := os.WriteFile(path, []byte(tc.log), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if got := ReadLogTail(path, tc.limit); got != tc.want {
+				t.Fatalf("ReadLogTail() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

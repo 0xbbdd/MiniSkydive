@@ -6,6 +6,7 @@
   <p>
     <a href="https://arxiv.org/pdf/2612.35593"><img src="https://img.shields.io/badge/arXiv-2612.35593-b31b1b?style=flat-square&logo=arxiv&logoColor=white" alt="arXiv 论文 (2612.35593)" /></a>
     <a href="skydive-arena/README.zh-CN.md"><img src="https://img.shields.io/badge/Benchmark-Skydive--Arena%20(13%20Tasks)-ea580c?style=flat-square&logo=googlechrome&logoColor=white" alt="Skydive-Arena 评测基准" /></a>
+    <a href="https://huggingface.co/spaces/lxysl/skydive-arena"><img src="https://img.shields.io/badge/Hugging%20Face-%E5%9C%A8%E7%BA%BF%E8%AF%95%E7%8E%A9%20Arena-ffd21e?style=flat-square&logo=huggingface&logoColor=white" alt="在 Hugging Face Spaces 上在线试玩 Skydive-Arena" /></a>
     <br />
     <a href="https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-macOS-arm64.dmg"><img src="https://img.shields.io/badge/macOS-.dmg-0ea5e9?style=flat-square&logo=apple&logoColor=white" alt="macOS App (.dmg)" /></a>
     <a href="docs/windows.zh-CN.md"><img src="https://img.shields.io/badge/Windows-.exe-0078d4?style=flat-square&logo=windows11&logoColor=white" alt="Windows App (.exe)" /></a>
@@ -24,7 +25,7 @@
 </div>
 
 <p align="center">
-  [<a href="https://miniskydive.github.io">🌐 项目主页</a>] &nbsp;|&nbsp; [<a href="https://arxiv.org/pdf/2612.35593">📄 论文 (arXiv)</a>] &nbsp;|&nbsp; [<a href="skydive-arena/README.zh-CN.md">🏟️ Skydive-Arena 评测基准</a>]
+  [<a href="https://miniskydive.github.io">🌐 项目主页</a>] &nbsp;|&nbsp; [<a href="https://arxiv.org/pdf/2612.35593">📄 论文 (arXiv)</a>] &nbsp;|&nbsp; [<a href="skydive-arena/README.zh-CN.md">🏟️ Skydive-Arena 评测基准</a>] &nbsp;|&nbsp; [<a href="https://huggingface.co/spaces/lxysl/skydive-arena">🤗 在线试玩 Arena</a>]
   <br />
   [<a href="https://youtu.be/d3icdHYXgNI">📽️ 演示视频（中文）</a>] &nbsp;|&nbsp; [<a href="https://youtu.be/8TUHeB0NAtU">📽️ Demo Video (English)</a>]
 </p>
@@ -66,6 +67,7 @@ https://github.com/user-attachments/assets/1f8a1316-9ca6-4552-9b19-08eb231611d2
 
 传统离线桌面基准在模型思考时冻结环境状态，而流式语音基准则不包含鼠标键盘 GUI 操控。为填补这一评测空白，我们构建了 [**Skydive-Arena**](skydive-arena/README.zh-CN.md) —— 涵盖 **5 大诊断能力维度**（**A: 动态视觉**、**B: 音视频协同**、**C: 实时协作**、**D: 长程记忆**、**E: 综合挑战**）、共 **13 项实时交互任务** 的受控桌面评测基准。每项任务均由**非阻塞世界时钟（Non-Blocking World Clock）**驱动连续视觉物理运动与预合成中英双语音频流，采用统一黑盒「屏幕+音频输入 / 鼠标+键盘输出」接口、人工校准多级难度阶梯与**千分制客观程序化判分**。
 
+- **在线试玩**：无需下载，在 [Hugging Face Spaces](https://huggingface.co/spaces/lxysl/skydive-arena) 上直接用浏览器体验全部 13 款任务。
 - **本地体验与标准化评测**：全部 13 款交互环境（含 WebGL 2 + MuJoCo 三维物理引擎与 Univer 电子表格）支持浏览器 **100% 离线直接打开运行**（`open skydive-arena/index.html`），内置标准化模型提示词生成与千分制 JSON 结算导出（详见 [**`skydive-arena/`**](skydive-arena/README.zh-CN.md)）。
 
 <br />
@@ -134,6 +136,8 @@ https://github.com/user-attachments/assets/1f8a1316-9ca6-4552-9b19-08eb231611d2
 | **项目 [`config.toml`](config.toml)** | 直接编辑 `[llm]` 与 `[agent]` 中的 `dialect`（`deepseek` / `openai_realtime` / `gemini_live`）、`base_url`、`model`、`virtual_cursor` |
 | **运行时 HTTP 接口** | 无需重启，通过 `GET` / `POST http://127.0.0.1:8790/v1/config` 动态热切换 |
 
+> **本地接口安全（v0.2.1 起）：** `127.0.0.1:8790` 上的本地服务会拒绝来自其他网页的跨站请求（跨站 `fetch` / WebSocket）和 DNS 重绑定域名，浏览器里打开的恶意网站无法修改模型地址或下发指令。原生客户端、`curl` 和内置 `/console` 页面不受影响。如需让可信网页调用接口，请在 `config.toml` 的 `[server] allowed_origins`（或环境变量 `SKYDIVE_ALLOWED_ORIGINS`）中加入其 origin。请保持 `[server] host = "127.0.0.1"`：该接口没有登录校验。
+
 ```bash
 # 示例 1：常规 HTTP 视觉推理模型（/v1/chat/completions）+ 虚拟 AI 鼠标
 curl -X POST http://127.0.0.1:8790/v1/config \
@@ -160,7 +164,7 @@ curl -X POST http://127.0.0.1:8790/v1/config \
 ```
 
 > **模型与协议说明：**
-> - **HTTP 视觉推理大模型（`dialect: "deepseek"`）**：兼容任意支持图像输入（`image_url`）的 OpenAI `/v1/chat/completions` 多模态接口。
+> - **HTTP 视觉推理大模型（`dialect: "deepseek"`）**：兼容任意支持图像输入（`image_url`）的 OpenAI `/v1/chat/completions` 多模态接口。对固定 `temperature` 的模型（如 Kimi K3 系）会自动兼容（遇到温度 HTTP 400 自动省略重试，也可设 `action_temperature = -1` / `reflect_temperature = -1`；Kimi/月之暗面端点自动使用顶层 `reasoning_effort`，CLI/配置也可显式指定 `dialect: "kimi"`）。
 > - **全双工 Realtime 流式接口（`openai_realtime` / `gemini_live`）**：原生支持 **OpenAI Realtime API**（`/v1/realtime`）与 **Google Gemini Live API**（`BidiGenerateContent`，如 `gemini-2.0-flash-live-001`，内置 `contextWindowCompression` 与 `sessionResumption` 长会话续接），自动适配 Windows 系统代理（Clash / v2rayN）。
 > - **语音识别模型（ASR）**：默认内置本地 `SenseVoice-Small int8` 流式语音模型（零 API Key 开箱即用），也支持随时切换 **Remote API**（使用原生 Realtime 语音流模式时音频直连实时大模型，无需额外 ASR）。
 
@@ -183,7 +187,7 @@ curl -X POST http://127.0.0.1:8790/v1/config \
       <img src="assets/platforms/windows.svg" width="38" height="38" alt="Windows" /><br />
       <strong>Windows</strong><br />
       <sub>仅供体验（Preview）</sub><br />
-      <a href="https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-Windows-x64-Setup.exe">Windows 10/11 (.exe)</a> · <a href="docs/windows.zh-CN.md">指南</a>
+      <a href="https://github.com/MiG-NJU/MiniSkydive/releases/download/v0.2.1-windows-preview/MiniSkydive-Windows-x64-Setup.exe">Windows 10/11 (.exe)</a> · <a href="docs/windows.zh-CN.md">指南</a>
     </td>
     <td align="center" width="20%">
       <img src="assets/platforms/linux.svg" width="38" height="38" alt="Linux" /><br />
@@ -210,7 +214,7 @@ curl -X POST http://127.0.0.1:8790/v1/config \
 **方式一 · 直接下载桌面端安装包（macOS `.dmg` / Windows `.exe` / Linux `.run`）**
 
 - **macOS 14+（Apple Silicon 与 Intel）**：下载 [**`MiniSkydive-macOS-arm64.dmg`**](https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-macOS-arm64.dmg)（Apple 芯片）或 [**`MiniSkydive-macOS-x86_64.dmg`**](https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-macOS-x86_64.dmg)（Intel 芯片），将 `MiniSkydive.app` 拖入 **应用程序（Applications）** 打开，在 **Settings → API &amp; Model** 中配置模型即可（语音识别默认内置本地 `SenseVoice-Small int8`）。
-- **Windows 10/11 (x64)**：下载 [**`MiniSkydive-Windows-x64-Setup.exe`**](https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-Windows-x64-Setup.exe)（或免安装绿色包 [`.zip`](https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-Windows-x64.zip)）双击安装启动，点击底部悬浮栏 **`⚙`** 即可一键切换 **HTTP VLM / OpenAI Realtime / Gemini Live**、填入 API Key 并开关**虚拟 AI 鼠标**（详见 [Windows 指南](docs/windows.zh-CN.md)）。
+- **Windows 10/11 (x64)**：下载 [**`MiniSkydive-Windows-x64-Setup.exe`**](https://github.com/MiG-NJU/MiniSkydive/releases/download/v0.2.1-windows-preview/MiniSkydive-Windows-x64-Setup.exe)（或免安装绿色包 [`.zip`](https://github.com/MiG-NJU/MiniSkydive/releases/download/v0.2.1-windows-preview/MiniSkydive-Windows-x64.zip)）双击安装启动，点击底部悬浮栏 **`⚙`** 即可一键切换 **HTTP VLM / OpenAI Realtime / Gemini Live**、填入 API Key 并开关**虚拟 AI 鼠标**（详见 [Windows 指南](docs/windows.zh-CN.md)）。
 - **Linux (x86_64)**：下载 [**`MiniSkydive-Linux-x86_64.run`**](https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-Linux-x86_64.run)（或便携包 [`.tar.gz`](https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-Linux-x86_64.tar.gz)），执行 `chmod +x MiniSkydive-Linux-x86_64.run && ./MiniSkydive-Linux-x86_64.run` 即可一键安装（详见 [Linux 指南](docs/linux.zh-CN.md)）。
 
 **方式二 · 从源码编译运行**
@@ -237,6 +241,8 @@ cp .env.example .env.local
 
 ## 快捷键与常用命令
 
+在 macOS 上，可在 **设置 → 快捷键** 中修改监听、悬浮条和绘图的默认按键。按住悬浮条左侧的点阵把手即可移动，重新打开应用时会恢复上次的位置。
+
 | 快捷键 | 功能 | 命令 | 说明 |
 | :--- | :--- | :--- | :--- |
 | `Esc` | 清除屏幕标注并退出绘画模式，或中止当前任务 | `./start_app.sh` | 启动桌面助手与本地服务 |
@@ -253,11 +259,10 @@ cp .env.example .env.local
 
 ## 交流群
 
-微信扫描群二维码加入 MiniSkydive 交流群：交流 3 群（2026 年 12 月 30 日前有效）或交流 2 群（2026 年 12 月 28 日前有效）。如果无法进群，请添加「MiniSkydive群助手」为好友，小助手会拉你进群。
+微信扫描群二维码加入 MiniSkydive 交流 4 群（2027 年 1 月 1 日前有效）。如果无法进群，请添加「MiniSkydive群助手」为好友，小助手会拉你进群。
 
 <p>
-  <a href="assets/wechat-group-3.jpg"><img src="assets/wechat-group-3.jpg" height="280" alt="MiniSkydive 交流 3 群微信二维码" /></a>
-  <a href="assets/wechat-group-2.png"><img src="assets/wechat-group-2.png" height="280" alt="MiniSkydive 交流 2 群微信二维码" /></a>
+  <a href="assets/wechat-group-4.png"><img src="assets/wechat-group-4.png" height="280" alt="MiniSkydive 交流 4 群微信二维码" /></a>
   <a href="assets/wechat-assistant.png"><img src="assets/wechat-assistant.png" height="280" alt="MiniSkydive 群助手微信二维码" /></a>
 </p>
 

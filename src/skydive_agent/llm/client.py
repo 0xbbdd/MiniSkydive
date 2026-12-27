@@ -17,10 +17,22 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator, Protocol
+from urllib.parse import urlparse
 
 import httpx
 
 from ..config import LLMConfig, sanitize_api_token, sanitize_ascii_field
+
+
+def _is_temperature_rejection(status_code: int, body: str) -> bool:
+    if status_code != 400 or "temperature" not in body.lower():
+        return False
+    low = body.lower()
+    return any(k in low for k in ("invalid temperature", "only 1 is allowed", "unsupported", "not supported", "does not support"))
+
+
+def _valid_temperature(value: float | None) -> bool:
+    return value is not None and value >= 0
 
 
 def _ensure_loopback_no_proxy() -> None:
@@ -35,6 +47,28 @@ def _ensure_loopback_no_proxy() -> None:
                 changed = True
         if changed:
             os.environ[key] = ",".join(items)
+
+
+def _with_rescue_instruction(messages: list[dict[str, Any]], instruction: str) -> list[dict[str, Any]]:
+    """Append a rescue instruction without creating two consecutive `user` messages.
+
+    Strict chat templates (e.g. Qwen) reject user/user alternation violations with HTTP 400.
+    Reflection prompts always end with a user turn, so the rescue text is merged into it instead.
+    """
+    msgs = list(messages)
+    if msgs and msgs[-1].get("role") == "user":
+        last = dict(msgs[-1])
+        content = last.get("content")
+        if isinstance(content, list):
+            last["content"] = [*content, {"type": "text", "text": instruction}]
+        elif isinstance(content, str) and content:
+            last["content"] = f"{content}\n\n{instruction}"
+        else:
+            last["content"] = instruction
+        msgs[-1] = last
+        return msgs
+    msgs.append({"role": "user", "content": instruction})
+    return msgs
 
 
 @dataclass
@@ -76,6 +110,7 @@ class UnifiedDualModeLLM:
         self._dedup_enabled: bool = False
         self._uploaded_img_keys: set[str] = set()
         self._fallback_active: bool = False
+        self._omit_temperature: bool = False
 
     def for_session(self, session_id: str) -> "UnifiedDualModeLLM":
         """Create a lightweight session-isolated client sharing the underlying HTTP pool."""
@@ -83,6 +118,7 @@ class UnifiedDualModeLLM:
         child._dedup_checked = self._dedup_checked
         child._dedup_enabled = self._dedup_enabled
         child._fallback_active = self._fallback_active
+        child._omit_temperature = self._omit_temperature
         return child
 
     def _can_fallback(self) -> bool:
@@ -164,6 +200,12 @@ class UnifiedDualModeLLM:
         key = sanitize_api_token(self.cfg.api_key())
         return ("opencode.ai" in u) or key.startswith("oc_sk_")
 
+    def _is_kimi_endpoint(self) -> bool:
+        if (self.cfg.dialect or "").strip().lower() == "kimi":
+            return True
+        u = (self.cfg.base_url or "").strip().lower()
+        return any(h in u for h in ("api.kimi.com", "api.kimi.ai", "api.moonshot.cn", "api.moonshot.ai"))
+
     def _headers(self) -> dict[str, str]:
         safe_sid = sanitize_ascii_field(self.session_id) or "default"
         headers = {
@@ -185,9 +227,18 @@ class UnifiedDualModeLLM:
         u = (self.cfg.base_url or "").strip().lower()
         if d in ("openai", "gemini", "openai_realtime", "gemini_live"):
             return False
+        if self._is_deepseek_official():
+            return False
         if "api.openai.com" in u or "generativelanguage.googleapis.com" in u or self._is_opencode_endpoint():
             return False
         return True
+
+    def _is_deepseek_official(self) -> bool:
+        """api.deepseek.com ignores `chat_template_kwargs`; it needs top-level `thinking` / `reasoning_effort`."""
+        try:
+            return urlparse((self.cfg.base_url or "").strip()).hostname == "api.deepseek.com"
+        except ValueError:
+            return False
 
     def build_fast_action_payload(self, messages: list[dict[str, Any]]) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -196,9 +247,15 @@ class UnifiedDualModeLLM:
             "stream": True,
             "stream_options": {"include_usage": True},
             "max_tokens": self.cfg.action_max_tokens,
-            "temperature": 0.1,
         }
-        if self._supports_template_kwargs():
+        if self._is_kimi_endpoint():
+            payload["reasoning_effort"] = self.cfg.fast_reasoning_effort
+            return payload
+        if _valid_temperature(self.cfg.action_temperature) and not self._omit_temperature:
+            payload["temperature"] = self.cfg.action_temperature
+        if self._is_deepseek_official():
+            payload["thinking"] = {"type": "disabled"}
+        elif self._supports_template_kwargs():
             template_kwargs: dict[str, Any] = {"enable_thinking": False}
             if self.cfg.dialect.lower() == "deepseek":
                 template_kwargs["thinking_mode"] = "chat"
@@ -210,11 +267,24 @@ class UnifiedDualModeLLM:
             "model": self.cfg.model,
             "messages": messages,
             "stream": False,
-            "temperature": 0.2,
             "max_tokens": self.cfg.reflect_max_tokens,
             "response_format": {"type": "json_object"},
         }
-        if self._supports_template_kwargs():
+        if self._is_kimi_endpoint():
+            payload["reasoning_effort"] = self.cfg.reflect_reasoning_effort
+            return payload
+        if _valid_temperature(self.cfg.reflect_temperature) and not self._omit_temperature:
+            payload["temperature"] = self.cfg.reflect_temperature
+        if self._is_deepseek_official():
+            # `thinking.type` wins over `reasoning_effort`, and an empty effort is rejected with HTTP 422.
+            effort = (self.cfg.reflect_reasoning_effort or "").strip().lower()
+            if effort in ("none", "disabled"):
+                payload["thinking"] = {"type": "disabled"}
+            else:
+                payload["thinking"] = {"type": "enabled"}
+                if effort:
+                    payload["reasoning_effort"] = effort
+        elif self._supports_template_kwargs():
             template_kwargs: dict[str, Any] = {
                 "enable_thinking": True,
                 "reasoning_effort": self.cfg.reflect_reasoning_effort,
@@ -233,13 +303,15 @@ class UnifiedDualModeLLM:
         t0 = time.perf_counter()
 
         force_keys: set[str] | None = None
+        dedup_retried = False
         for attempt in range(3):
             wire_msgs, newly_sent = self._compress_images(messages, force_upload_keys=force_keys)
             payload = self.build_fast_action_payload(wire_msgs)
             yielded_any = False
             try:
                 async with self._client.stream("POST", self._endpoint(), headers=self._headers(), json=payload) as resp:
-                    if resp.status_code == 409 and attempt == 0:
+                    if resp.status_code == 409 and not dedup_retried:
+                        dedup_retried = True
                         raw_err = await resp.aread()
                         try:
                             missing = set(json.loads(raw_err).get("missing_keys") or [])
@@ -253,6 +325,9 @@ class UnifiedDualModeLLM:
                         continue
                     if resp.status_code >= 400:
                         body = (await resp.aread()).decode("utf-8", errors="replace")[:300]
+                        if "temperature" in payload and _is_temperature_rejection(resp.status_code, body):
+                            self._omit_temperature = True
+                            continue
                         raise RuntimeError(f"Fast action LLM HTTP {resp.status_code}: {body}")
                     self._uploaded_img_keys.update(newly_sent)
                     async for line in resp.aiter_lines():
@@ -292,6 +367,7 @@ class UnifiedDualModeLLM:
         t0 = time.perf_counter()
         force_keys: set[str] | None = None
         resp: httpx.Response | None = None
+        dedup_retried = False
         for attempt in range(3):
             wire_msgs, newly_sent = self._compress_images(messages, force_upload_keys=force_keys)
             payload = self.build_low_reflect_payload(wire_msgs)
@@ -302,7 +378,8 @@ class UnifiedDualModeLLM:
                     force_keys = None
                     continue
                 raise
-            if resp.status_code == 409 and attempt == 0:
+            if resp.status_code == 409 and not dedup_retried:
+                dedup_retried = True
                 try:
                     missing = set(resp.json().get("missing_keys") or [])
                 except Exception:
@@ -312,6 +389,9 @@ class UnifiedDualModeLLM:
                 continue
             if resp.status_code in (502, 503, 504) and self._activate_fallback(f"HTTP {resp.status_code}"):
                 force_keys = None
+                continue
+            if "temperature" in payload and _is_temperature_rejection(resp.status_code, resp.text[:300]):
+                self._omit_temperature = True
                 continue
             if resp.status_code < 400:
                 self._uploaded_img_keys.update(newly_sent)
@@ -329,16 +409,12 @@ class UnifiedDualModeLLM:
         reasoning = (msg.get("reasoning_content") or msg.get("reasoning") or "").strip() if isinstance(msg, dict) else ""
         if not content:
             # Reasoning hit reflect_max_tokens inside <think>; rescue strict JSON immediately with thinking disabled.
-            rescue_msgs = list(wire_msgs) + [
-                {
-                    "role": "user",
-                    "content": (
-                        f"[Completed reasoning excerpt]\n{reasoning[-2000:]}\n\n"
-                        "Output ONLY the final valid JSON object with exact keys: "
-                        "task_completed, should_continue, next_action_plan."
-                    ),
-                }
-            ]
+            rescue_instruction = (
+                f"[Completed reasoning excerpt]\n{reasoning[-2000:]}\n\n"
+                "Output ONLY the final valid JSON object with exact keys: "
+                "task_completed, should_continue, next_action_plan."
+            )
+            rescue_msgs = _with_rescue_instruction(wire_msgs, rescue_instruction)
             rescue_payload = self.build_fast_action_payload(rescue_msgs)
             rescue_payload["stream"] = False
             rescue_payload.pop("stream_options", None)
@@ -366,6 +442,8 @@ class UnifiedDualModeLLM:
         """
         import asyncio
 
+        if self._is_deepseek_official():
+            return 0.0  # long uncached prompts are already fast there; two extra full-context requests only add cost
         await self._ensure_dedup_probe()
         req_msgs = list(messages)
         if not req_msgs or req_msgs[-1].get("role") != "user":

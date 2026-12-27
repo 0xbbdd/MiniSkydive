@@ -48,11 +48,15 @@ def _default_user_data_dir() -> Path:
 class ServerConfig:
     host: str = "127.0.0.1"
     port: int = 8790
+    # Extra Host names (besides localhost and IP addresses) and extra browser origins that may use
+    # the local API. Empty by default: only native clients and the brain's own /console page.
+    allowed_hosts: list[str] = field(default_factory=list)
+    allowed_origins: list[str] = field(default_factory=list)
 
 
 @dataclass
 class LLMConfig:
-    dialect: str = "deepseek"  # OpenAI-compatible wire dialect ("deepseek" | "qwen4")
+    dialect: str = "deepseek"  # OpenAI-compatible wire dialect ("deepseek" | "qwen4" | "kimi")
     base_url: str = "http://127.0.0.1:8000/v1"
     model: str = "your-vision-model"
     api_key_env: str = "SKYDIVE_API_TOKEN"
@@ -64,6 +68,9 @@ class LLMConfig:
     timeout_s: float = 60.0
     action_max_tokens: int = 768
     reflect_max_tokens: int = 6144
+    action_temperature: float | None = 0.1  # None or negative omits `temperature` from fast-action requests
+    reflect_temperature: float | None = 0.2  # None or negative omits `temperature` from reflection requests
+    fast_reasoning_effort: str = "low"  # Top-level `reasoning_effort` for endpoints that cannot disable thinking (e.g. Kimi K3)
     reflect_reasoning_effort: str = "low"
     reflect_effort_int: int | None = 25
 
@@ -104,6 +111,11 @@ class ContextConfig:
     persistent_desktop_memory: bool = True
     desktop_memory_id: str = "desktop"
     restore_recent_memory: bool = True
+    # Bounded on-disk screenshot retention for 7x24 sessions (`frames/`); 0 disables a dimension.
+    frame_retention_max_files: int = 4000
+    frame_retention_max_bytes: int = 1073741824  # 1 GiB
+    frame_retention_max_age_hours: float = 0.0  # 0 = no age-based expiry
+    frame_retention_min_keep: int = 64  # newest frames always retained
 
 
 @dataclass
@@ -123,7 +135,8 @@ class VADConfig:
 
 @dataclass
 class ASRConfig:
-    mode: str = "local"  # local (built-in SenseVoice-Small int8) | http (remote OpenAI-compatible) | ws | auto | mock
+    mode: str = "local"  # local (sherpa-onnx profile) | http (remote OpenAI-compatible) | ws | auto | mock
+    local_profile: str = "sensevoice-small"  # "sensevoice-small" (bundled) | "paraformer-zh" | "whisper-small"
     endpoint: str = "http://127.0.0.1:8001/v1/audio/transcriptions"
     model: str = "FunAudioLLM/SenseVoiceSmall"
     local_model_dir: str = ""
@@ -148,12 +161,40 @@ class ASRConfig:
 
 
 @dataclass
+class TTSConfig:
+    enabled: bool = False  # Speak assistant `say` replies aloud (barge-in cancellable)
+    mode: str = "native"  # "native" (zero-size OS TTS) | "http" (OpenAI-compatible /v1/audio/speech)
+    endpoint: str = ""
+    model: str = ""
+    voice: str = ""
+    rate: float = 1.0  # 0.5..2.0 speech rate multiplier
+    api_key_env: str = "SKYDIVE_TTS_TOKEN"
+    api_key_value: str = ""
+    api_key_cleared: bool = False
+    timeout_s: float = 15.0
+
+    def api_key(self) -> str | None:
+        if self.api_key_cleared:
+            return None
+        if self.api_key_value:
+            cleaned = sanitize_api_token(self.api_key_value)
+            if cleaned:
+                return cleaned
+        for env_name in (self.api_key_env, "SKYDIVE_TTS_API_KEY", "SKYDIVE_TTS_TOKEN", "OPENAI_API_KEY"):
+            if env_name and (val := os.environ.get(env_name)):
+                if cleaned := sanitize_api_token(val):
+                    return cleaned
+        return None
+
+
+@dataclass
 class AgentConfig:
     max_steps_per_task: int = 36
     fast_burst_max_steps: int = 12  # Fast closed-loop steps before escalating to slow planner/verifier
     reflect_mode: str = "smart"  # "smart" (skip slow only for pure non-GUI Q&A; ALWAYS verify GUI tasks) | "always"
     coord_space: str = "pixel"  # "pixel" (native WxH screenshot pixels) | "normalized" (0..1000)
     device_target: str = "auto"  # "auto" (macos/windows/linux host) | "macos" | "windows" | "linux" | "android" ("phone")
+    display_target: str = "auto"  # "auto" (follow active cursor/window screen) | monitor ID ("1", "2", or displayID)
     adb_serial: str = ""  # Optional Android ADB device serial (e.g. "emulator-5554" or "192.168.1.20:5555")
     adb_path: str = "adb"
     dry_run: bool = True
@@ -188,6 +229,7 @@ class AppConfig:
     context: ContextConfig = field(default_factory=ContextConfig)
     vad: VADConfig = field(default_factory=VADConfig)
     asr: ASRConfig = field(default_factory=ASRConfig)
+    tts: TTSConfig = field(default_factory=TTSConfig)
     agent: AgentConfig = field(default_factory=AgentConfig)
 
 
@@ -231,7 +273,7 @@ def load_config(path: str | Path | None = None) -> AppConfig:
         _load_local_env(p.parent / ".env.local")
         with p.open("rb") as fh:
             raw = tomllib.load(fh)
-        for sec in ("server", "llm", "context", "vad", "asr", "agent"):
+        for sec in ("server", "llm", "context", "vad", "asr", "tts", "agent"):
             if isinstance(raw.get(sec), dict):
                 _apply_section(getattr(cfg, sec), raw[sec])
         # Resolve relative runs_dir safely: never write inside a signed/read-only `.app` bundle or read-only DMG!
@@ -269,8 +311,16 @@ def load_config(path: str | Path | None = None) -> AppConfig:
         cfg.llm.fallback_model = v
     if v := (os.environ.get("SKYDIVE_FALLBACK_API_TOKEN") or os.environ.get("SKYDIVE_FALLBACK_API_KEY")):
         cfg.llm.fallback_api_key_value = v
+    for env_key, attr in (("SKYDIVE_ACTION_TEMPERATURE", "action_temperature"), ("SKYDIVE_REFLECT_TEMPERATURE", "reflect_temperature")):
+        raw_temp = os.environ.get(env_key)
+        if raw_temp is not None and raw_temp.strip():
+            setattr(cfg.llm, attr, None if raw_temp.strip().lower() in ("none", "off", "omit") else float(raw_temp))
+    if v := os.environ.get("SKYDIVE_FAST_REASONING_EFFORT"):
+        cfg.llm.fast_reasoning_effort = v
     if v := (os.environ.get("SKYDIVE_ASR_MODE") or os.environ.get("SKYDIVE_DS_ASR_MODE")):
         cfg.asr.mode = v
+    if v := os.environ.get("SKYDIVE_ASR_PROFILE"):
+        cfg.asr.local_profile = v.strip().lower()
     if v := os.environ.get("SKYDIVE_LOCAL_ASR_DIR"):
         cfg.asr.local_model_dir = v
     if v := (os.environ.get("SKYDIVE_ASR_URL") or os.environ.get("SKYDIVE_DS_ASR_ENDPOINT")):
@@ -283,10 +333,24 @@ def load_config(path: str | Path | None = None) -> AppConfig:
         or os.environ.get("SKYDIVE_DS_ASR_API_KEY")
     ):
         cfg.asr.api_key_value = v
+    if v := os.environ.get("SKYDIVE_TTS_ENABLED"):
+        cfg.tts.enabled = v.strip().lower() in {"1", "true", "yes", "on"}
+    if v := os.environ.get("SKYDIVE_TTS_MODE"):
+        cfg.tts.mode = v.strip().lower()
+    if v := os.environ.get("SKYDIVE_TTS_URL"):
+        cfg.tts.endpoint = v.strip()
+    if v := os.environ.get("SKYDIVE_TTS_MODEL"):
+        cfg.tts.model = v.strip()
+    if v := os.environ.get("SKYDIVE_TTS_VOICE"):
+        cfg.tts.voice = v.strip()
+    if v := (os.environ.get("SKYDIVE_TTS_TOKEN") or os.environ.get("SKYDIVE_TTS_API_KEY")):
+        cfg.tts.api_key_value = v.strip()
     if v := os.environ.get("SKYDIVE_DS_DRY_RUN"):
         cfg.agent.dry_run = v.lower() in {"1", "true", "yes", "on"}
     if v := (os.environ.get("SKYDIVE_TARGET") or os.environ.get("SKYDIVE_DEVICE_TARGET")):
         cfg.agent.device_target = v.strip().lower()
+    if v := os.environ.get("SKYDIVE_DISPLAY_TARGET"):
+        cfg.agent.display_target = v.strip()
     if v := (os.environ.get("SKYDIVE_ADB_SERIAL") or os.environ.get("ANDROID_SERIAL")):
         cfg.agent.adb_serial = v.strip()
     if v := os.environ.get("SKYDIVE_ADB_PATH"):
