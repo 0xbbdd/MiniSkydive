@@ -24,6 +24,17 @@ import httpx
 from ..config import LLMConfig, sanitize_api_token, sanitize_ascii_field
 
 
+def _is_temperature_rejection(status_code: int, body: str) -> bool:
+    if status_code != 400 or "temperature" not in body.lower():
+        return False
+    low = body.lower()
+    return any(k in low for k in ("invalid temperature", "only 1 is allowed", "unsupported", "not supported", "does not support"))
+
+
+def _valid_temperature(value: float | None) -> bool:
+    return value is not None and value >= 0
+
+
 def _ensure_loopback_no_proxy() -> None:
     """Prevent macOS system proxies (e.g. ClashX/Surge) from intercepting local 127.0.0.1/localhost LLM tunnels."""
     for key in ("NO_PROXY", "no_proxy"):
@@ -77,6 +88,7 @@ class UnifiedDualModeLLM:
         self._dedup_enabled: bool = False
         self._uploaded_img_keys: set[str] = set()
         self._fallback_active: bool = False
+        self._omit_temperature: bool = False
 
     def for_session(self, session_id: str) -> "UnifiedDualModeLLM":
         """Create a lightweight session-isolated client sharing the underlying HTTP pool."""
@@ -84,6 +96,7 @@ class UnifiedDualModeLLM:
         child._dedup_checked = self._dedup_checked
         child._dedup_enabled = self._dedup_enabled
         child._fallback_active = self._fallback_active
+        child._omit_temperature = self._omit_temperature
         return child
 
     def _can_fallback(self) -> bool:
@@ -165,6 +178,12 @@ class UnifiedDualModeLLM:
         key = sanitize_api_token(self.cfg.api_key())
         return ("opencode.ai" in u) or key.startswith("oc_sk_")
 
+    def _is_kimi_endpoint(self) -> bool:
+        if (self.cfg.dialect or "").strip().lower() == "kimi":
+            return True
+        u = (self.cfg.base_url or "").strip().lower()
+        return any(h in u for h in ("api.kimi.com", "api.kimi.ai", "api.moonshot.cn", "api.moonshot.ai"))
+
     def _headers(self) -> dict[str, str]:
         safe_sid = sanitize_ascii_field(self.session_id) or "default"
         headers = {
@@ -206,8 +225,12 @@ class UnifiedDualModeLLM:
             "stream": True,
             "stream_options": {"include_usage": True},
             "max_tokens": self.cfg.action_max_tokens,
-            "temperature": 0.1,
         }
+        if self._is_kimi_endpoint():
+            payload["reasoning_effort"] = self.cfg.fast_reasoning_effort
+            return payload
+        if _valid_temperature(self.cfg.action_temperature) and not self._omit_temperature:
+            payload["temperature"] = self.cfg.action_temperature
         if self._is_deepseek_official():
             payload["thinking"] = {"type": "disabled"}
         elif self._supports_template_kwargs():
@@ -222,10 +245,14 @@ class UnifiedDualModeLLM:
             "model": self.cfg.model,
             "messages": messages,
             "stream": False,
-            "temperature": 0.2,
             "max_tokens": self.cfg.reflect_max_tokens,
             "response_format": {"type": "json_object"},
         }
+        if self._is_kimi_endpoint():
+            payload["reasoning_effort"] = self.cfg.reflect_reasoning_effort
+            return payload
+        if _valid_temperature(self.cfg.reflect_temperature) and not self._omit_temperature:
+            payload["temperature"] = self.cfg.reflect_temperature
         if self._is_deepseek_official():
             # `thinking.type` wins over `reasoning_effort`, and an empty effort is rejected with HTTP 422.
             effort = (self.cfg.reflect_reasoning_effort or "").strip().lower()
@@ -254,13 +281,15 @@ class UnifiedDualModeLLM:
         t0 = time.perf_counter()
 
         force_keys: set[str] | None = None
+        dedup_retried = False
         for attempt in range(3):
             wire_msgs, newly_sent = self._compress_images(messages, force_upload_keys=force_keys)
             payload = self.build_fast_action_payload(wire_msgs)
             yielded_any = False
             try:
                 async with self._client.stream("POST", self._endpoint(), headers=self._headers(), json=payload) as resp:
-                    if resp.status_code == 409 and attempt == 0:
+                    if resp.status_code == 409 and not dedup_retried:
+                        dedup_retried = True
                         raw_err = await resp.aread()
                         try:
                             missing = set(json.loads(raw_err).get("missing_keys") or [])
@@ -274,6 +303,9 @@ class UnifiedDualModeLLM:
                         continue
                     if resp.status_code >= 400:
                         body = (await resp.aread()).decode("utf-8", errors="replace")[:300]
+                        if "temperature" in payload and _is_temperature_rejection(resp.status_code, body):
+                            self._omit_temperature = True
+                            continue
                         raise RuntimeError(f"Fast action LLM HTTP {resp.status_code}: {body}")
                     self._uploaded_img_keys.update(newly_sent)
                     async for line in resp.aiter_lines():
@@ -313,6 +345,7 @@ class UnifiedDualModeLLM:
         t0 = time.perf_counter()
         force_keys: set[str] | None = None
         resp: httpx.Response | None = None
+        dedup_retried = False
         for attempt in range(3):
             wire_msgs, newly_sent = self._compress_images(messages, force_upload_keys=force_keys)
             payload = self.build_low_reflect_payload(wire_msgs)
@@ -323,7 +356,8 @@ class UnifiedDualModeLLM:
                     force_keys = None
                     continue
                 raise
-            if resp.status_code == 409 and attempt == 0:
+            if resp.status_code == 409 and not dedup_retried:
+                dedup_retried = True
                 try:
                     missing = set(resp.json().get("missing_keys") or [])
                 except Exception:
@@ -333,6 +367,9 @@ class UnifiedDualModeLLM:
                 continue
             if resp.status_code in (502, 503, 504) and self._activate_fallback(f"HTTP {resp.status_code}"):
                 force_keys = None
+                continue
+            if "temperature" in payload and _is_temperature_rejection(resp.status_code, resp.text[:300]):
+                self._omit_temperature = True
                 continue
             if resp.status_code < 400:
                 self._uploaded_img_keys.update(newly_sent)

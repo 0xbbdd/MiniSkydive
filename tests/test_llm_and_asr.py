@@ -856,3 +856,71 @@ def test_stop_cancels_queued_partial_before_it_is_resubmitted(tmp_path: Path) ->
         await rt.aclose()
 
     asyncio.run(_run())
+
+
+def test_kimi_endpoint_uses_reasoning_effort_without_fixed_sampling():
+    for url, dialect in (
+        ("https://api.kimi.com/coding/v1", "deepseek"),
+        ("https://api.moonshot.cn/v1", "deepseek"),
+        ("http://127.0.0.1:8000/v1", "kimi"),
+    ):
+        llm = UnifiedDualModeLLM(LLMConfig(dialect=dialect, base_url=url, model="k3.2-flash"))
+        fast = llm.build_fast_action_payload([{"role": "user", "content": "hi"}])
+        assert "temperature" not in fast
+        assert "chat_template_kwargs" not in fast
+        assert fast["reasoning_effort"] == "low"
+        assert fast["stream"] is True
+
+        ref = llm.build_low_reflect_payload([{"role": "user", "content": "reflect"}])
+        assert "temperature" not in ref
+        assert "chat_template_kwargs" not in ref
+        assert ref["reasoning_effort"] == "low"
+        assert ref["response_format"] == {"type": "json_object"}
+
+
+def test_configured_temperature_omit_and_custom_values():
+    llm = UnifiedDualModeLLM(LLMConfig(action_temperature=-1, reflect_temperature=None))
+    assert "temperature" not in llm.build_fast_action_payload([])
+    assert "temperature" not in llm.build_low_reflect_payload([])
+
+    llm2 = UnifiedDualModeLLM(LLMConfig(action_temperature=0.6, reflect_temperature=0.7))
+    assert llm2.build_fast_action_payload([])["temperature"] == 0.6
+    assert llm2.build_low_reflect_payload([])["temperature"] == 0.7
+
+
+def test_temperature_rejection_auto_omits_and_recovers():
+    requests_seen: list[dict] = []
+    rejection = json.dumps({"error": {"message": "invalid temperature: only 1 is allowed for this model"}})
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        body = json.loads(req.content.decode())
+        requests_seen.append(body)
+        if "temperature" in body:
+            return httpx.Response(400, content=rejection.encode(), headers={"content-type": "application/json"})
+        if body["stream"]:
+            sse = (
+                'data: {"choices":[{"delta":{"content":"click 10 20\\n"}}]}\n\n'
+                'data: {"choices":[],"usage":{"prompt_tokens":10}}\n\n'
+                "data: [DONE]\n\n"
+            )
+            return httpx.Response(200, content=sse.encode(), headers={"content-type": "text/event-stream"})
+        return httpx.Response(200, json={"choices": [{"message": {"content": '{"task_completed": true}'}}]})
+
+    async def run():
+        http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        llm = UnifiedDualModeLLM(LLMConfig(dialect="deepseek"), http_client=http)
+        first = "".join([c async for c in llm.stream_fast_action([{"role": "user", "content": "go"}])])
+        child = llm.for_session("s_child")
+        second = "".join([c async for c in child.stream_fast_action([{"role": "user", "content": "go again"}])])
+        ref = await llm.reflect_low_thinking([{"role": "user", "content": "reflect"}])
+        await http.aclose()
+        return first, second, ref
+
+    first, second, ref = asyncio.run(run())
+    assert first == "click 10 20\n"
+    assert second == "click 10 20\n"
+    assert ref.content == '{"task_completed": true}'
+    # Only the very first request fails on temperature; subsequent fast, session-child, and reflect calls omit it.
+    assert len(requests_seen) == 4
+    assert "temperature" in requests_seen[0]
+    assert all("temperature" not in b for b in requests_seen[1:])

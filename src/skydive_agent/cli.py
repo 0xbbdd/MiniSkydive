@@ -41,7 +41,7 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--config", default="config.toml")
     s.add_argument("--host")
     s.add_argument("--port", type=int)
-    s.add_argument("--dialect", choices=["qwen4", "deepseek", "openai", "openai_realtime", "gemini", "gemini_live"])
+    s.add_argument("--dialect", choices=["qwen4", "deepseek", "kimi", "openai", "openai_realtime", "gemini", "gemini_live"])
     s.add_argument("--llm-base-url")
     s.add_argument("--model")
     s.add_argument("--vad-backend", choices=["auto", "silero", "energy"])

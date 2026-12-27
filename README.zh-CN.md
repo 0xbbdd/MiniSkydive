@@ -164,7 +164,7 @@ curl -X POST http://127.0.0.1:8790/v1/config \
 ```
 
 > **模型与协议说明：**
-> - **HTTP 视觉推理大模型（`dialect: "deepseek"`）**：兼容任意支持图像输入（`image_url`）的 OpenAI `/v1/chat/completions` 多模态接口。
+> - **HTTP 视觉推理大模型（`dialect: "deepseek"`）**：兼容任意支持图像输入（`image_url`）的 OpenAI `/v1/chat/completions` 多模态接口。对固定 `temperature` 的模型（如 Kimi K3 系）会自动兼容（遇到温度 HTTP 400 自动省略重试，也可设 `action_temperature = -1` / `reflect_temperature = -1`；Kimi/月之暗面端点自动使用顶层 `reasoning_effort`，CLI/配置也可显式指定 `dialect: "kimi"`）。
 > - **全双工 Realtime 流式接口（`openai_realtime` / `gemini_live`）**：原生支持 **OpenAI Realtime API**（`/v1/realtime`）与 **Google Gemini Live API**（`BidiGenerateContent`，如 `gemini-2.0-flash-live-001`，内置 `contextWindowCompression` 与 `sessionResumption` 长会话续接），自动适配 Windows 系统代理（Clash / v2rayN）。
 > - **语音识别模型（ASR）**：默认内置本地 `SenseVoice-Small int8` 流式语音模型（零 API Key 开箱即用），也支持随时切换 **Remote API**（使用原生 Realtime 语音流模式时音频直连实时大模型，无需额外 ASR）。
 

@@ -19,6 +19,12 @@ timeout_s = 60.0
 action_max_tokens = 768
 reflect_max_tokens = 6144
 reflect_reasoning_effort = "low"
+# Sampling temperatures for OpenAI-compatible HTTP VLMs. Set to -1 to omit `temperature` from requests
+# (for models that require a fixed temperature). Temperature-related HTTP 400s also auto-omit and retry once.
+# action_temperature = 0.1
+# reflect_temperature = 0.2
+# Top-level reasoning_effort used on Kimi/Moonshot endpoints where thinking cannot be disabled ("low"/"high"/"max").
+# fast_reasoning_effort = "low"
 
 [context]
 max_tokens = 131072  # 128K window (auto-clamps to server max_model_len if smaller)

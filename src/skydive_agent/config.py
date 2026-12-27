@@ -56,7 +56,7 @@ class ServerConfig:
 
 @dataclass
 class LLMConfig:
-    dialect: str = "deepseek"  # OpenAI-compatible wire dialect ("deepseek" | "qwen4")
+    dialect: str = "deepseek"  # OpenAI-compatible wire dialect ("deepseek" | "qwen4" | "kimi")
     base_url: str = "http://127.0.0.1:8000/v1"
     model: str = "your-vision-model"
     api_key_env: str = "SKYDIVE_API_TOKEN"
@@ -68,6 +68,9 @@ class LLMConfig:
     timeout_s: float = 60.0
     action_max_tokens: int = 768
     reflect_max_tokens: int = 6144
+    action_temperature: float | None = 0.1  # None or negative omits `temperature` from fast-action requests
+    reflect_temperature: float | None = 0.2  # None or negative omits `temperature` from reflection requests
+    fast_reasoning_effort: str = "low"  # Top-level `reasoning_effort` for endpoints that cannot disable thinking (e.g. Kimi K3)
     reflect_reasoning_effort: str = "low"
     reflect_effort_int: int | None = 25
 
@@ -303,6 +306,12 @@ def load_config(path: str | Path | None = None) -> AppConfig:
         cfg.llm.fallback_model = v
     if v := (os.environ.get("SKYDIVE_FALLBACK_API_TOKEN") or os.environ.get("SKYDIVE_FALLBACK_API_KEY")):
         cfg.llm.fallback_api_key_value = v
+    for env_key, attr in (("SKYDIVE_ACTION_TEMPERATURE", "action_temperature"), ("SKYDIVE_REFLECT_TEMPERATURE", "reflect_temperature")):
+        raw_temp = os.environ.get(env_key)
+        if raw_temp is not None and raw_temp.strip():
+            setattr(cfg.llm, attr, None if raw_temp.strip().lower() in ("none", "off", "omit") else float(raw_temp))
+    if v := os.environ.get("SKYDIVE_FAST_REASONING_EFFORT"):
+        cfg.llm.fast_reasoning_effort = v
     if v := (os.environ.get("SKYDIVE_ASR_MODE") or os.environ.get("SKYDIVE_DS_ASR_MODE")):
         cfg.asr.mode = v
     if v := os.environ.get("SKYDIVE_ASR_PROFILE"):
