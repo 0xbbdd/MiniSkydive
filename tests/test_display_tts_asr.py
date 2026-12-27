@@ -300,6 +300,57 @@ def test_tts_text_cleaning_and_http_synthesis():
         server.server_close()
 
 
+@pytest.mark.parametrize("status, content_type, body, mode", [
+    (204, None, b"", "native"),
+    (200, "audio/wav", b"", "native"),
+    (200, "application/problem+json", b'{"title":"Busy"}', "native"),
+    (200, "application/json; charset=utf-8", b'{"error":"busy"}', "native"),
+    (200, "text/html", b"<html>Unavailable</html>", "native"),
+    (302, None, b"redirect", "native"),
+    (200, "application/octet-stream", b"RIFF", "http"),
+    (200, None, b"RIFF", "http"),
+])
+def test_http_tts_falls_back_when_no_audio_is_returned(tmp_path, monkeypatch, status, content_type, body, mode):
+    from unittest.mock import AsyncMock
+
+    import httpx
+
+    from skydive_agent.api.skydive_session import SkydiveAppSession
+    from skydive_agent.audio import tts
+
+    def respond(request):
+        headers = {"Content-Type": content_type} if content_type else {}
+        return httpx.Response(status, headers=headers, content=body)
+
+    async def check():
+        cfg = AppConfig()
+        cfg.context.runs_dir = str(tmp_path)
+        cfg.tts = TTSConfig(enabled=True, mode="http", endpoint="https://tts.example.com/v1/audio/speech")
+        rt = SkyDiveRuntime(cfg, llm=ScriptedLLM(), asr=ScriptedASR())
+        session = SkydiveAppSession(None, rt)
+        session.emit = AsyncMock()
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            async def synthesize(text, config):
+                return await synthesize_http_speech(text, config, http_client=client)
+
+            monkeypatch.setattr(tts, "synthesize_http_speech", synthesize)
+            await session.maybe_speak_reply("Ready")
+            await session._tts_synth_task
+        await rt.aclose()
+        session.emit.assert_awaited_once()
+        args, data = session.emit.await_args
+        assert args == ("tts.speak",)
+        assert data["text"] == "Ready"
+        assert data["mode"] == mode
+        if mode == "http":
+            assert data["mime_type"] == "audio/wav"
+            assert base64.b64decode(data["audio_base64"]) == body
+        else:
+            assert "audio_base64" not in data
+
+    asyncio.run(check())
+
+
 def test_local_desktop_tts_player_instant_barge_in(monkeypatch):
     """Verify LocalDesktopTTSPlayer terminates an active speech subprocess in <100ms on barge-in stop()."""
     player = LocalDesktopTTSPlayer()
