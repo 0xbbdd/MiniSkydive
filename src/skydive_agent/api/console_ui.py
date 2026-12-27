@@ -105,6 +105,7 @@ CONSOLE_HTML = r"""<!DOCTYPE html>
       <option value="android">📱 Android Phone (ADB)</option>
       <option value="windows">🪟 Windows Desktop</option>
       <option value="macos">🍎 macOS Desktop</option>
+      <option value="linux">🐧 Linux Desktop</option>
     </select>
     <select id="serialSelect" title="ADB Device Serial">
       <option value="">Auto ADB Device</option>

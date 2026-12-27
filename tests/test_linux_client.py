@@ -678,3 +678,13 @@ def test_linux_sync_runtime_config_applies_virtual_cursor(monkeypatch: Any) -> N
     client._sync_runtime_config_from_backend()
 
     assert client.virtual_cursor_enabled is False
+
+
+def test_console_target_list_includes_linux(tmp_path: Path) -> None:
+    cfg = AppConfig()
+    cfg.agent.dry_run = True
+    cfg.agent.device_target = "linux"
+    runtime = SkyDiveRuntime(cfg, asr=MockASR(), history=HistoryStore(tmp_path, session_id="console"))
+    with TestClient(create_app(runtime=runtime)) as client:
+        assert client.get("/v1/device").json()["configured_target"] == "linux"
+        assert '<option value="linux">' in client.get("/console").text
