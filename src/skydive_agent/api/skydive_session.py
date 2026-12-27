@@ -45,14 +45,17 @@ from ..types import ActionCommand, ActionResult, EngineEvent, ScreenFrame
 MEDIA_HEADER = struct.Struct(">BdI")
 MODES = {"dry-run", "background", "drive"}
 _VOICE_FILLERS = {
-    "嗯", "啊", "呃", "哦", "唉", "喂", "うん", "ん", "あ",
+    "嗯", "啊", "呃", "哦", "唉", "喂",
+    "うん", "ん", "あ", "あー", "ああ", "えー", "ええ", "えっと", "えーと", "うーん", "あの", "はい",
+    "음", "어", "아", "응", "흠", "그", "네", "예",
     "uh", "um", "hm", "hmm", "ah", "oh", "okay", "ok", "yeah", "yep", "yes", "no", "can", "too", "p", "a", "i",
 }
 _INCOMPLETE_PARTIAL_PREFIXES = {
     "你好", "你好帮", "你好帮我", "你好帮我把", "你好请", "你好请帮我",
     "帮我", "帮我把", "帮我看", "帮我看看", "请帮我", "请帮我把", "请问", "我说的是", "我说", "我想", "那个", "就是",
 }
-_CJK_OR_LATIN_RE = re.compile(r"[A-Za-z0-9\u4e00-\u9fff]")
+# A single kana is a common ASR misreading of noise, so kana needs two in a row.
+_CJK_OR_LATIN_RE = re.compile(r"[A-Za-z0-9\u4e00-\u9fff\uac00-\ud7a3]|[\u3041-\u30ff]{2}")
 
 
 def _is_voice_filler(text: str) -> bool:
