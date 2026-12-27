@@ -266,6 +266,13 @@ struct FloatingCompanionView: View {
             // Right: Compact drawer toggles
             HStack(spacing: 4) {
                 barIconButton(
+                    vm.ttsEnabled ? "speaker.wave.2.fill" : "speaker.slash",
+                    active: vm.ttsEnabled,
+                    help: vm.ttsEnabled ? "Voice Output (TTS) ON — click to mute" : "Voice Output (TTS) OFF — click to speak replies"
+                ) {
+                    vm.toggleTTS()
+                }
+                barIconButton(
                     "paintbrush.pointed",
                     active: drawer == .ink || vm.overlay.model.drawModeActive || vm.overlay.model.hasActiveInk,
                     help: "Screen ink and captions (⌥D to draw)"
@@ -281,8 +288,17 @@ struct FloatingCompanionView: View {
                 barIconButton("list.bullet.rectangle", active: drawer == .activity, help: "Active & Recent Runs") {
                     drawer = (drawer == .activity) ? .none : .activity
                 }
-                barIconButton("gearshape", active: false, help: "Settings", action: openSettings)
+                barIconButton("gearshape", active: false, help: "Settings (⌘,)", action: openSettings)
+                barIconButton("xmark", active: false, help: "Quit MiniSkydive (⌘Q)") {
+                    NSApp.terminate(nil)
+                }
             }
+        }
+        .contextMenu {
+            Button("Settings & API… (⌘,)") { openSettings() }
+            Button("Task History…") { openHistory() }
+            Divider()
+            Button("Quit MiniSkydive (⌘Q)") { NSApp.terminate(nil) }
         }
         .padding(.horizontal, 9)
         .frame(width: barWidth, height: 52)
@@ -610,25 +626,30 @@ struct FloatingCompanionView: View {
             }
 
             if vm.asrMode == "local" {
-                HStack(spacing: 6) {
-                    Image(systemName: "waveform.circle.fill")
-                        .font(.system(size: 12))
-                        .foregroundStyle(MSDesign.emerald)
-                    Text("On-device speech recognition")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
+                HStack(spacing: 8) {
+                    Text("Model").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+                    Picker("", selection: Binding(
+                        get: { vm.asrLocalProfile },
+                        set: { vm.selectLocalASRProfile($0) }
+                    )) {
+                        Text("SenseVoice-Small (Default)").tag("sensevoice-small")
+                        Text("Paraformer-zh-en (High-Acc)").tag("paraformer-zh")
+                        Text("Whisper-Small (Multilingual)").tag("whisper-small")
+                    }
+                    .labelsHidden()
+                    .controlSize(.small)
                 }
             } else {
                 Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 6) {
                     GridRow {
                         Text("ASR URL").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
-                        TextField("https://api.siliconflow.cn/v1/audio/transcriptions", text: $vm.asrEndpoint)
+                        TextField("https://api.example.com/v1/audio/transcriptions", text: $vm.asrEndpoint)
                             .textFieldStyle(.roundedBorder)
                             .font(.system(size: 11.5, design: .monospaced))
                     }
                     GridRow {
                         Text("ASR Model").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
-                        TextField("FunAudioLLM/SenseVoiceSmall", text: $vm.asrModel)
+                        TextField("Model ID", text: $vm.asrModel)
                             .textFieldStyle(.roundedBorder)
                             .font(.system(size: 11.5, design: .monospaced))
                     }
@@ -655,6 +676,9 @@ struct FloatingCompanionView: View {
             HStack {
                 Button("All Settings...") { drawer = .none; openSettings() }
                     .font(.system(size: 11.5)).foregroundStyle(.secondary).buttonStyle(.plain)
+                Text("·").foregroundStyle(.tertiary)
+                Button("Quit (⌘Q)") { NSApp.terminate(nil) }
+                    .font(.system(size: 11.5, weight: .medium)).foregroundStyle(MSDesign.rose).buttonStyle(.plain)
                 Spacer()
                 Button(vm.isSavingConfig ? "Applying…" : "Save & Apply") {
                     vm.applyConfig()

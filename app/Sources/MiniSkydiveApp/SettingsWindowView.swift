@@ -39,6 +39,23 @@ struct SettingsWindowView: View {
                 .tag(tab)
             }
             .navigationSplitViewColumnWidth(170)
+            .safeAreaInset(edge: .bottom) {
+                VStack(spacing: 0) {
+                    Divider()
+                    Button(role: .destructive) {
+                        NSApp.terminate(nil)
+                    } label: {
+                        Label("Quit MiniSkydive", systemImage: "power")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(MSDesign.rose)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 10)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
         } detail: {
             Group {
                 switch selectedTab ?? .api {
@@ -86,28 +103,74 @@ struct SettingsWindowView: View {
 
             Section("Speech Recognition") {
                 Picker("Engine", selection: $vm.asrMode) {
-                    Text("Local").tag("local")
-                    Text("Custom API").tag("http")
+                    Text("Local (On-Device)").tag("local")
+                    Text("Custom / Self-Hosted API").tag("http")
                 }
                 .pickerStyle(.segmented)
 
                 if vm.asrMode == "local" {
-                    Text("On-device speech recognition — works offline with no API key required.")
-                        .font(.callout)
+                    Picker("Local ASR Model", selection: Binding(
+                        get: { vm.asrLocalProfile },
+                        set: { vm.selectLocalASRProfile($0) }
+                    )) {
+                        if vm.asrLocalProfiles.isEmpty {
+                            Text("SenseVoice-Small int8 (Bundled Default)").tag("sensevoice-small")
+                            Text("Paraformer-zh-en int8 (High-Accuracy Chinese)").tag("paraformer-zh")
+                            Text("Whisper-Small int8 (English & 99 Languages)").tag("whisper-small")
+                        } else {
+                            ForEach(vm.asrLocalProfiles) { prof in
+                                let suffix = prof.installed ? " ✓" : (prof.downloading ? " (Downloading…)" : " (~\(prof.approxMB) MB)")
+                                Text(prof.title + suffix).tag(prof.id)
+                            }
+                        }
+                    }
+                    Text("SenseVoice-Small is bundled offline. Selecting Paraformer or Whisper downloads once to local cache and hot-switches automatically.")
+                        .font(.caption)
                         .foregroundStyle(.secondary)
                 } else {
-                    TextField("ASR Endpoint", text: $vm.asrEndpoint)
+                    TextField("ASR Endpoint", text: $vm.asrEndpoint, prompt: Text("https://api.example.com/v1/audio/transcriptions"))
                         .font(.system(.body, design: .monospaced))
-                    TextField("ASR Model", text: $vm.asrModel)
+                    TextField("ASR Model", text: $vm.asrModel, prompt: Text("Model ID"))
                         .font(.system(.body, design: .monospaced))
                     HStack {
                         SecureField(
-                            vm.hasSavedASRToken ? "Saved (enter to replace)" : "API Key",
+                            vm.hasSavedASRToken ? "Saved (enter to replace)" : "API Key (optional)",
                             text: $vm.asrTokenInput
                         )
                         .font(.system(.body, design: .monospaced))
                         if vm.hasSavedASRToken {
                             Button("Clear") { vm.applyConfig(clearASRToken: true) }
+                        }
+                    }
+                }
+            }
+
+            Section("Voice Output (TTS · Auto Barge-in)") {
+                Toggle("Speak assistant replies aloud", isOn: $vm.ttsEnabled)
+                if vm.ttsEnabled {
+                    Picker("Voice Engine", selection: $vm.ttsMode) {
+                        Text("System Native (0 MB)").tag("native")
+                        Text("Custom TTS API (/v1/audio/speech)").tag("http")
+                    }
+                    .pickerStyle(.segmented)
+                    if vm.ttsMode == "http" {
+                        TextField("TTS Endpoint", text: $vm.ttsEndpoint, prompt: Text("https://api.example.com/v1/audio/speech"))
+                            .font(.system(.body, design: .monospaced))
+                        HStack {
+                            TextField("TTS Model", text: $vm.ttsModel, prompt: Text("tts-1"))
+                                .font(.system(.body, design: .monospaced))
+                            TextField("Voice ID", text: $vm.ttsVoice, prompt: Text("alloy"))
+                                .font(.system(.body, design: .monospaced))
+                        }
+                        HStack {
+                            SecureField(
+                                vm.hasSavedTTSToken ? "Saved (enter to replace)" : "API Key (optional)",
+                                text: $vm.ttsTokenInput
+                            )
+                            .font(.system(.body, design: .monospaced))
+                            if vm.hasSavedTTSToken {
+                                Button("Clear") { vm.applyConfig(clearTTSToken: true) }
+                            }
                         }
                     }
                 }
@@ -152,6 +215,22 @@ struct SettingsWindowView: View {
                     Text("Android Phone (ADB)").tag("android")
                 }
                 .pickerStyle(.segmented)
+
+                if vm.deviceTarget != "android" {
+                    HStack {
+                        Picker("Target Display", selection: Binding(
+                            get: { vm.displayTarget },
+                            set: { vm.applyDisplayTarget($0) }
+                        )) {
+                            ForEach(vm.availableDisplays) { disp in
+                                Text(disp.name).tag(disp.id)
+                            }
+                        }
+                        Button("Refresh") {
+                            Task { await vm.refreshAvailableDisplays() }
+                        }
+                    }
+                }
 
                 if vm.deviceTarget == "android" {
                     HStack {
