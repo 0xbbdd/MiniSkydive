@@ -17,6 +17,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator, Protocol
+from urllib.parse import urlparse
 
 import httpx
 
@@ -185,9 +186,18 @@ class UnifiedDualModeLLM:
         u = (self.cfg.base_url or "").strip().lower()
         if d in ("openai", "gemini", "openai_realtime", "gemini_live"):
             return False
+        if self._is_deepseek_official():
+            return False
         if "api.openai.com" in u or "generativelanguage.googleapis.com" in u or self._is_opencode_endpoint():
             return False
         return True
+
+    def _is_deepseek_official(self) -> bool:
+        """api.deepseek.com ignores `chat_template_kwargs`; it needs top-level `thinking` / `reasoning_effort`."""
+        try:
+            return urlparse((self.cfg.base_url or "").strip()).hostname == "api.deepseek.com"
+        except ValueError:
+            return False
 
     def build_fast_action_payload(self, messages: list[dict[str, Any]]) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -198,7 +208,9 @@ class UnifiedDualModeLLM:
             "max_tokens": self.cfg.action_max_tokens,
             "temperature": 0.1,
         }
-        if self._supports_template_kwargs():
+        if self._is_deepseek_official():
+            payload["thinking"] = {"type": "disabled"}
+        elif self._supports_template_kwargs():
             template_kwargs: dict[str, Any] = {"enable_thinking": False}
             if self.cfg.dialect.lower() == "deepseek":
                 template_kwargs["thinking_mode"] = "chat"
@@ -214,7 +226,16 @@ class UnifiedDualModeLLM:
             "max_tokens": self.cfg.reflect_max_tokens,
             "response_format": {"type": "json_object"},
         }
-        if self._supports_template_kwargs():
+        if self._is_deepseek_official():
+            # `thinking.type` wins over `reasoning_effort`, and an empty effort is rejected with HTTP 422.
+            effort = (self.cfg.reflect_reasoning_effort or "").strip().lower()
+            if effort in ("none", "disabled"):
+                payload["thinking"] = {"type": "disabled"}
+            else:
+                payload["thinking"] = {"type": "enabled"}
+                if effort:
+                    payload["reasoning_effort"] = effort
+        elif self._supports_template_kwargs():
             template_kwargs: dict[str, Any] = {
                 "enable_thinking": True,
                 "reasoning_effort": self.cfg.reflect_reasoning_effort,
@@ -366,6 +387,8 @@ class UnifiedDualModeLLM:
         """
         import asyncio
 
+        if self._is_deepseek_official():
+            return 0.0  # long uncached prompts are already fast there; two extra full-context requests only add cost
         await self._ensure_dedup_probe()
         req_msgs = list(messages)
         if not req_msgs or req_msgs[-1].get("role") != "user":

@@ -12,6 +12,55 @@ from skydive_agent.config import LLMConfig
 from skydive_agent.llm.client import UnifiedDualModeLLM
 
 
+def test_deepseek_official_api_uses_top_level_thinking_switch():
+    """api.deepseek.com ignores `chat_template_kwargs`, so fast mode would silently keep thinking enabled."""
+    llm = UnifiedDualModeLLM(LLMConfig(base_url="https://api.deepseek.com/v1", model="deepseek-flash"))
+    fast = llm.build_fast_action_payload([])
+    slow = llm.build_low_reflect_payload([])
+    assert fast["thinking"] == {"type": "disabled"}
+    assert slow["thinking"] == {"type": "enabled"}
+    assert slow["reasoning_effort"] == "low"
+    assert "chat_template_kwargs" not in fast and "chat_template_kwargs" not in slow
+
+    # Self-hosted endpoints keep the template switch.
+    vllm = UnifiedDualModeLLM(LLMConfig(base_url="http://127.0.0.1:8000/v1", model="deepseek-flash"))
+    fast = vllm.build_fast_action_payload([])
+    assert fast["chat_template_kwargs"]["enable_thinking"] is False and "thinking" not in fast
+
+    # Only the real host counts, not a proxy path that mentions it.
+    proxy = UnifiedDualModeLLM(LLMConfig(base_url="https://proxy.example/api.deepseek.com/v1", model="deepseek-flash"))
+    assert "thinking" not in proxy.build_fast_action_payload([])
+
+
+@pytest.mark.parametrize(
+    ("effort", "thinking", "sent"),
+    [("high", "enabled", "high"), ("none", "disabled", None), ("disabled", "disabled", None), ("", "enabled", None)],
+)
+def test_deepseek_official_reflection_respects_configured_effort(effort, thinking, sent):
+    llm = UnifiedDualModeLLM(
+        LLMConfig(base_url="https://api.deepseek.com/v1", model="deepseek-flash", reflect_reasoning_effort=effort)
+    )
+    payload = llm.build_low_reflect_payload([])
+    assert payload["thinking"] == {"type": thinking}
+    assert payload.get("reasoning_effort") == sent
+
+
+def test_deepseek_official_api_skips_prefill():
+    requests: list[httpx.Request] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        requests.append(req)
+        return httpx.Response(200, json={"choices": []})
+
+    async def run() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            cfg = LLMConfig(base_url="https://api.deepseek.com/v1", model="deepseek-flash")
+            assert await UnifiedDualModeLLM(cfg, http_client=client).prefill_cache([{"role": "user", "content": "x"}]) == 0.0
+
+    asyncio.run(run())
+    assert requests == []
+
+
 def test_qwen4_and_deepseek_dialects_toggle_thinking_correctly():
     qwen_llm = UnifiedDualModeLLM(LLMConfig(dialect="qwen4", model="Qwen4-35B-A3B"))
     q_fast = qwen_llm.build_fast_action_payload([{"role": "user", "content": "hi"}])
