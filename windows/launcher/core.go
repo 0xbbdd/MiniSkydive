@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -299,11 +300,18 @@ func ReadLogTail(logPath string, maxBytes int) string {
 	}
 	trimmed := bytes.TrimSpace(data)
 	if len(trimmed) > maxBytes {
-		sub := trimmed[len(trimmed)-maxBytes:]
-		if idx := bytes.IndexByte(sub, '\n'); idx >= 0 && idx+1 < len(sub) {
-			sub = sub[idx+1:]
+		start := len(trimmed) - maxBytes
+		if trimmed[start-1] != '\n' {
+			if idx := bytes.IndexByte(trimmed[start:], '\n'); idx >= 0 {
+				start += idx + 1
+			} else {
+				// A single long line may be cut in the middle of a UTF-8 character.
+				for start < len(trimmed) && !utf8.RuneStart(trimmed[start]) {
+					start++
+				}
+			}
 		}
-		trimmed = sub
+		trimmed = trimmed[start:]
 	}
 	return strings.TrimSpace(string(trimmed))
 }
