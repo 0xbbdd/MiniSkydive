@@ -130,6 +130,10 @@
 "voice and screen watching" = "持续语音和屏幕观察";
 "Restore Defaults" = "恢复默认快捷键";
 "Emergency Controls" = "紧急停止控制";
+"Browse Provider Presets…" = "浏览服务商预设…";
+"Search provider or model" = "搜索服务商或模型";
+"Enter an API address before switching connections." = "切换连接前请先填写 API 地址。";
+"Enter a key for the new API address or protocol, or clear the saved key before switching." = "切换 API 地址或协议时请输入新密钥，或先清除已保存的旧密钥。";
 "Drag to move the floating bar" = "按住拖动悬浮条";
 "Show or hide the Floating Companion Bar" = "显示或隐藏悬浮条";
 "Show virtual AI cursor overlay" = "显示 AI 虚拟光标";

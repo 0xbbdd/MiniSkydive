@@ -26,6 +26,8 @@ struct SettingsWindowView: View {
     @State private var recordingShortcut: GlobalHotkeyAction?
     @State private var shortcutMonitor: Any?
     @State private var shortcutError: String?
+    @State private var showingPresets = false
+    @State private var presetQuery = ""
 
     var body: some View {
         NavigationSplitView {
@@ -88,6 +90,13 @@ struct SettingsWindowView: View {
                     Text("Gemini Live").tag("gemini_live")
                 }
                 .pickerStyle(.segmented)
+                if vm.llmDialect == "deepseek" {
+                    Button(String(localized: "Browse Provider Presets…")) {
+                        presetQuery = ""
+                        showingPresets = true
+                    }
+                    .popover(isPresented: $showingPresets) { providerPresets }
+                }
                 TextField(vm.llmDialect == "deepseek" ? String(localized: "API Base URL") : String(localized: "Realtime WebSocket URL (optional)"), text: $vm.llmBaseURL)
                     .font(.system(.body, design: .monospaced))
                 TextField(vm.llmDialect == "deepseek" ? String(localized: "Vision Model") : String(localized: "Realtime Model ID"), text: $vm.llmModel)
@@ -194,6 +203,34 @@ struct SettingsWindowView: View {
                 }
             }
         }
+    }
+
+    private var providerPresets: some View {
+        let presets = HTTPVisionPreset.matching(presetQuery)
+        return VStack(alignment: .leading, spacing: 10) {
+            TextField("Search provider or model", text: $presetQuery)
+            if presets.isEmpty {
+                Text("No matching presets. You can enter a custom endpoint instead.")
+                    .foregroundStyle(.secondary)
+            }
+            ForEach(presets) { preset in
+                Button {
+                    vm.selectHTTPVisionPreset(preset)
+                    showingPresets = false
+                } label: {
+                    VStack(alignment: .leading) {
+                        Text(preset.name).font(.headline)
+                        Text(preset.model).font(.caption).foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            Text("Presets only fill in the address and model. You can edit both before saving.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .padding()
+        .frame(width: 315)
     }
 
     private var generalTab: some View {
