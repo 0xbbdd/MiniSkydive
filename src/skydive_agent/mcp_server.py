@@ -325,7 +325,13 @@ class SkydiveMCPServer:
                         resp = await client.get(f"{base}/health")
                         return {"content": [{"type": "text", "text": resp.text}], "isError": resp.status_code >= 400}
                     resp = await client.post(f"{base}/v1/input/text", json={"text": goal, "wait": True})
-                    return {"content": [{"type": "text", "text": resp.text}], "isError": resp.status_code >= 400}
+                    # The daemon can return a task error inside a successful HTTP response.
+                    try:
+                        result = resp.json()
+                    except ValueError:
+                        result = None
+                    failed = isinstance(result, dict) and result.get("status") == "error"
+                    return {"content": [{"type": "text", "text": resp.text}], "isError": resp.status_code >= 400 or failed}
 
             return {"content": [{"type": "text", "text": f"Unknown tool: {name}"}], "isError": True}
         except Exception as exc:

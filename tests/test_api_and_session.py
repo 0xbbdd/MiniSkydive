@@ -1088,6 +1088,35 @@ from pathlib import Path
 from skydive_agent.mcp_server import SERVER_NAME, SkydiveMCPServer
 
 
+@pytest.mark.parametrize("goal, code, body, failed", [
+    ("test", 200, '{"status":"error","error":"offline"}', True),
+    ("test", 200, '{"status":"completed"}', False),
+    ("test", 200, '{"status":"paused"}', False),
+    ("test", 200, '{"status":"max_steps"}', False),
+    ("test", 503, "offline", True),
+    ("test", 200, "plain text", False),
+    ("test", 200, "[]", False),
+    ("", 200, '{"status":"error"}', False),
+])
+def test_mcp_delegate_reports_task_errors(monkeypatch, goal, code, body, failed):
+    import httpx
+
+    def respond(request):
+        if goal:
+            assert request.url.path == "/v1/input/text"
+            assert json.loads(request.content) == {"text": goal, "wait": True}
+        else:
+            assert request.url.path == "/health"
+        return httpx.Response(code, text=body)
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: client)
+    server = SkydiveMCPServer(dry_run=True)
+    reply = asyncio.run(server.handle_tool_call("computer_delegate", {"goal": goal}))
+    assert reply["content"][0]["text"] == body
+    assert reply["isError"] is failed
+
+
 def test_mcp_protocol_initialize_list_and_dry_run_actions() -> None:
     srv = SkydiveMCPServer(dry_run=True)
 
