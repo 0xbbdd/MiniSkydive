@@ -612,3 +612,10 @@ def test_issue71_windows_open_app_avoids_cmd_shell_and_rejects_metacharacters(mo
                 cleaned = stripped.replace("^>", "")
                 assert ">" not in cleaned, f"{bat.name}:{lineno} has unescaped '>' in echo: {raw_line!r}"
 
+    # Verify Windows packaging script does not generate .vbs scripts (Issue #109 Huorong heuristic false positive)
+    pkg_script = (repo_root / "windows" / "package_windows.sh").read_text(encoding="utf-8")
+    assert "MiniSkydive.vbs" not in pkg_script
+    assert "Create Desktop Shortcut.vbs" not in pkg_script
+    assert "Create Desktop Shortcut.bat" in pkg_script
+
+

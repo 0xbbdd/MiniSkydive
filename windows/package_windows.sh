@@ -204,52 +204,14 @@ Set-Content -Path $ReadyStamp -Value (Get-Date -Format o)
 Write-Host "[OK] MiniSkydive runtime ready!" -ForegroundColor Green
 PS1
 
-# Windowless double-click GUI App launcher (`MiniSkydive.vbs`)
-cat > "$PKG/MiniSkydive.vbs" <<'VBS'
-Set fso = CreateObject("Scripting.FileSystemObject")
-Set sh = CreateObject("WScript.Shell")
-root = fso.GetParentFolderName(WScript.ScriptFullName)
-sh.CurrentDirectory = root
-
-If fso.FileExists(root & "\MiniSkydive.exe") Then
-    sh.Run """" & root & "\MiniSkydive.exe""", 0, False
-    WScript.Quit 0
-End If
-
-readyStamp = root & "\.venv\.miniskydive_win_ready_v2"
-py = root & "\.venv\Scripts\python.exe"
-
-If Not fso.FileExists(readyStamp) Or Not fso.FileExists(py) Then
-    rc = sh.Run("powershell.exe -NoProfile -ExecutionPolicy Bypass -File """ & root & "\runtime\bootstrap.ps1""", 1, True)
-    If rc <> 0 Then
-        MsgBox "MiniSkydive first-launch setup failed (exit " & rc & "). Check internet connection or run windows\install_windows.bat.", 16, "MiniSkydive"
-        WScript.Quit 1
-    End If
-End If
-
-sh.Run """" & py & """ -m skydive_agent.cli serve --config """ & root & "\config.toml"" --target windows --live --host 127.0.0.1 --port 8790", 0, False
-WScript.Sleep 3500
-sh.Run """" & py & """ """ & root & "\windows\miniskydive_win.py"" --url ws://127.0.0.1:8790/v1/session --owns-backend", 0, False
-VBS
-
-# 1-click Desktop Shortcut creator with MiniSkydive.ico
-cat > "$PKG/Create Desktop Shortcut.vbs" <<'SC'
-Set fso = CreateObject("Scripting.FileSystemObject")
-Set sh = CreateObject("WScript.Shell")
-root = fso.GetParentFolderName(WScript.ScriptFullName)
-desktop = sh.SpecialFolders("Desktop")
-Set lnk = sh.CreateShortcut(desktop & "\MiniSkydive.lnk")
-If fso.FileExists(root & "\MiniSkydive.exe") Then
-    lnk.TargetPath = root & "\MiniSkydive.exe"
-Else
-    lnk.TargetPath = "wscript.exe"
-    lnk.Arguments = """" & root & "\MiniSkydive.vbs"""
-End If
-lnk.WorkingDirectory = root
-lnk.IconLocation = root & "\assets\MiniSkydive.ico,0"
-lnk.Description = "MiniSkydive — Real-Time Voice & Vision Desktop + Phone Agent"
-lnk.Save
-MsgBox "Desktop shortcut 'MiniSkydive' created!", 64, "MiniSkydive"
+# 1-click Desktop Shortcut creator with MiniSkydive.ico (PowerShell via .bat — zero .vbs files so Huorong/Defender heuristics never false-positive!)
+cat > "$PKG/Create Desktop Shortcut.bat" <<'SC'
+@echo off
+setlocal
+cd /d "%~dp0"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$root = (Get-Location).Path; $sh = New-Object -ComObject WScript.Shell; $desktop = $sh.SpecialFolders('Desktop'); $lnk = $sh.CreateShortcut((Join-Path $desktop 'MiniSkydive.lnk')); $exe = Join-Path $root 'MiniSkydive.exe'; if (Test-Path $exe) { $lnk.TargetPath = $exe } else { $lnk.TargetPath = (Join-Path $root 'windows\start_windows.bat') }; $lnk.WorkingDirectory = $root; $lnk.IconLocation = (Join-Path $root 'assets\MiniSkydive.ico') + ',0'; $lnk.Description = 'MiniSkydive — Real-Time Voice & Vision Desktop + Phone Agent'; $lnk.Save()"
+echo [OK] Desktop shortcut "MiniSkydive" created!
+timeout /t 2 >nul
 SC
 
 # 1-click Android Phone Mode launcher on Windows
@@ -270,38 +232,37 @@ cat > "$PKG/Quick Start (Windows & Phone).txt" <<'TXT'
 MiniSkydive for Windows 10/11 & Android Phone
 =============================================
 
-1. Double-click "MiniSkydive.vbs" to launch MiniSkydive!
+1. Double-click "MiniSkydive.exe" to launch MiniSkydive!
    - First launch automatically sets up an isolated Python 3.12 runtime (even if Python is not installed).
-   - Double-click "Create Desktop Shortcut.vbs" anytime to pin MiniSkydive to your Desktop.
+   - Double-click "Create Desktop Shortcut.bat" anytime to pin MiniSkydive to your Desktop.
 2. Click the "⚙" Settings button on the bottom Floating Bar to configure:
    - Your OpenAI-compatible Vision LLM Base URL, Model ID, and API Key
-   - Speech Recognition: Built-in Local SenseVoice-Small int8 (offline, no key needed) or Remote ASR API
+   - Speech Recognition: Built-in Local SenseVoice-Small / Paraformer / Whisper (offline, no key needed) or Remote ASR API
+   - Voice Output (TTS) and Multi-Monitor Display Target
    - Control Target: Windows Desktop OR Android Phone (USB / Wi-Fi ADB)
 3. To control an Android Phone directly:
    - Enable "USB Debugging" on your Android phone and plug it in via USB (or `adb connect <ip>:5555`).
    - Switch Control Target to "Android Phone (ADB)" in Settings (or run "Start Phone Mode (Android ADB).bat").
-4. Optional: Run "build_exe.bat" on Windows to compile a single-file native MiniSkydive.exe via PyInstaller.
+4. Optional: Run "build_exe.bat" on Windows to compile a single-file PyInstaller bundle.
 TXT
 
-# Convert .bat/.vbs/.ps1/.txt to Windows CRLF line endings
+# Convert .bat/.ps1/.txt to Windows CRLF line endings
 "$ROOT/.venv/bin/python" - "$PKG" <<'PY'
 import sys
 from pathlib import Path
 pkg = Path(sys.argv[1])
-for ext in ("*.bat", "*.vbs", "*.ps1", "*.txt"):
+for ext in ("*.bat", "*.ps1", "*.txt"):
     for p in pkg.rglob(ext):
         data = p.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
         p.write_bytes(data)
 PY
 
 # Cross-compile native Windows x86-64 GUI executable `MiniSkydive.exe` (windowless subsystem)
-if command -v go >/dev/null 2>&1; then
-  echo "==> Cross-compiling native Windows x86-64 GUI launcher MiniSkydive.exe ..."
-  (
-    cd "$SCRIPT_DIR/launcher"
-    CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w -H=windowsgui" -o "$PKG/MiniSkydive.exe" ./cmd/launcher
-  )
-fi
+echo "==> Cross-compiling native Windows x86-64 GUI launcher MiniSkydive.exe ..."
+(
+  cd "$SCRIPT_DIR/launcher"
+  CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w -H=windowsgui" -o "$PKG/MiniSkydive.exe" ./cmd/launcher
+)
 
 rm -f "$ZIP_PATH"
 (
