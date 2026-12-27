@@ -1,0 +1,69 @@
+"""Regression tests for Linux Wayland ydotool scroll, hotkeys, exit-code checks, and socket probing."""
+from __future__ import annotations
+
+import asyncio
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from skydive_agent.actions import linux_executor  # noqa: E402
+from skydive_agent.actions.parser import parse_action_line  # noqa: E402
+from skydive_agent.types import ScreenFrame  # noqa: E402
+
+
+def test_wayland_ydotool_scroll_hotkeys_and_error_checking(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(linux_executor, "detect_linux_session_type", lambda env=None: "wayland")
+    recorded: list[list[str]] = []
+    fail_ydotool = {"flag": False}
+
+    def _fake_runner(argv: list[str], _stdin: bytes | None) -> subprocess.CompletedProcess[bytes]:
+        recorded.append(list(argv))
+        if argv[0] == "wtype":
+            return subprocess.CompletedProcess(argv, 1, b"", b"Compositor does not support virtual keyboard")
+        if argv[0] == "ydotool" and fail_ydotool["flag"]:
+            return subprocess.CompletedProcess(argv, 1, b"", b"failed to connect socket")
+        return subprocess.CompletedProcess(argv, 0, b"", b"")
+
+    ex = linux_executor.LinuxExecutor(
+        coord_space="pixel", bounds_provider=lambda: (0, 0, 1920, 1080), runner=_fake_runner
+    )
+    ex._has_tool = lambda name: name in ("ydotool", "wtype", "wl-copy")  # type: ignore[method-assign]
+    frame = ScreenFrame(jpeg_bytes=b"x", width=1920, height=1080, seq=1)
+
+    async def _run() -> None:
+        # 1. Scroll uses `ydotool mousemove -w` (not `ydotool click 0xC2` middle click).
+        r_scroll = await ex.execute(parse_action_line("scroll 500 400 0 3"), frame)  # type: ignore[arg-type]
+        assert r_scroll.ok and ["ydotool", "mousemove", "-w", "--", "-x", "0", "-y", "-3"] in recorded
+        assert ["ydotool", "click", "0xC2"] not in recorded
+        # 2. Hotkeys fall back from failing `wtype` to `ydotool key` with evdev keycodes.
+        assert linux_executor.keys_to_evdev_keycodes(["shift", "plus"]) == [42, 13]
+        r_key = await ex.execute(parse_action_line("press cmd+c"), frame)  # type: ignore[arg-type]
+        assert r_key.ok and ["ydotool", "key", "29:1", "46:1", "46:0", "29:0"] in recorded
+        # 3. Failing ydotool commands raise instead of silently succeeding.
+        fail_ydotool["flag"] = True
+        r_fail = await ex.execute(parse_action_line("click 100 200 left"), frame)  # type: ignore[arg-type]
+        assert not r_fail.ok and "ydotool failed" in (r_fail.error or "")
+
+    asyncio.run(_run())
+
+
+def test_check_linux_permissions_verifies_ydotool_socket(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(linux_executor, "detect_linux_session_type", lambda env=None: "wayland")
+    monkeypatch.setattr(linux_executor, "get_linux_primary_bounds", lambda: (0, 0, 1920, 1080))
+    monkeypatch.setattr(linux_executor.shutil, "which", lambda name: f"/usr/bin/{name}" if name == "ydotool" else None)
+
+    monkeypatch.setattr(linux_executor, "_ydotool_socket_available", lambda env=None: False)
+    perms_down = linux_executor.check_linux_permissions()
+    assert perms_down["ydotool_daemon_running"] is False and perms_down["input_backend"] == "none"
+    assert perms_down["accessibility"] is False
+
+    monkeypatch.setattr(linux_executor, "_ydotool_socket_available", lambda env=None: True)
+    perms_up = linux_executor.check_linux_permissions()
+    assert perms_up["ydotool_daemon_running"] is True and perms_up["input_backend"] == "ydotool"
+    assert perms_up["accessibility"] is True
