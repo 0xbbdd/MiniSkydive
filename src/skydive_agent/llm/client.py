@@ -49,6 +49,28 @@ def _ensure_loopback_no_proxy() -> None:
             os.environ[key] = ",".join(items)
 
 
+def _with_rescue_instruction(messages: list[dict[str, Any]], instruction: str) -> list[dict[str, Any]]:
+    """Append a rescue instruction without creating two consecutive `user` messages.
+
+    Strict chat templates (e.g. Qwen) reject user/user alternation violations with HTTP 400.
+    Reflection prompts always end with a user turn, so the rescue text is merged into it instead.
+    """
+    msgs = list(messages)
+    if msgs and msgs[-1].get("role") == "user":
+        last = dict(msgs[-1])
+        content = last.get("content")
+        if isinstance(content, list):
+            last["content"] = [*content, {"type": "text", "text": instruction}]
+        elif isinstance(content, str) and content:
+            last["content"] = f"{content}\n\n{instruction}"
+        else:
+            last["content"] = instruction
+        msgs[-1] = last
+        return msgs
+    msgs.append({"role": "user", "content": instruction})
+    return msgs
+
+
 @dataclass
 class LLMCallResult:
     content: str
@@ -387,16 +409,12 @@ class UnifiedDualModeLLM:
         reasoning = (msg.get("reasoning_content") or msg.get("reasoning") or "").strip() if isinstance(msg, dict) else ""
         if not content:
             # Reasoning hit reflect_max_tokens inside <think>; rescue strict JSON immediately with thinking disabled.
-            rescue_msgs = list(wire_msgs) + [
-                {
-                    "role": "user",
-                    "content": (
-                        f"[Completed reasoning excerpt]\n{reasoning[-2000:]}\n\n"
-                        "Output ONLY the final valid JSON object with exact keys: "
-                        "task_completed, should_continue, next_action_plan."
-                    ),
-                }
-            ]
+            rescue_instruction = (
+                f"[Completed reasoning excerpt]\n{reasoning[-2000:]}\n\n"
+                "Output ONLY the final valid JSON object with exact keys: "
+                "task_completed, should_continue, next_action_plan."
+            )
+            rescue_msgs = _with_rescue_instruction(wire_msgs, rescue_instruction)
             rescue_payload = self.build_fast_action_payload(rescue_msgs)
             rescue_payload["stream"] = False
             rescue_payload.pop("stream_options", None)
