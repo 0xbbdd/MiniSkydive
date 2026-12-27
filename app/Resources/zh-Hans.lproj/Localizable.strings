@@ -121,6 +121,16 @@
 "Settings…" = "设置…";
 "Shortcuts" = "快捷键";
 "Show / Hide Floating Bar (⌥Space)" = "显示／隐藏悬浮条（⌥Space）";
+"Show / Hide Floating Bar" = "显示／隐藏悬浮条";
+"Toggle Live Voice" = "开启／暂停实时语音";
+"Draw on Screen" = "屏幕标注";
+"Screen ink and captions" = "屏幕标注和字幕";
+"Pause" = "暂停";
+"Resume" = "恢复";
+"voice and screen watching" = "持续语音和屏幕观察";
+"Restore Defaults" = "恢复默认快捷键";
+"Emergency Controls" = "紧急停止控制";
+"Drag to move the floating bar" = "按住拖动悬浮条";
 "Show or hide the Floating Companion Bar" = "显示或隐藏悬浮条";
 "Show virtual AI cursor overlay" = "显示 AI 虚拟光标";
 "Sound" = "声音";

@@ -241,6 +241,8 @@ cp .env.example .env.local
 
 ## Shortcuts &amp; Commands
 
+On macOS, use **Settings → Shortcuts** to rebind the default voice, floating bar, and drawing shortcuts. Drag the dotted handle at the left of the floating bar to move it. The app restores its position when opened again.
+
 | Shortcut | Action | Command | Purpose |
 | :--- | :--- | :--- | :--- |
 | `Esc` | Clear screen ink and exit Draw mode, or stop the current task | `./start_app.sh` | Launch agent &amp; menu bar app |

@@ -15,6 +15,7 @@ final class MiniSkydiveViewModel: ObservableObject {
     private let llmKeyAccount = "vision_llm_api_key"
     private let asrKeyAccount = "remote_asr_api_key"
     private let ttsKeyAccount = "remote_tts_api_key"
+    private static let shortcutsKey = "ms.globalShortcuts"
 
     let brainLauncher = BrainLauncher()
     let session: SkydiveSessionClient
@@ -36,6 +37,7 @@ final class MiniSkydiveViewModel: ObservableObject {
     @Published var activeTask: TaskRecord? = nil
 
     // Persisted configuration
+    @Published private(set) var shortcuts: [GlobalHotkeyAction: GlobalShortcut] = [:]
     @Published var brainWSURL: String {
         didSet { defaults.set(brainWSURL, forKey: "ms.brainWSURL") }
     }
@@ -169,6 +171,10 @@ final class MiniSkydiveViewModel: ObservableObject {
         let url = URL(string: savedWS) ?? URL(string: MiniSkydiveConstants.defaultBrainWSURL)!
         self.session = SkydiveSessionClient(wsURL: url)
         self.session.delegate = self
+        if let data = defaults.data(forKey: Self.shortcutsKey),
+           let saved = try? JSONDecoder().decode([GlobalHotkeyAction: GlobalShortcut].self, from: data) {
+            shortcuts = saved
+        }
 
         overlay.model.routeRepliesToCaptions = routeRepliesToCaptions
         overlay.virtualCursorEnabled = virtualCursorEnabled
@@ -197,7 +203,7 @@ final class MiniSkydiveViewModel: ObservableObject {
     func startApp() {
         overlay.install()
         overlay.setVisibleToCapture(letModelSeeOwnWindow)
-        hotkeys.start()
+        hotkeys.start(shortcuts: shortcuts)
         refreshPermissions()
         proactivelyRequestMicIfNeeded()
         proactivelyRequestAccessibilityIfNeeded()
@@ -744,6 +750,21 @@ final class MiniSkydiveViewModel: ObservableObject {
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(anchor)") {
             NSWorkspace.shared.open(url)
         }
+    }
+
+    func shortcut(for action: GlobalHotkeyAction) -> GlobalShortcut {
+        shortcuts[action] ?? action.defaultShortcut
+    }
+
+    func applyShortcuts(_ updated: [GlobalHotkeyAction: GlobalShortcut]) -> Bool {
+        guard hotkeys.applyShortcuts(updated) else { return false }
+        if shortcuts != updated {
+            shortcuts = updated
+            if let data = try? JSONEncoder().encode(updated) {
+                defaults.set(data, forKey: Self.shortcutsKey)
+            }
+        }
+        return true
     }
 
     private func wireHotkeys() {

@@ -23,6 +23,9 @@ struct SettingsWindowView: View {
     }
 
     @State private var selectedTab: SectionTab? = .api
+    @State private var recordingShortcut: GlobalHotkeyAction?
+    @State private var shortcutMonitor: Any?
+    @State private var shortcutError: String?
 
     var body: some View {
         NavigationSplitView {
@@ -325,13 +328,76 @@ struct SettingsWindowView: View {
     private var shortcutsTab: some View {
         Form {
             Section("Global Shortcuts") {
-                shortcutRow("⌃Space", "Mute / resume 7×24 live voice listening")
-                shortcutRow("⌥Space", "Show or hide the Floating Companion Bar")
-                shortcutRow("⌥D", "Toggle interactive Metal screen drawing mode")
+                editableShortcut(.toggleVoice, "Pause or resume voice and screen watching")
+                editableShortcut(.toggleBar, "Show or hide the Floating Companion Bar")
+                editableShortcut(.toggleDraw, "Toggle screen drawing mode")
+                if let shortcutError {
+                    Text(shortcutError).font(.callout).foregroundStyle(.red)
+                }
+                Button("Restore Defaults") {
+                    shortcutError = vm.applyShortcuts([:]) ? nil : "A default shortcut is already in use."
+                }
+                .disabled(recordingShortcut != nil || vm.shortcuts.isEmpty)
+            }
+            Section("Emergency Controls") {
                 shortcutRow("Esc", "Clear screen ink / stop the current task")
                 shortcutRow("Esc × 2", "Pause 7×24 voice & screen watch immediately")
             }
         }
+        .onDisappear { finishRecording() }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in
+            finishRecording()
+        }
+    }
+
+    private func editableShortcut(_ action: GlobalHotkeyAction, _ title: String) -> some View {
+        LabeledContent(title) {
+            Button(recordingShortcut == action ? "Press shortcut…" : vm.shortcut(for: action).displayName) {
+                if recordingShortcut == action {
+                    finishRecording()
+                } else {
+                    startRecording(action)
+                }
+            }
+            .accessibilityLabel("\(title): \(recordingShortcut == action ? "press shortcut" : vm.shortcut(for: action).displayName)")
+            .help("Press a combination with Control, Option, or Command. Esc cancels recording.")
+        }
+    }
+
+    private func startRecording(_ action: GlobalHotkeyAction) {
+        finishRecording()
+        vm.hotkeys.beginRecording()
+        recordingShortcut = action
+        shortcutError = nil
+        shortcutMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            if event.keyCode == MiniSkydiveConstants.escapeKeyCode {
+                finishRecording()
+            } else if let shortcut = GlobalShortcut(event: event) {
+                finishRecording(shortcut)
+            } else if !event.isARepeat {
+                shortcutError = "Press a key together with Control, Option, or Command."
+            }
+            return nil
+        }
+        if shortcutMonitor == nil { finishRecording() }
+    }
+
+    private func finishRecording(_ shortcut: GlobalShortcut? = nil) {
+        guard let action = recordingShortcut else { return }
+        if let shortcutMonitor { NSEvent.removeMonitor(shortcutMonitor) }
+        shortcutMonitor = nil
+        recordingShortcut = nil
+        shortcutError = nil
+
+        var updated = vm.shortcuts
+        if let shortcut {
+            if GlobalHotkeyAction.allCases.contains(where: { $0 != action && vm.shortcut(for: $0).matches(shortcut) }) {
+                shortcutError = "This shortcut is assigned to another MiniSkydive action."
+            } else {
+                updated[action] = action.defaultShortcut.matches(shortcut) ? nil : shortcut
+            }
+        }
+        if !vm.applyShortcuts(updated) { shortcutError = "This shortcut is unavailable or already in use." }
     }
 
     private func shortcutRow(_ keys: String, _ desc: LocalizedStringKey) -> some View {

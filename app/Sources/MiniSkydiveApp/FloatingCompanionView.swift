@@ -82,6 +82,7 @@ struct FloatingCompanionView: View {
     var openSettings: () -> Void
     var openHistory: () -> Void
     var onHeightChange: (CGFloat) -> Void
+    var onMove: (CGPoint) -> Void
 
     @FocusState private var inputFocused: Bool
     @State private var drawer: DrawerKind = .none
@@ -180,6 +181,9 @@ struct FloatingCompanionView: View {
         let hasText = !vm.draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
 
         return HStack(spacing: 10) {
+            FloatingBarDragHandle(onMove: onMove)
+                .frame(width: 24, height: 40)
+
             // Left: Live Voice & Vision toggle pill with animated sine waveform
             Button {
                 if vm.liveEnabled {
@@ -218,7 +222,7 @@ struct FloatingCompanionView: View {
                 .clipShape(Capsule())
             }
             .buttonStyle(.plain)
-            .help(vm.liveEnabled ? String(localized: "Click to pause 24/7 voice & vision (⌃Space)") : String(localized: "Click to start 24/7 voice & vision (⌃Space)"))
+            .help("\(vm.liveEnabled ? String(localized: "Pause") : String(localized: "Resume")) \(String(localized: "voice and screen watching")) (\(vm.shortcut(for: .toggleVoice).displayName))")
 
             // Center: Direct inline prompt input
             TextField(info.busy ? String(localized: "Ask MiniSkydive…") : String(localized: "Ask MiniSkydive, or just speak…"), text: $vm.draftText)
@@ -275,7 +279,7 @@ struct FloatingCompanionView: View {
                 barIconButton(
                     "paintbrush.pointed",
                     active: drawer == .ink || vm.overlay.model.drawModeActive || vm.overlay.model.hasActiveInk,
-                    help: String(localized: "Screen ink and captions (⌥D to draw)")
+                    help: "\(String(localized: "Screen ink and captions")) (\(vm.shortcut(for: .toggleDraw).displayName))"
                 ) {
                     drawer = (drawer == .ink) ? .none : .ink
                 }
@@ -494,7 +498,7 @@ struct FloatingCompanionView: View {
     private var inkDrawerCard: some View {
         VStack(spacing: 10) {
             HStack(spacing: 12) {
-                Toggle("Draw on Screen (⌥D)", isOn: Binding(
+                Toggle("Draw on Screen (\(vm.shortcut(for: .toggleDraw).displayName))", isOn: Binding(
                     get: { vm.overlay.model.drawModeActive },
                     set: { vm.overlay.setDrawMode($0) }
                 ))
@@ -766,7 +770,7 @@ struct FloatingCompanionView: View {
             }
 
             HStack(spacing: 12) {
-                Text("⌃Space Voice · ⌥Space Show/Hide Bar · Esc×2 Pause")
+                Text("\(vm.shortcut(for: .toggleVoice).displayName) Voice · \(vm.shortcut(for: .toggleBar).displayName) Show/Hide Bar · Esc×2 Pause")
                     .font(.system(size: 10, design: .monospaced))
                     .foregroundStyle(.secondary)
                 Spacer()
