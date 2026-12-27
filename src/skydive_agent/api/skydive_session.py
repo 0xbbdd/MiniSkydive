@@ -38,7 +38,7 @@ from ..actions.executor import (
 )
 from ..actions.parser import match_instant_clear, match_instant_partial_prep
 from ..agent.runtime import SkyDiveRuntime, _OVERLAY_VERBS
-from ..context.history_store import HistoryStore
+from ..context.history_store import HistoryStore, frame_retention_from_config
 from ..llm.realtime_bridge import RealtimeSessionBridge, resolve_realtime_provider
 from ..types import ActionCommand, ActionResult, EngineEvent, ScreenFrame
 
@@ -640,6 +640,7 @@ class SkydiveAppSession:
                 cfg.context.runs_dir,
                 session_id=memory_id,
                 include_legacy_sessions=cfg.context.persistent_desktop_memory,
+                frame_retention=frame_retention_from_config(cfg.context),
             ),
             frame_provider=self._provide_latest_frame,
             fresh_frame_provider=self._capture_fresh_frame,

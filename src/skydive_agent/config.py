@@ -111,6 +111,11 @@ class ContextConfig:
     persistent_desktop_memory: bool = True
     desktop_memory_id: str = "desktop"
     restore_recent_memory: bool = True
+    # Bounded on-disk screenshot retention for 7x24 sessions (`frames/`); 0 disables a dimension.
+    frame_retention_max_files: int = 4000
+    frame_retention_max_bytes: int = 1073741824  # 1 GiB
+    frame_retention_max_age_hours: float = 0.0  # 0 = no age-based expiry
+    frame_retention_min_keep: int = 64  # newest frames always retained
 
 
 @dataclass

@@ -41,6 +41,13 @@ compact_evicted_summary = true
 prefill_on_rollover = true
 image_token_estimate = 900
 runs_dir = "runs"
+# Bounded on-disk screenshot retention for 7x24 sessions (`runs/<session>/frames/`).
+# Oldest frames are pruned once any limit is exceeded; the newest `min_keep` frames are always kept.
+# Set a limit to 0 to disable that dimension (e.g. max_age_hours = 0 disables age-based expiry).
+frame_retention_max_files = 4000
+frame_retention_max_bytes = 1073741824  # 1 GiB
+frame_retention_max_age_hours = 0.0
+frame_retention_min_keep = 64
 
 [vad]
 # Runs locally on CPU via Silero ONNX (no GPU needed); only detected speech WAV is sent to ASR
