@@ -540,3 +540,23 @@ def test_glass_text_shadow_is_local_and_does_not_wrap():
     assert alpha.getpixel((25, 17)) == 255
     assert alpha.getpixel((25, 32)) > alpha.getpixel((25, 9)) > 0
     assert alpha.getpixel((18, 17)) == 0
+
+
+def test_excluded_tk_owner_without_glass_survives_remap(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    user, win = Mock(), Mock()
+    monkeypatch.setattr(ui_glass.sys, "platform", "win32")
+    monkeypatch.setattr(ui_glass.ct, "windll", SimpleNamespace(user32=user), raising=False)
+    monkeypatch.setattr(ui_glass, "_enabled", lambda: False)
+    win.winfo_id.return_value = 100
+    user.GetParent.side_effect = [101, 102]
+    ui_glass.attach(win, 26, 24, .7, exclude=True)
+    win.bind.assert_called_once_with("<Map>", win.bind.call_args.args[1], add="+")
+    on_map = win.bind.call_args.args[1]
+    on_map(SimpleNamespace(widget=object()))
+    on_map(SimpleNamespace(widget=win))
+    calls = user.SetWindowDisplayAffinity.call_args_list
+    assert [(c.args[0].value, c.args[1]) for c in calls] == [(101, 0x11), (102, 0x11)]
+    user.SetWindowLongW.assert_not_called()

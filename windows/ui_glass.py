@@ -546,8 +546,29 @@ def tint(win, fill, *, clear=False, opacity=None):
         win.glass_sync()
 
 
+def _exclude_tk_window(win):
+    """Keep the interactive Tk owner out of captures even without glass."""
+    def apply(event=None):
+        if event is not None and event.widget is not win:
+            return
+        try:
+            user = ct.windll.user32
+            child = win.winfo_id()
+            owner = user.GetParent(P(child)) or child
+            # WDA_EXCLUDEFROMCAPTURE leaves normal input and focus intact.
+            user.SetWindowDisplayAffinity(P(owner), 0x11)
+        except (AttributeError, OSError):
+            pass  # Best effort on systems without display affinity.
+
+    win.bind("<Map>", apply, add="+")
+    if win.winfo_ismapped():
+        apply()
+
+
 def attach(win, radius, pad, opacity, *, framed=False, exclude=False, fill=None, clear=False):
     """Keep the native glass and optional ink layer in step with a Tk window."""
+    if exclude and sys.platform == "win32":
+        _exclude_tk_window(win)
     if not _enabled():
         return
     if not hasattr(_local, "engine"):

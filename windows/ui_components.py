@@ -328,7 +328,7 @@ class RichWindowsUIMixin:
             root.wm_attributes("-transparentcolor", KEY_COLOR)
         root.geometry(f"{self._bar_w}x{self._bar_h}+{self._bar_xy[0]}+{self._bar_xy[1]}")
         ui_glass.attach(root, self._bar_h / 2, sp(24), self._bar_opacity,
-                        fill=self.p["bar_bg"], clear=self._clear_glass)
+                        exclude=True, fill=self.p["bar_bg"], clear=self._clear_glass)
         self.bar_canvas = tk.Canvas(root, highlightthickness=0, bd=0, bg=KEY_COLOR)
         self.bar_canvas.pack(fill="both", expand=True)
         self.bar_canvas.bind("<ButtonPress-1>", self._on_drag_start)
