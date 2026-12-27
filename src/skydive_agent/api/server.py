@@ -38,6 +38,7 @@ from ..agent.runtime import SkyDiveRuntime
 from ..audio.asr import (
     REMOTE_ASR_PRESETS,
     ensure_local_asr_profile_model,
+    is_local_asr_profile_installed,
     list_asr_model_profiles,
     normalize_local_asr_profile,
 )

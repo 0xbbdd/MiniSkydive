@@ -575,7 +575,7 @@ def test_asr_models_api_endpoints_and_qwen3_preset(tmp_path, monkeypatch):
         assert rt.cfg.asr.endpoint == "http://127.0.0.1:8001/v1/audio/transcriptions"
         assert rt.cfg.asr.model == "Qwen/Qwen3-ASR-1.7B"
 
-        # 2) Switch back to installed local `paraformer-zh` profile synchronously
+        # 2) Switch back to installed local `paraformer-zh` profile synchronously and asynchronously
         res_local = client.post(
             "/v1/asr/models/select",
             json={"profile": "paraformer-zh", "download_async": False},
@@ -583,6 +583,13 @@ def test_asr_models_api_endpoints_and_qwen3_preset(tmp_path, monkeypatch):
         assert res_local["ok"] is True
         assert rt.cfg.asr.mode == "local"
         assert rt.cfg.asr.local_profile == "paraformer-zh"
+
+        res_async = client.post(
+            "/v1/asr/models/select",
+            json={"profile": "sensevoice-small", "download_async": True},
+        ).json()
+        assert res_async["ok"] is True
+        assert res_async["active_local_profile"] == "sensevoice-small"
 
 
 def test_windows_and_linux_modern_capsule_tts_toggle_and_card_settings(tmp_path, monkeypatch):
