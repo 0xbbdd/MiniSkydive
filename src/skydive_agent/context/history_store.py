@@ -107,6 +107,125 @@ def _parse_relative_seconds(tok: str) -> float | None:
     return val
 
 
+def _parse_clock_time(raw: str) -> tuple[int, int, int, int] | None:
+    """Return `(hour, minute, second, microsecond)` for a clock-only string like `23:55:00`, else None."""
+    s = raw.strip()
+    if not _TIME_ONLY_RE.match(s):
+        return None
+    parts = s.split(":")
+    try:
+        hour, minute = int(parts[0]), int(parts[1])
+        second, micro = 0, 0
+        if len(parts) == 3:
+            if "." in parts[2]:
+                sec_s, frac = parts[2].split(".", 1)
+                second = int(sec_s)
+                micro = int(frac.ljust(6, "0")[:6])
+            else:
+                second = int(parts[2])
+    except ValueError:
+        return None
+    if not (0 <= hour <= 23 and 0 <= minute <= 59 and 0 <= second <= 59):
+        return None
+    return hour, minute, second, micro
+
+
+def _at_clock(day: Any, clock: tuple[int, int, int, int]) -> datetime:
+    hour, minute, second, micro = clock
+    return datetime(day.year, day.month, day.day, hour, minute, second, micro)
+
+
+def _expand_end_time(raw: str, end_dt: datetime) -> datetime:
+    """Match the historical end-of-range padding (`08:26` -> :59.999999, date-only -> 23:59:59.999999)."""
+    s = raw.strip()
+    if "." in s:
+        return end_dt
+    if _DATE_ONLY_RE.match(s):
+        return end_dt + timedelta(hours=23, minutes=59, seconds=59, microseconds=999999)
+    if len(s.split(":")) == 2:
+        return end_dt + timedelta(seconds=59, microseconds=999999)
+    return end_dt + timedelta(microseconds=999999)
+
+
+def _resolve_time_window(
+    entries: list[tuple[datetime, list[str], Path]],
+    start: str | None,
+    end: str | None,
+    last_seconds: float | None,
+) -> tuple[datetime, datetime]:
+    """Resolve a recall window against the recorded timeline (handles clock-only ranges across midnight).
+
+    A 7x24 session spans dates, so `recall_history 23:55:00 23:59:00` issued after midnight must map to
+    the most recent day that actually contains matching entries, and `23:50-00:10` must be allowed to
+    cross midnight instead of collapsing into an almost-full-day range.
+    """
+    first_dt, last_dt = entries[0][0], entries[-1][0]
+    if last_seconds is not None and last_seconds > 0:
+        return last_dt - timedelta(seconds=last_seconds), last_dt
+    if not start and not end:
+        return first_dt, last_dt
+
+    ref_date = last_dt.date()
+    start_clock = _parse_clock_time(start) if start else None
+    end_clock = _parse_clock_time(end) if end else None
+
+    if start_clock is not None and end_clock is not None:
+        # Anchor on every recorded day (and the day before it, for ranges crossing midnight) so a
+        # week-long session still finds the most recent matching occurrence, not just the last 2-3 days.
+        anchor_days = {dt.date() for dt, _, _ in entries}
+        anchor_days |= {day - timedelta(days=1) for day in list(anchor_days)}
+        anchor_days.add(ref_date)
+        anchor_days.add(ref_date - timedelta(days=1))
+        candidates: list[tuple[datetime, datetime]] = []
+        for anchor in sorted(anchor_days, reverse=True):
+            if start_clock <= end_clock:
+                s_dt = _at_clock(anchor, start_clock)
+                e_dt = _expand_end_time(end or "", _at_clock(anchor, end_clock))
+            else:  # crosses midnight, e.g. 23:50 -> 00:10
+                s_dt = _at_clock(anchor, start_clock)
+                e_dt = _expand_end_time(end or "", _at_clock(anchor + timedelta(days=1), end_clock))
+            candidates.append((s_dt, e_dt))
+        for s_dt, e_dt in candidates:  # most recent anchor first
+            if any(s_dt <= dt <= e_dt for dt, _, _ in entries):
+                return s_dt, e_dt
+        past = [(s_dt, e_dt) for s_dt, e_dt in candidates if s_dt <= last_dt]
+        if past:
+            return max(past, key=lambda pair: pair[0])
+        return candidates[0]
+
+    start_dt = None if start_clock is not None else (_parse_ts_str(start, default_date=ref_date) if start else None)
+    end_dt = None if end_clock is not None else (_parse_ts_str(end, default_date=ref_date) if end else None)
+    if end_dt is not None and end:
+        end_dt = _expand_end_time(end, end_dt)
+
+    if start_clock is not None:
+        # Clock-only start: take the latest occurrence at or before the resolved end.
+        if end_dt is None:
+            end_dt = last_dt
+        s_dt = _at_clock(end_dt.date(), start_clock)
+        if s_dt > end_dt:
+            s_dt -= timedelta(days=1)
+        return s_dt, end_dt
+    if end_clock is not None:
+        # Clock-only end: take the earliest occurrence at or after the resolved start.
+        if start_dt is None:
+            start_dt = first_dt
+            e_dt = _at_clock(last_dt.date(), end_clock)
+        else:
+            e_dt = _at_clock(start_dt.date(), end_clock)
+        if e_dt < start_dt:
+            e_dt += timedelta(days=1)
+        return start_dt, _expand_end_time(end or "", e_dt)
+
+    if start_dt is not None and end_dt is None:
+        end_dt = last_dt
+    if start_dt is None and end_dt is None:
+        start_dt, end_dt = first_dt, last_dt
+    if start_dt > end_dt:
+        start_dt, end_dt = end_dt, start_dt
+    return start_dt, end_dt
+
+
 def _sample_evenly(items: list[ScreenFrame], max_items: int) -> list[ScreenFrame]:
     if max_items <= 0 or len(items) <= max_items:
         return items[: max(0, max_items)]
@@ -705,34 +824,7 @@ class HistoryStore:
                 in_window = []
             range_desc = f"frame seq {range_start}..{range_end}"
         else:
-            ref_date = entries[-1][0]
-            start_dt = None
-            end_dt = None
-
-            if last_seconds is not None and last_seconds > 0:
-                end_dt = entries[-1][0]
-                start_dt = end_dt - timedelta(seconds=last_seconds)
-            else:
-                if start:
-                    start_dt = _parse_ts_str(start, default_date=ref_date)
-                if end:
-                    end_dt = _parse_ts_str(end, default_date=ref_date)
-                    if end_dt is not None and "." not in end:
-                        if _DATE_ONLY_RE.match(end.strip()):
-                            end_dt = end_dt + timedelta(hours=23, minutes=59, seconds=59, microseconds=999999)
-                        elif len(end.strip().split(":")) == 2:
-                            end_dt = end_dt + timedelta(seconds=59, microseconds=999999)
-                        else:
-                            end_dt = end_dt + timedelta(microseconds=999999)
-                if start_dt is not None and end_dt is None:
-                    end_dt = entries[-1][0]
-                if start_dt is None and end_dt is None:
-                    start_dt = entries[0][0]
-                    end_dt = entries[-1][0]
-                if start_dt is not None and end_dt is not None and start_dt > end_dt:
-                    start_dt, end_dt = end_dt, start_dt
-
-            assert start_dt is not None and end_dt is not None
+            start_dt, end_dt = _resolve_time_window(entries, start, end, last_seconds)
             in_window = [(dt, block, o) for dt, block, o in entries if start_dt <= dt <= end_dt]
 
         kw = keyword.strip().lower()
