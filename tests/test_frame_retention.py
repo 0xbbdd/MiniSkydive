@@ -16,7 +16,7 @@ from skydive_agent.types import ScreenFrame
 
 def _frame(seq: int, payload: bytes | None = None) -> ScreenFrame:
     body = payload if payload is not None else f"jpeg-{seq:04d}".encode()
-    return ScreenFrame(jpeg_bytes=body, width=64, height=48, seq=seq, ts=1000.0 + seq, mime_type="image/jpeg")
+    return ScreenFrame(jpeg_bytes=body, width=64, height=48, seq=seq, ts=1_700_000_000.0 + seq, mime_type="image/jpeg")
 
 
 def _frame_names(store: HistoryStore) -> list[str]:
@@ -144,8 +144,8 @@ def test_recall_window_degrades_gracefully_after_frames_are_pruned(tmp_path: Pat
     store = HistoryStore(tmp_path, session_id="recall-after-prune", frame_retention=policy)
     for seq in range(1, 7):
         store.save_frame(_frame(seq), label="watch")
-        store.log_user_input(f"goal {seq}", source="text", ts=1000.0 + seq)
-    store.log_user_input("final goal", source="text", ts=1000.0 + 7)
+        store.log_user_input(f"goal {seq}", source="text", ts=1_700_000_000.0 + seq)
+    store.log_user_input("final goal", source="text", ts=1_700_000_000.0 + 7)
 
     names = _frame_names(store)
     assert len(names) == 2  # pruned down to low-water mark of 3

@@ -959,12 +959,16 @@ class HistoryStore:
             return None
         raw = fpath.read_bytes()
         mime = "image/png" if fpath.suffix.lower() == ".png" else "image/jpeg"
+        try:
+            ts_val = dt.timestamp()
+        except (OSError, OverflowError, ValueError):
+            ts_val = 0.0
         return ScreenFrame(
             jpeg_bytes=raw,
             width=w,
             height=h,
             seq=seq,
-            ts=dt.timestamp(),
+            ts=ts_val,
             mime_type=mime,
             saved_path=str(fpath),
         )
