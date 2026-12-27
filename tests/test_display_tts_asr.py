@@ -627,11 +627,11 @@ def test_windows_and_linux_modern_capsule_tts_toggle_and_card_settings(tmp_path,
         # entries[0] = floating bar entry; entries[1] = url_e; entries[2] = mod_e; entries[3] = key_e;
         # entries[4] = asr_url_e; entries[5] = asr_mod_e; entries[6] = asr_key_e; entries[7] = tts_url_e; ...
         assert tk_rec.entries[1].get() == "", f"Unexpected hardcoded default URL: {tk_rec.entries[1].get()!r}"
-        tk_rec.entries[1].insert(0, "http://127.0.0.1:18102/v1")
+        tk_rec.entries[1].insert(0, "https://api.example.com/v1")
         tk_rec.entries[2].insert(0, "Qwen4-35B-A3B")
-        tk_rec.entries[4].insert(0, "http://127.0.0.1:8001/v1/audio/transcriptions")
+        tk_rec.entries[4].insert(0, "https://asr.example.com/v1/audio/transcriptions")
         tk_rec.entries[5].insert(0, "Qwen/Qwen3-ASR-1.7B")
-        tk_rec.entries[7].insert(0, "http://127.0.0.1:9001/v1/audio/speech")
+        tk_rec.entries[7].insert(0, "https://tts.example.com/v1/audio/speech")
         tk_rec.entries[8].insert(0, "cosyvoice-v2")
         tk_rec.entries[9].insert(0, "zh-female")
 
@@ -647,14 +647,14 @@ def test_windows_and_linux_modern_capsule_tts_toggle_and_card_settings(tmp_path,
                 rb.kw["variable"].set(rb.kw["value"])
 
         tk_rec.buttons_by_text["Save & Apply"].kw["command"]()
-        assert pushed["payload"]["url"] == "http://127.0.0.1:18102/v1"
+        assert pushed["payload"]["url"] == "https://api.example.com/v1"
         assert pushed["payload"]["model"] == "Qwen4-35B-A3B"
         assert pushed["payload"]["display_target"] == "2"
         assert pushed["payload"]["asr"]["mode"] == "http"
-        assert pushed["payload"]["asr"]["endpoint"] == "http://127.0.0.1:8001/v1/audio/transcriptions"
+        assert pushed["payload"]["asr"]["endpoint"] == "https://asr.example.com/v1/audio/transcriptions"
         assert pushed["payload"]["asr"]["model"] == "Qwen/Qwen3-ASR-1.7B"
         assert pushed["payload"]["tts"]["mode"] == "http"
-        assert pushed["payload"]["tts"]["endpoint"] == "http://127.0.0.1:9001/v1/audio/speech"
+        assert pushed["payload"]["tts"]["endpoint"] == "https://tts.example.com/v1/audio/speech"
         assert pushed["payload"]["tts"]["voice"] == "zh-female"
 
         # Background thread `_hydrate_saved_settings_to_backend()` must NEVER call `root.after` off the main thread!
@@ -685,4 +685,71 @@ def test_windows_and_linux_modern_capsule_tts_toggle_and_card_settings(tmp_path,
         assert lc.tts_btn.get() == "♪ TTS"
     finally:
         lc._quit_app()
+
+
+def test_audit_regressions_display_bounds_windows_adapter_and_asr_sibling_dirs(tmp_path, monkeypatch):
+    """Regression coverage for subagent audit findings:
+    1. ScreenFrame.display_bounds & display_id survive HistoryStore.save_frame and SkyDiveRuntime._downscale_frame.
+    2. resolve_windows_display('2') selects Display 2 even when Display 1 has adapter '\\\\.\\DISPLAY2'.
+    3. resolve_local_asr_profile_dir('paraformer-zh', configured='.../models/sensevoice') resolves sibling dir.
+    4. Windows UI has zero hardcoded localhost URL in DIALECTS['deepseek'] and zero latest_sent_frame NameError.
+    """
+    from skydive_agent.actions import windows_executor as win_exec_mod
+    from skydive_agent.audio.asr import resolve_local_asr_profile_dir, resolve_sensevoice_dir
+    from skydive_agent.types import ScreenFrame
+
+    buf = io.BytesIO()
+    Image.new("RGB", (1600, 900), (20, 40, 60)).save(buf, format="JPEG", quality=75)
+
+    # 1) ScreenFrame display_bounds & display_id preservation
+    hist = HistoryStore(tmp_path / "hist_bounds", session_id="hb")
+    orig = ScreenFrame(
+        jpeg_bytes=buf.getvalue(),
+        width=1600,
+        height=900,
+        seq=7,
+        display_bounds=(-1920, 0, 1920, 1080),
+        display_id="2",
+    )
+    saved = hist.save_frame(orig, label="initial")
+    assert saved.display_bounds == (-1920, 0, 1920, 1080)
+    assert saved.display_id == "2"
+    down = SkyDiveRuntime._downscale_frame(saved, 800)
+    assert down.display_bounds == (-1920, 0, 1920, 1080)
+    assert down.display_id == "2"
+
+    # 2) Windows adapter `\\.\DISPLAY2` on Primary Display 1 must NOT hijack `resolve_windows_display("2")`
+    monkeypatch.setattr(
+        win_exec_mod,
+        "list_windows_displays",
+        lambda: [
+            {"id": "1", "index": 1, "left": 0, "top": 0, "width": 2560, "height": 1440, "primary": True, "active": True, "device": r"\\.\DISPLAY2"},
+            {"id": "2", "index": 2, "left": -1920, "top": 0, "width": 1920, "height": 1080, "primary": False, "active": False, "device": r"\\.\DISPLAY1"},
+        ],
+    )
+    d2 = win_exec_mod.resolve_windows_display("2")
+    assert d2["index"] == 2 and d2["left"] == -1920
+
+    # 3) Sibling ASR profile directory isolation when `configured` points at `.../models/sensevoice`
+    sv_dir = tmp_path / "models" / "sensevoice"
+    sv_dir.mkdir(parents=True)
+    (sv_dir / "tokens.txt").write_bytes(b"sv")
+    (sv_dir / "model.int8.onnx").write_bytes(b"sv_onnx")
+    monkeypatch.delenv("SKYDIVE_LOCAL_ASR_DIR", raising=False)
+    pf_dir = resolve_local_asr_profile_dir("paraformer-zh", configured=str(sv_dir))
+    wh_dir = resolve_local_asr_profile_dir("whisper-small", configured=str(sv_dir))
+    assert pf_dir == tmp_path / "models" / "paraformer-zh"
+    assert wh_dir == tmp_path / "models" / "whisper-small"
+    assert resolve_sensevoice_dir(str(tmp_path / "models")) == sv_dir
+
+    # 4) Windows rich UI DIALECTS['deepseek'] has empty default URL and no `latest_sent_frame` reference
+    repo_root = Path(__file__).resolve().parents[1]
+    if str(repo_root) not in sys.path:
+        sys.path.insert(0, str(repo_root))
+    import windows.ui_components as ui_comp
+
+    assert ui_comp.DIALECTS["deepseek"] == ("", "")
+    win_src = (repo_root / "windows" / "miniskydive_win.py").read_text(encoding="utf-8")
+    assert "latest_sent_frame" not in win_src
+
 

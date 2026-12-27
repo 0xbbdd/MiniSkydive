@@ -113,6 +113,7 @@ class LocalDesktopTTSPlayer:
         self._temp_file: Path | None = None
         self._speaking = False
         self._generation = 0
+        self._used_spd_say = False
 
     @property
     def is_speaking(self) -> bool:
@@ -131,6 +132,8 @@ class LocalDesktopTTSPlayer:
             self._speaking = False
             tmp = self._temp_file
             self._temp_file = None
+            cancel_spd = self._used_spd_say
+            self._used_spd_say = False
 
         if sys.platform == "win32":
             try:
@@ -149,6 +152,19 @@ class LocalDesktopTTSPlayer:
                     proc.kill()
                 except Exception:
                     pass
+
+        if cancel_spd and shutil.which("spd-say"):
+            try:
+                subprocess.run(
+                    ["spd-say", "--cancel"],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=0.3,
+                    check=False,
+                )
+            except Exception:
+                pass
 
         if tmp is not None:
             tmp.unlink(missing_ok=True)
@@ -182,6 +198,7 @@ class LocalDesktopTTSPlayer:
             gen = self._generation
             self._proc = proc
             self._speaking = True
+            self._used_spd_say = bool(cmd and os.path.basename(cmd[0]) == "spd-say")
 
         def _watch() -> None:
             try:
@@ -219,13 +236,45 @@ class LocalDesktopTTSPlayer:
 
         if sys.platform == "win32" and suffix == ".wav":
             try:
+                import wave as _wave
                 import winsound  # type: ignore[import-not-found]
+
+                dur_s = 2.0
+                try:
+                    with _wave.open(io.BytesIO(audio_bytes), "rb") as wf:
+                        fr = max(1, wf.getframerate())
+                        dur_s = max(0.15, min(30.0, wf.getnframes() / float(fr)))
+                except Exception:
+                    pass
 
                 with self._lock:
                     self._generation += 1
+                    gen = self._generation
                     self._temp_file = tmp_path
                     self._speaking = True
                 winsound.PlaySound(str(tmp_path), winsound.SND_FILENAME | winsound.SND_ASYNC)
+
+                def _watch_win_wav() -> None:
+                    deadline = time.monotonic() + dur_s + 0.08
+                    while time.monotonic() < deadline:
+                        with self._lock:
+                            if self._generation != gen:
+                                return
+                        time.sleep(0.05)
+                    tmp_path.unlink(missing_ok=True)
+                    notify = False
+                    with self._lock:
+                        if self._generation == gen:
+                            self._temp_file = None
+                            self._speaking = False
+                            notify = True
+                    if notify and callable(on_done):
+                        try:
+                            on_done()
+                        except Exception:
+                            pass
+
+                threading.Thread(target=_watch_win_wav, daemon=True).start()
                 return True
             except Exception:
                 pass

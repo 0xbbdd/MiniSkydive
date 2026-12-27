@@ -6,10 +6,11 @@ struct FloatingBarDragHandle: NSViewRepresentable {
 
     func makeNSView(context: Context) -> Handle {
         let handle = Handle()
-        handle.toolTip = "Drag to move the floating bar"
+        let tip = String(localized: "Drag to move the floating bar")
+        handle.toolTip = tip
         handle.setAccessibilityElement(true)
         handle.setAccessibilityRole(.handle)
-        handle.setAccessibilityLabel("Drag to move the floating bar")
+        handle.setAccessibilityLabel(tip)
         handle.onMove = onMove
         return handle
     }

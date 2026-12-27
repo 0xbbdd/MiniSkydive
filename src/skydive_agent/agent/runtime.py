@@ -223,6 +223,8 @@ class SkyDiveRuntime:
                     seq=frame.seq,
                     ts=frame.ts,
                     mime_type="image/jpeg",
+                    display_bounds=frame.display_bounds,
+                    display_id=frame.display_id,
                 ), pt
         except Exception:
             return frame, pt
@@ -248,6 +250,8 @@ class SkyDiveRuntime:
                     seq=frame.seq,
                     ts=frame.ts,
                     mime_type="image/jpeg",
+                    display_bounds=frame.display_bounds,
+                    display_id=frame.display_id,
                 )
         except Exception:
             return frame
@@ -317,13 +321,17 @@ class SkyDiveRuntime:
             return DryRunExecutor()
         target = self._resolved_target()
         if target == "macos":
-            return MacOSExecutor(coord_space=self.cfg.agent.coord_space)
+            return MacOSExecutor(
+                coord_space=self.cfg.agent.coord_space,
+                display_target=self.cfg.agent.display_target,
+            )
         return make_platform_executor(
             target=target,
             dry_run=False,
             coord_space=self.cfg.agent.coord_space,
             adb_serial=self.cfg.agent.adb_serial,
             adb_path=self.cfg.agent.adb_path,
+            display_target=self.cfg.agent.display_target,
         )
 
     def _check_permissions(self) -> dict[str, Any]:
@@ -339,7 +347,12 @@ class SkyDiveRuntime:
     def _capture_native_screen(self, *, max_edge: int, jpeg_quality: int, seq: int) -> ScreenFrame:
         target = self._resolved_target()
         if target == "macos":
-            return capture_macos_screen(max_edge=max_edge, jpeg_quality=jpeg_quality, seq=seq)
+            return capture_macos_screen(
+                max_edge=max_edge,
+                jpeg_quality=jpeg_quality,
+                seq=seq,
+                display_target=self.cfg.agent.display_target,
+            )
         return capture_platform_screen(
             target=target,
             max_edge=max_edge,
@@ -347,6 +360,7 @@ class SkyDiveRuntime:
             seq=seq,
             adb_serial=self.cfg.agent.adb_serial,
             adb_path=self.cfg.agent.adb_path,
+            display_target=self.cfg.agent.display_target,
         )
 
     @property
@@ -454,6 +468,8 @@ class SkyDiveRuntime:
             seq=self._frame_seq,
             ts=frame.ts,
             mime_type=frame.mime_type,
+            display_bounds=frame.display_bounds,
+            display_id=frame.display_id,
         )
         saved = self.history.save_frame(sequenced, label=label)
         self._latest_frame = saved
@@ -721,6 +737,8 @@ class SkyDiveRuntime:
             seq=self._frame_seq,
             ts=compact.ts,
             mime_type=compact.mime_type,
+            display_bounds=compact.display_bounds,
+            display_id=compact.display_id,
         )
         saved = self.history.save_frame(sequenced, label=label)
         self._latest_frame = saved
@@ -782,6 +800,8 @@ class SkyDiveRuntime:
                     ts=fr.ts,
                     mime_type=c.mime_type,
                     saved_path=fr.saved_path,
+                    display_bounds=fr.display_bounds,
+                    display_id=fr.display_id,
                 )
             )
         compacted.append(picked[-1])
@@ -937,6 +957,8 @@ class SkyDiveRuntime:
                 seq=self._frame_seq,
                 ts=compact.ts,
                 mime_type=compact.mime_type,
+                display_bounds=compact.display_bounds,
+                display_id=compact.display_id,
             )
             initial_frame = self.history.save_frame(compact, label="watch")
             self._latest_frame = initial_frame

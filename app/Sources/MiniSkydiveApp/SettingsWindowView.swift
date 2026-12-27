@@ -176,7 +176,7 @@ struct SettingsWindowView: View {
                         }
                         HStack {
                             SecureField(
-                                vm.hasSavedTTSToken ? "Saved (enter to replace)" : "API Key (optional)",
+                                vm.hasSavedTTSToken ? String(localized: "Saved (enter to replace)") : String(localized: "API Key (optional)"),
                                 text: $vm.ttsTokenInput
                             )
                             .font(.system(.body, design: .monospaced))
@@ -365,14 +365,14 @@ struct SettingsWindowView: View {
     private var shortcutsTab: some View {
         Form {
             Section("Global Shortcuts") {
-                editableShortcut(.toggleVoice, "Pause or resume voice and screen watching")
-                editableShortcut(.toggleBar, "Show or hide the Floating Companion Bar")
-                editableShortcut(.toggleDraw, "Toggle screen drawing mode")
+                editableShortcut(.toggleVoice, String(localized: "Pause or resume voice and screen watching"))
+                editableShortcut(.toggleBar, String(localized: "Show or hide the Floating Companion Bar"))
+                editableShortcut(.toggleDraw, String(localized: "Toggle screen drawing mode"))
                 if let shortcutError {
                     Text(shortcutError).font(.callout).foregroundStyle(.red)
                 }
                 Button("Restore Defaults") {
-                    shortcutError = vm.applyShortcuts([:]) ? nil : "A default shortcut is already in use."
+                    shortcutError = vm.applyShortcuts([:]) ? nil : String(localized: "A default shortcut is already in use.")
                 }
                 .disabled(recordingShortcut != nil || vm.shortcuts.isEmpty)
             }
@@ -389,15 +389,15 @@ struct SettingsWindowView: View {
 
     private func editableShortcut(_ action: GlobalHotkeyAction, _ title: String) -> some View {
         LabeledContent(title) {
-            Button(recordingShortcut == action ? "Press shortcut…" : vm.shortcut(for: action).displayName) {
+            Button(recordingShortcut == action ? String(localized: "Press shortcut…") : vm.shortcut(for: action).displayName) {
                 if recordingShortcut == action {
                     finishRecording()
                 } else {
                     startRecording(action)
                 }
             }
-            .accessibilityLabel("\(title): \(recordingShortcut == action ? "press shortcut" : vm.shortcut(for: action).displayName)")
-            .help("Press a combination with Control, Option, or Command. Esc cancels recording.")
+            .accessibilityLabel("\(title): \(recordingShortcut == action ? String(localized: "Press shortcut…") : vm.shortcut(for: action).displayName)")
+            .help(String(localized: "Press a combination with Control, Option, or Command. Esc cancels recording."))
         }
     }
 
@@ -412,7 +412,7 @@ struct SettingsWindowView: View {
             } else if let shortcut = GlobalShortcut(event: event) {
                 finishRecording(shortcut)
             } else if !event.isARepeat {
-                shortcutError = "Press a key together with Control, Option, or Command."
+                shortcutError = String(localized: "Press a key together with Control, Option, or Command.")
             }
             return nil
         }
@@ -429,7 +429,7 @@ struct SettingsWindowView: View {
         var updated = vm.shortcuts
         if let shortcut {
             if GlobalHotkeyAction.allCases.contains(where: { $0 != action && vm.shortcut(for: $0).matches(shortcut) }) {
-                shortcutError = "This shortcut is assigned to another MiniSkydive action."
+                shortcutError = String(localized: "This shortcut is assigned to another MiniSkydive action.")
             } else {
                 updated[action] = action.defaultShortcut.matches(shortcut) ? nil : shortcut
             }

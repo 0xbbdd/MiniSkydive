@@ -667,6 +667,8 @@ class HistoryStore:
             ts=frame.ts,
             mime_type=frame.mime_type,
             saved_path=str(fpath),
+            display_bounds=frame.display_bounds,
+            display_id=frame.display_id,
         )
 
     def log_user_input(self, text: str, *, source: str, ts: float | None = None) -> None:

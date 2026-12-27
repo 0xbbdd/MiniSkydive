@@ -860,9 +860,17 @@ def resolve_windows_display(display_target: str = "auto") -> dict[str, Any]:
     displays = list_windows_displays()
     t = (display_target or "auto").strip().lower()
     if t and t != "auto":
+        # Pass 1: exact 1-based index / logical ID match across all monitors first
+        # so primary monitor with adapter `\\.\DISPLAY2` never hijacks `display_target="2"`.
         for d in displays:
-            if str(d["id"]).lower() == t or str(d["index"]) == t or str(d.get("device", "")).lower().endswith(t):
+            if str(d["id"]).lower() == t or str(d["index"]) == t:
                 return d
+        # Pass 2: explicit Win32 device name match (e.g. `\\.\display2` or `display2`)
+        if not t.isdigit():
+            for d in displays:
+                dev = str(d.get("device", "")).lower()
+                if dev == t or dev.endswith("\\" + t):
+                    return d
     for d in displays:
         if d.get("active"):
             return d

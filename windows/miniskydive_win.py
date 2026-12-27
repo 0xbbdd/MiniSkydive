@@ -1950,6 +1950,13 @@ class MiniSkydiveWindowsClient(RichWindowsUIMixin):
             return
         if isinstance(cfg.get("virtual_cursor"), bool):
             self.virtual_cursor_enabled = bool(cfg["virtual_cursor"])
+        tts_cfg = cfg.get("tts")
+        if isinstance(tts_cfg, dict) and isinstance(tts_cfg.get("enabled"), bool):
+            self.tts_enabled = bool(tts_cfg["enabled"])
+        dt_cfg = cfg.get("display_target")
+        if isinstance(dt_cfg, str) and dt_cfg.strip():
+            self.display_target = dt_cfg.strip()
+            self.executor.display_target = self.display_target
         cap = cfg.get("capture")
         if not isinstance(cap, dict):
             return
@@ -2239,7 +2246,7 @@ class MiniSkydiveWindowsClient(RichWindowsUIMixin):
                                 dt_val = str(d.get("display_target") or "auto").strip() or "auto"
                                 self.display_target = dt_val
                                 self.executor.display_target = dt_val
-                                latest_sent_frame["frame"] = None
+                                frames.latest = None
                                 if self._live_state_event is not None:
                                     self._live_state_event.set()
                             elif etype == "cursor.move":
@@ -2270,6 +2277,7 @@ class MiniSkydiveWindowsClient(RichWindowsUIMixin):
                                         "media.frame.result",
                                         request_id=req_id,
                                         ok=True,
+                                        display=int(fresh.display_id) if str(fresh.display_id or "").isdigit() else 1,
                                         display_bounds=list(fresh.display_bounds) if fresh.display_bounds else None,
                                     )
                                 except Exception:

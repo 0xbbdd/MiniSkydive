@@ -747,10 +747,13 @@ def create_app(cfg: AppConfig | None = None, *, runtime: SkyDiveRuntime | None =
                 print(f"[ASR] Profile '{prof_id}' download/load error: {exc}", flush=True)
 
         if download_async:
-            for r in all_rts:
-                r.cfg.asr.mode = "local"
-                r.cfg.asr.local_profile = prof_id
+            if is_local_asr_profile_installed(prof_id, configured=rt.cfg.asr.local_model_dir):
+                for r in all_rts:
+                    r.cfg.asr.mode = "local"
+                    r.cfg.asr.local_profile = prof_id
             asyncio.create_task(_download_and_activate())
+            info = await asyncio.to_thread(list_asr_model_profiles, rt.cfg.asr)
+            return JSONResponse({"ok": True, "requested_profile": prof_id, **info})
         else:
             await asyncio.to_thread(ensure_local_asr_profile_model, prof_id, configured=rt.cfg.asr.local_model_dir)
             for r in all_rts:
@@ -760,7 +763,7 @@ def create_app(cfg: AppConfig | None = None, *, runtime: SkyDiveRuntime | None =
                 asyncio.create_task(_safe_prewarm(rt.asr))
 
         info = await asyncio.to_thread(list_asr_model_profiles, rt.cfg.asr)
-        return JSONResponse({"ok": True, **info})
+        return JSONResponse({"ok": True, "requested_profile": prof_id, **info})
 
     async def stop_tts(_req: Request) -> JSONResponse:
         for sess in list(sessions._app_sessions.values()):

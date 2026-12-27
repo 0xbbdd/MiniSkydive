@@ -1407,32 +1407,45 @@ class SkydiveAppSession:
             frame = self._app_frames_by_seq.get(seq) if type(seq) is int else self.latest_app_frame
             if frame is None:
                 return
-            if isinstance(d.get("display"), int):
+            if isinstance(d.get("display"), int) and d["display"] > 0:
                 self.display_id = d["display"]
             raw_bounds = d.get("display_bounds")
-            if (
-                isinstance(raw_bounds, list)
-                and len(raw_bounds) == 4
-                and self.latest_app_frame is not None
-                and d.get("seq") == self.latest_app_seq
-            ):
+            if isinstance(raw_bounds, list) and len(raw_bounds) == 4:
                 try:
                     b_tup = (int(raw_bounds[0]), int(raw_bounds[1]), int(raw_bounds[2]), int(raw_bounds[3]))
-                    f = self.latest_app_frame
-                    self.latest_app_frame = ScreenFrame(
-                        jpeg_bytes=f.jpeg_bytes,
-                        width=f.width,
-                        height=f.height,
-                        seq=f.seq,
-                        ts=f.ts,
-                        mime_type=f.mime_type,
-                        saved_path=f.saved_path,
+                    frame = ScreenFrame(
+                        jpeg_bytes=frame.jpeg_bytes,
+                        width=frame.width,
+                        height=frame.height,
+                        seq=frame.seq,
+                        ts=frame.ts,
+                        mime_type=frame.mime_type,
+                        saved_path=frame.saved_path,
                         display_bounds=b_tup,
-                        display_id=self.display_id or f.display_id,
+                        display_id=self.display_id or frame.display_id,
                     )
-                    self._app_frames_by_seq[f.seq] = self.latest_app_frame
+                    if type(seq) is int:
+                        self._app_frames_by_seq[seq] = frame
+                    if self.latest_app_frame is not None and seq == self.latest_app_seq:
+                        self.latest_app_frame = frame
                 except (TypeError, ValueError):
                     pass
+            elif self.display_id and frame.display_id != self.display_id:
+                frame = ScreenFrame(
+                    jpeg_bytes=frame.jpeg_bytes,
+                    width=frame.width,
+                    height=frame.height,
+                    seq=frame.seq,
+                    ts=frame.ts,
+                    mime_type=frame.mime_type,
+                    saved_path=frame.saved_path,
+                    display_bounds=frame.display_bounds,
+                    display_id=self.display_id,
+                )
+                if type(seq) is int:
+                    self._app_frames_by_seq[seq] = frame
+                if self.latest_app_frame is not None and seq == self.latest_app_seq:
+                    self.latest_app_frame = frame
             if self._realtime_active():
                 if self.live_on:
                     await self._ensure_realtime_bridge().push_frame(
@@ -1446,6 +1459,8 @@ class SkydiveAppSession:
         if etype == "media.frame.result":
             req_id = d.get("request_id")
             fut = self._fresh_frame_futures.get(req_id) if isinstance(req_id, str) else None
+            if isinstance(d.get("display"), int) and d["display"] > 0:
+                self.display_id = d["display"]
             if fut is not None and not fut.done():
                 seq_num = d.get("seq")
                 frame: ScreenFrame | None = None
@@ -1472,6 +1487,20 @@ class SkydiveAppSession:
                                 self.latest_app_frame = frame
                         except (TypeError, ValueError):
                             pass
+                    elif frame is not None and self.display_id and frame.display_id != self.display_id:
+                        frame = ScreenFrame(
+                            jpeg_bytes=frame.jpeg_bytes,
+                            width=frame.width,
+                            height=frame.height,
+                            seq=frame.seq,
+                            ts=frame.ts,
+                            mime_type=frame.mime_type,
+                            saved_path=frame.saved_path,
+                            display_bounds=frame.display_bounds,
+                            display_id=self.display_id,
+                        )
+                        if self.latest_app_seq == seq_num:
+                            self.latest_app_frame = frame
                 fut.set_result(frame)
             return
 
@@ -1527,6 +1556,10 @@ class SkydiveAppSession:
         if etype == "live.stop":
             await self.interrupt_tts("live_stop")
             self.live_on = False
+            if self._tts_synth_task is not None and not self._tts_synth_task.done():
+                self._tts_synth_task.cancel()
+                await asyncio.gather(self._tts_synth_task, return_exceptions=True)
+            self._tts_synth_task = None
             self._discard_pending_speech()
             if self._realtime is not None:
                 await self._realtime.cancel_current(reason="live_stop")
@@ -1553,6 +1586,10 @@ class SkydiveAppSession:
             return
 
         if etype == "computer.input.nack":
+            if self._tts_synth_task is not None and not self._tts_synth_task.done():
+                self._tts_synth_task.cancel()
+                await asyncio.gather(self._tts_synth_task, return_exceptions=True)
+            self._tts_synth_task = None
             self._discard_pending_speech()
             scope = str(d.get("scope", "user"))
             await self.interrupt_tts(f"nack:{scope}")
@@ -1643,6 +1680,8 @@ class SkydiveAppSession:
                     seq=self.runtime._frame_seq,
                     ts=compact.ts,
                     mime_type=compact.mime_type,
+                    display_bounds=compact.display_bounds,
+                    display_id=compact.display_id,
                 )
                 try:
                     await asyncio.to_thread(self.runtime.history.save_frame, archived, label="background_observe")
@@ -1756,7 +1795,7 @@ class SkydiveAppSession:
 
     def _on_global_esc(self, is_double: bool) -> None:
         """Called on the asyncio loop when the user presses physical Esc on macOS."""
-        busy = (not self.runtime.is_idle) or (self._asr_in_flight > 0)
+        busy = (not self.runtime.is_idle) or (self._asr_in_flight > 0) or self._is_tts_speaking()
         if not busy and not is_double:
             return
         print(f"[ESC] Physical {'double-' if is_double else ''}Esc detected -> stopping immediately", flush=True)
@@ -1764,6 +1803,7 @@ class SkydiveAppSession:
 
     async def _handle_global_esc(self, is_double: bool) -> None:
         self._watch_paused_by_escape = True
+        await self.interrupt_tts("user_esc")
         self._discard_pending_speech()
         if self._realtime is not None:
             await self._realtime.cancel_current(reason="user_esc")
@@ -1807,6 +1847,10 @@ class SkydiveAppSession:
             if self._esc_monitor is not None:
                 self._esc_monitor.stop()
                 self._esc_monitor = None
+            if self._tts_synth_task is not None and not self._tts_synth_task.done():
+                self._tts_synth_task.cancel()
+                await asyncio.gather(self._tts_synth_task, return_exceptions=True)
+            self._tts_synth_task = None
             self._discard_pending_speech()
             if self._realtime is not None:
                 await self._realtime.aclose()

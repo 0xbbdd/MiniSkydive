@@ -681,6 +681,8 @@ public final class SkydiveSessionClient: NSObject, URLSessionWebSocketDelegate {
                         "request_id": requestId,
                         "ok": true,
                         "seq": Int(meta.sequence),
+                        "display": meta.displayId,
+                        "display_bounds": meta.displayBounds,
                     ])
                 }
             }

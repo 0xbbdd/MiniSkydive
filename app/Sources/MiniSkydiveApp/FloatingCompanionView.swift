@@ -272,7 +272,9 @@ struct FloatingCompanionView: View {
                 barIconButton(
                     vm.ttsEnabled ? "speaker.wave.2.fill" : "speaker.slash",
                     active: vm.ttsEnabled,
-                    help: vm.ttsEnabled ? "Voice Output (TTS) ON — click to mute" : "Voice Output (TTS) OFF — click to speak replies"
+                    help: vm.ttsEnabled
+                        ? String(localized: "Voice Output (TTS) ON — click to mute")
+                        : String(localized: "Voice Output (TTS) OFF — click to speak replies")
                 ) {
                     vm.toggleTTS()
                 }

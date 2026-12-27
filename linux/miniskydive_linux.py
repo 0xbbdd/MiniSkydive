@@ -1563,6 +1563,13 @@ class MiniSkydiveLinuxClient:
             return
         if isinstance(cfg.get("virtual_cursor"), bool):
             self.virtual_cursor_enabled = bool(cfg["virtual_cursor"])
+        tts_cfg = cfg.get("tts")
+        if isinstance(tts_cfg, dict) and isinstance(tts_cfg.get("enabled"), bool):
+            self.tts_enabled = bool(tts_cfg["enabled"])
+        dt_cfg = cfg.get("display_target")
+        if isinstance(dt_cfg, str) and dt_cfg.strip():
+            self.display_target = dt_cfg.strip()
+            self.executor.display_target = self.display_target
         cap = cfg.get("capture")
         if not isinstance(cap, dict):
             return
@@ -1624,45 +1631,45 @@ class MiniSkydiveLinuxClient:
                     else:
                         await ws.send(json.dumps({"type": "live.stop", "id": "linux_live_stop", "ts": 0.0, "data": {}}))
 
+                    out_queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
+                    self.out_queue = out_queue
+                    frame_lock = asyncio.Lock()
                     latest_sent_frame: dict[str, ScreenFrame | None] = {"frame": None}
 
-                    async def _upload_fresh_baseline() -> None:
+                    async def _publish_frame(frame: ScreenFrame, msg_type: str, **extra_data: Any) -> None:
                         nonlocal seq
+                        async with frame_lock:
+                            seq += 1
+                            latest_sent_frame["frame"] = frame
+                            await ws.send(MEDIA_HEADER.pack(1, time.monotonic() - t0, seq) + frame.jpeg_bytes)
+                            await ws.send(json.dumps({"type": msg_type, "data": {"seq": seq, **extra_data}}))
+
+                    async def _upload_fresh_baseline() -> None:
                         try:
                             frame = await asyncio.to_thread(
                                 capture_linux_screen,
                                 max_edge=self.max_edge,
                                 jpeg_quality=self.jpeg_quality,
-                                seq=seq + 1,
+                                seq=0,
                                 display_target=self.display_target,
                             )
                         except Exception:
                             return
                         if frame.display_bounds is not None:
                             self.ui_queue.put(("display_bounds", frame.display_bounds))
-                        seq += 1
-                        latest_sent_frame["frame"] = frame
-                        await ws.send(MEDIA_HEADER.pack(1, time.monotonic() - t0, seq) + frame.jpeg_bytes)
-                        await ws.send(
-                            json.dumps(
-                                {
-                                    "type": "media.frame.meta",
-                                    "data": {
-                                        "seq": seq,
-                                        "display": int(frame.display_id) if str(frame.display_id or "").isdigit() else 1,
-                                        "display_bounds": list(frame.display_bounds) if frame.display_bounds else [self.origin_x, self.origin_y, self.screen_w, self.screen_h],
-                                        "width": frame.width,
-                                        "height": frame.height,
-                                        "change_ratio": 0.0,
-                                    },
-                                }
-                            )
+                        await _publish_frame(
+                            frame,
+                            "media.frame.meta",
+                            display=int(frame.display_id) if str(frame.display_id or "").isdigit() else 1,
+                            display_bounds=list(frame.display_bounds) if frame.display_bounds else [self.origin_x, self.origin_y, self.screen_w, self.screen_h],
+                            width=frame.width,
+                            height=frame.height,
+                            change_ratio=0.0,
                         )
 
                     async def sender_loop() -> None:
-                        assert self.out_queue is not None
                         while not self.stop_flag.is_set():
-                            kind, payload = await self.out_queue.get()
+                            kind, payload = await out_queue.get()
                             if kind == "json":
                                 if isinstance(payload, dict) and payload.get("type") == "input.text.append":
                                     await _upload_fresh_baseline()
@@ -1709,23 +1716,14 @@ class MiniSkydiveLinuxClient:
                                     continue
                             prev_gray = gray
                             last_emit = now
-                            seq += 1
-                            latest_sent_frame["frame"] = frame
-                            await ws.send(MEDIA_HEADER.pack(1, now - t0, seq) + frame.jpeg_bytes)
-                            await ws.send(
-                                json.dumps(
-                                    {
-                                        "type": "media.frame.meta",
-                                        "data": {
-                                            "seq": seq,
-                                            "display": int(frame.display_id) if str(frame.display_id or "").isdigit() else 1,
-                                            "display_bounds": list(frame.display_bounds) if frame.display_bounds else [self.origin_x, self.origin_y, self.screen_w, self.screen_h],
-                                            "width": frame.width,
-                                            "height": frame.height,
-                                            "change_ratio": round(ratio, 4),
-                                        },
-                                    }
-                                )
+                            await _publish_frame(
+                                frame,
+                                "media.frame.meta",
+                                display=int(frame.display_id) if str(frame.display_id or "").isdigit() else 1,
+                                display_bounds=list(frame.display_bounds) if frame.display_bounds else [self.origin_x, self.origin_y, self.screen_w, self.screen_h],
+                                width=frame.width,
+                                height=frame.height,
+                                change_ratio=round(ratio, 4),
                             )
 
                     async def mic_loop() -> None:
@@ -1881,30 +1879,22 @@ class MiniSkydiveLinuxClient:
                             elif etype == "media.frame.request":
                                 req_id = d.get("request_id", "")
                                 try:
-                                    seq += 1
                                     fresh = await asyncio.to_thread(
                                         capture_linux_screen,
                                         max_edge=self.max_edge,
                                         jpeg_quality=self.jpeg_quality,
-                                        seq=seq,
+                                        seq=0,
                                         display_target=self.display_target,
                                     )
                                     if fresh.display_bounds is not None:
                                         self.ui_queue.put(("display_bounds", fresh.display_bounds))
-                                    latest_sent_frame["frame"] = fresh
-                                    await ws.send(MEDIA_HEADER.pack(1, time.monotonic() - t0, seq) + fresh.jpeg_bytes)
-                                    await ws.send(
-                                        json.dumps(
-                                            {
-                                                "type": "media.frame.result",
-                                                "data": {
-                                                    "request_id": req_id,
-                                                    "ok": True,
-                                                    "seq": seq,
-                                                    "display_bounds": list(fresh.display_bounds) if fresh.display_bounds else None,
-                                                },
-                                            }
-                                        )
+                                    await _publish_frame(
+                                        fresh,
+                                        "media.frame.result",
+                                        request_id=req_id,
+                                        ok=True,
+                                        display=int(fresh.display_id) if str(fresh.display_id or "").isdigit() else 1,
+                                        display_bounds=list(fresh.display_bounds) if fresh.display_bounds else None,
                                     )
                                 except Exception:
                                     await ws.send(

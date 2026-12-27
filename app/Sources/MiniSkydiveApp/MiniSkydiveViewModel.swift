@@ -264,7 +264,7 @@ final class MiniSkydiveViewModel: ObservableObject {
 
         var env: [String: String] = [:]
         if let savedDialect = defaults.string(forKey: "ms.saved.llmDialect"), !savedDialect.isEmpty {
-            env["SKYDIVE_DS_LLM_DIALECT"] = savedDialect
+            env["SKYDIVE_DS_DIALECT"] = savedDialect
         }
         if let savedURL = defaults.string(forKey: "ms.saved.llmBaseURL"), !savedURL.isEmpty {
             env["SKYDIVE_API_BASE_URL"] = savedURL
@@ -283,6 +283,15 @@ final class MiniSkydiveViewModel: ObservableObject {
         }
         if let savedTTSMode = defaults.string(forKey: "ms.saved.ttsMode"), !savedTTSMode.isEmpty {
             env["SKYDIVE_TTS_MODE"] = savedTTSMode
+        }
+        if let savedTTSEndpoint = defaults.string(forKey: "ms.saved.ttsEndpoint"), !savedTTSEndpoint.isEmpty {
+            env["SKYDIVE_TTS_URL"] = savedTTSEndpoint
+        }
+        if let savedTTSModel = defaults.string(forKey: "ms.saved.ttsModel"), !savedTTSModel.isEmpty {
+            env["SKYDIVE_TTS_MODEL"] = savedTTSModel
+        }
+        if let savedTTSVoice = defaults.string(forKey: "ms.saved.ttsVoice"), !savedTTSVoice.isEmpty {
+            env["SKYDIVE_TTS_VOICE"] = savedTTSVoice
         }
         if let savedDT = defaults.string(forKey: "ms.saved.displayTarget"), !savedDT.isEmpty {
             env["SKYDIVE_DISPLAY_TARGET"] = savedDT
@@ -303,6 +312,12 @@ final class MiniSkydiveViewModel: ObservableObject {
             let cleanAsrTok = Self.sanitizeASCIIIdentifier(asrTok)
             if !cleanAsrTok.isEmpty {
                 env["SKYDIVE_ASR_TOKEN"] = cleanAsrTok
+            }
+        }
+        if let ttsTok = KeychainStore.load(account: ttsKeyAccount) {
+            let cleanTtsTok = Self.sanitizeASCIIIdentifier(ttsTok)
+            if !cleanTtsTok.isEmpty {
+                env["SKYDIVE_TTS_TOKEN"] = cleanTtsTok
             }
         }
 
@@ -416,11 +431,25 @@ final class MiniSkydiveViewModel: ObservableObject {
 
     func toggleTTS() {
         ttsEnabled.toggle()
-        if !ttsEnabled {
+        let enabledNow = ttsEnabled
+        if !enabledNow {
             session.speechOutput.stop()
         }
-        defaults.set(ttsEnabled, forKey: "ms.saved.ttsEnabled")
-        applyConfig()
+        defaults.set(enabledNow, forKey: "ms.saved.ttsEnabled")
+        let cfgURL = backendHTTPBase.appendingPathComponent("v1/config")
+        let stopURL = backendHTTPBase.appendingPathComponent("v1/tts/stop")
+        Task {
+            var req = URLRequest(url: cfgURL)
+            req.httpMethod = "POST"
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = try? JSONSerialization.data(withJSONObject: ["tts": ["enabled": enabledNow]])
+            _ = try? await URLSession.shared.data(for: req)
+            if !enabledNow {
+                var stopReq = URLRequest(url: stopURL)
+                stopReq.httpMethod = "POST"
+                _ = try? await URLSession.shared.data(for: stopReq)
+            }
+        }
     }
 
     private var backendHTTPBase: URL {

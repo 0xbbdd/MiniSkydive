@@ -25,7 +25,7 @@ from skydive_agent.actions.windows_executor import is_windows_admin_or_high_inte
 
 KEY_COLOR = "#010203"
 DIALECTS = {
-    "deepseek": ("http://127.0.0.1:8000/v1", ""),
+    "deepseek": ("", ""),
     "openai_realtime": ("wss://api.openai.com/v1/realtime", "gpt-4o-realtime-preview"),
     "gemini_live": ("wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent", "gemini-2.0-flash-live-001"),
 }
@@ -615,6 +615,8 @@ class RichWindowsUIMixin:
             self._draft.set("")
 
     def _send_task(self, text):
+        if hasattr(self, "tts_player") and self.tts_player is not None:
+            self.tts_player.stop()
         if self._post_net("json", {"type": "input.text.append", "data": {"text": text}}):
             return True
         self._show_reply_card(self._t("msg_not_sent"), is_warning=True)
@@ -1052,12 +1054,13 @@ class RichWindowsUIMixin:
                     cfg = json.loads(response.read())
                 with self._opener_ref.open(base + "/v1/device", timeout=1.8) as response:
                     device = json.loads(response.read())
-                llm, asr, capture = (cfg.get(key) or {} for key in ("llm", "asr", "capture"))
+                llm, asr, tts_c, capture = (cfg.get(key) or {} for key in ("llm", "asr", "tts", "capture"))
                 live = {
                     "dialect": llm.get("dialect"), "url": llm.get("base_url", cfg.get("url")),
                     "model": llm.get("model", cfg.get("model")), "asr_mode": asr.get("mode"),
                     "asr_profile": asr.get("local_profile") or "sensevoice-small",
                     "asr_endpoint": asr.get("endpoint"), "asr_model": asr.get("model"),
+                    "tts_enabled": tts_c.get("enabled") if isinstance(tts_c.get("enabled"), bool) else None,
                     "capture_max_edge": capture.get("max_edge"), "capture_jpeg_quality": capture.get("jpeg_quality"),
                     "device_target": "android" if device.get("configured_target") == "android" else "windows",
                     "display_target": cfg.get("display_target") or getattr(self, "display_target", "auto") or "auto",

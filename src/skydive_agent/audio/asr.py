@@ -86,6 +86,7 @@ REMOTE_ASR_PRESETS: list[dict[str, str]] = [
 
 _DOWNLOAD_STATUS_LOCK = threading.Lock()
 _DOWNLOAD_STATUS: dict[str, dict[str, Any]] = {}
+_PROFILE_DOWNLOAD_LOCKS: dict[str, threading.Lock] = {}
 _QWEN_ASR_PREFIX_RE = re.compile(r"^(?:language\s+[^<\r\n]{1,32})?<asr_text>", re.IGNORECASE)
 _ASR_SPECIAL_TAG_RE = re.compile(r"<\|[^|>]{1,24}\|>")
 
@@ -130,10 +131,22 @@ def resolve_local_asr_profile_dir(profile: str = "sensevoice-small", configured:
     candidates: list[Path] = []
     if configured:
         cp = Path(configured).expanduser()
-        candidates.append(cp if all((cp / f).is_file() for f in req_files) else (cp / subdir))
+        cp_name = cp.name.lower()
+        if cp_name == subdir.lower():
+            candidates.append(cp)
+        elif cp_name in ("sensevoice", "sensevoice-small", "paraformer-zh", "whisper-small"):
+            # Legacy `local_model_dir` pointing at `.../models/sensevoice` -> resolve sibling `.../models/<subdir>`
+            candidates.append(cp.parent / subdir)
+        else:
+            candidates.append(cp / subdir)
     if env_dir := os.environ.get("SKYDIVE_LOCAL_ASR_DIR"):
         ep = Path(env_dir).expanduser()
-        candidates.append(ep / subdir)
+        if ep.name.lower() == subdir.lower():
+            candidates.append(ep)
+        elif ep.name.lower() in ("sensevoice", "sensevoice-small", "paraformer-zh", "whisper-small"):
+            candidates.append(ep.parent / subdir)
+        else:
+            candidates.append(ep / subdir)
     try:
         cwd = Path.cwd()
         candidates.append(cwd / "models" / subdir)
@@ -150,7 +163,7 @@ def resolve_local_asr_profile_dir(profile: str = "sensevoice-small", configured:
     for cand in candidates:
         if all((cand / f).is_file() and (cand / f).stat().st_size > 0 for f in req_files):
             return cand
-    return candidates[0] if configured else default_dir
+    return candidates[0] if candidates else default_dir
 
 
 def is_local_asr_profile_installed(profile: str, configured: str = "") -> bool:
@@ -163,63 +176,67 @@ def is_local_asr_profile_installed(profile: str, configured: str = "") -> bool:
 def ensure_local_asr_profile_model(profile: str, model_dir: Path | None = None, configured: str = "") -> Path:
     """Ensure all ONNX & token files for `profile` exist locally, downloading atomically with progress tracking."""
     prof_id = normalize_local_asr_profile(profile)
-    spec = LOCAL_ASR_PROFILES[prof_id]
-    target_dir = model_dir if model_dir is not None else resolve_local_asr_profile_dir(prof_id, configured)
-    target_dir.mkdir(parents=True, exist_ok=True)
-    req_files: tuple[str, ...] = tuple(spec["files"])
-    missing = [f for f in req_files if not (target_dir / f).is_file() or (target_dir / f).stat().st_size == 0]
-    if not missing:
-        with _DOWNLOAD_STATUS_LOCK:
-            _DOWNLOAD_STATUS[prof_id] = {"downloading": False, "progress": 1.0, "error": ""}
-        return target_dir
-
     with _DOWNLOAD_STATUS_LOCK:
-        _DOWNLOAD_STATUS[prof_id] = {"downloading": True, "progress": 0.0, "file": missing[0], "error": ""}
+        prof_lock = _PROFILE_DOWNLOAD_LOCKS.setdefault(prof_id, threading.Lock())
 
-    try:
-        for idx, fname in enumerate(missing):
-            dst = target_dir / fname
-            tmp = target_dir / f".{fname}.part"
-            last_err: Exception | None = None
-            for base in spec["mirrors"]:
-                url = f"{base}/{fname}"
-                for attempt in range(3):
-                    try:
-                        print(f"[ASR] Downloading {prof_id} ({fname}, try {attempt + 1}) -> {dst} ...", flush=True)
-                        req = urllib.request.Request(url, headers={"User-Agent": "MiniSkydive/0.3"})
-                        with urllib.request.urlopen(req, timeout=25) as resp, tmp.open("wb") as out:
-                            total = int(resp.headers.get("Content-Length") or 0)
-                            done = 0
-                            while chunk := resp.read(256 * 1024):
-                                out.write(chunk)
-                                done += len(chunk)
-                                if total > 0:
-                                    frac = (idx + min(1.0, done / float(total))) / float(len(missing))
-                                    with _DOWNLOAD_STATUS_LOCK:
-                                        _DOWNLOAD_STATUS[prof_id] = {
-                                            "downloading": True,
-                                            "progress": round(frac, 3),
-                                            "file": fname,
-                                            "error": "",
-                                        }
-                        tmp.replace(dst)
-                        last_err = None
+    with prof_lock:
+        spec = LOCAL_ASR_PROFILES[prof_id]
+        target_dir = model_dir if model_dir is not None else resolve_local_asr_profile_dir(prof_id, configured)
+        target_dir.mkdir(parents=True, exist_ok=True)
+        req_files: tuple[str, ...] = tuple(spec["files"])
+        missing = [f for f in req_files if not (target_dir / f).is_file() or (target_dir / f).stat().st_size == 0]
+        if not missing:
+            with _DOWNLOAD_STATUS_LOCK:
+                _DOWNLOAD_STATUS[prof_id] = {"downloading": False, "progress": 1.0, "error": ""}
+            return target_dir
+
+        with _DOWNLOAD_STATUS_LOCK:
+            _DOWNLOAD_STATUS[prof_id] = {"downloading": True, "progress": 0.0, "file": missing[0], "error": ""}
+
+        try:
+            for idx, fname in enumerate(missing):
+                dst = target_dir / fname
+                tmp = target_dir / f".{fname}.part"
+                last_err: Exception | None = None
+                for base in spec["mirrors"]:
+                    url = f"{base}/{fname}"
+                    for attempt in range(3):
+                        try:
+                            print(f"[ASR] Downloading {prof_id} ({fname}, try {attempt + 1}) -> {dst} ...", flush=True)
+                            req = urllib.request.Request(url, headers={"User-Agent": "MiniSkydive/0.3"})
+                            with urllib.request.urlopen(req, timeout=25) as resp, tmp.open("wb") as out:
+                                total = int(resp.headers.get("Content-Length") or 0)
+                                done = 0
+                                while chunk := resp.read(256 * 1024):
+                                    out.write(chunk)
+                                    done += len(chunk)
+                                    if total > 0:
+                                        frac = (idx + min(1.0, done / float(total))) / float(len(missing))
+                                        with _DOWNLOAD_STATUS_LOCK:
+                                            _DOWNLOAD_STATUS[prof_id] = {
+                                                "downloading": True,
+                                                "progress": round(frac, 3),
+                                                "file": fname,
+                                                "error": "",
+                                            }
+                            tmp.replace(dst)
+                            last_err = None
+                            break
+                        except Exception as exc:
+                            last_err = exc
+                            tmp.unlink(missing_ok=True)
+                            time.sleep(0.5 * (attempt + 1))
+                    if last_err is None:
                         break
-                    except Exception as exc:
-                        last_err = exc
-                        tmp.unlink(missing_ok=True)
-                        time.sleep(0.5 * (attempt + 1))
-                if last_err is None:
-                    break
-            if last_err is not None:
-                raise RuntimeError(f"Failed to download ASR profile '{prof_id}' ({fname}): {last_err}") from last_err
-        with _DOWNLOAD_STATUS_LOCK:
-            _DOWNLOAD_STATUS[prof_id] = {"downloading": False, "progress": 1.0, "error": ""}
-        return target_dir
-    except Exception as exc:
-        with _DOWNLOAD_STATUS_LOCK:
-            _DOWNLOAD_STATUS[prof_id] = {"downloading": False, "progress": 0.0, "error": str(exc)[:200]}
-        raise
+                if last_err is not None:
+                    raise RuntimeError(f"Failed to download ASR profile '{prof_id}' ({fname}): {last_err}") from last_err
+            with _DOWNLOAD_STATUS_LOCK:
+                _DOWNLOAD_STATUS[prof_id] = {"downloading": False, "progress": 1.0, "error": ""}
+            return target_dir
+        except Exception as exc:
+            with _DOWNLOAD_STATUS_LOCK:
+                _DOWNLOAD_STATUS[prof_id] = {"downloading": False, "progress": 0.0, "error": str(exc)[:200]}
+            raise
 
 
 def list_asr_model_profiles(cfg: ASRConfig | None = None) -> dict[str, Any]:
@@ -279,10 +296,14 @@ def default_local_asr_dir() -> Path:
 def resolve_sensevoice_dir(configured: str = "") -> Path:
     """Locate cached or bundled SenseVoice-Small int8 model directory."""
     candidates: list[Path] = []
-    if configured:
-        candidates.append(Path(configured).expanduser())
-    if env_dir := os.environ.get("SKYDIVE_LOCAL_ASR_DIR"):
-        candidates.append(Path(env_dir).expanduser())
+    for raw in (configured, os.environ.get("SKYDIVE_LOCAL_ASR_DIR", "")):
+        if raw:
+            p = Path(raw).expanduser()
+            if (p / "sensevoice" / "model.int8.onnx").is_file() or (
+                p.name.lower() not in ("sensevoice", "sensevoice-small") and not (p / "model.int8.onnx").is_file()
+            ):
+                candidates.append(p / "sensevoice")
+            candidates.append(p)
     # Bundled inside standalone macOS .app / Windows dir (`models/sensevoice`)
     try:
         cwd_models = Path.cwd() / "models" / "sensevoice"
