@@ -1173,6 +1173,39 @@ def test_mcp_protocol_initialize_list_and_dry_run_actions() -> None:
     assert 'open_url "https://github.com" -> OK' in open_res["result"]["content"][0]["text"]
 
 
+@pytest.mark.parametrize("tool, args, expected", [
+    ("computer_action", {"commands": ["click 12 34", "click 56 78"]},
+     ["click 12 34 -> OK", "click 56 78 -> ERR(rejected)"]),
+    ("computer_open", {"app": "Notes"}, ['open_app "Notes" -> OK']),
+])
+def test_mcp_post_action_capture_failure_keeps_results(monkeypatch, tool, args, expected):
+    server = SkydiveMCPServer(dry_run=True)
+    server._latest_frame = ScreenFrame(b"", 640, 480)
+
+    async def execute(cmd, frame):
+        if cmd.raw == "click 56 78":
+            return ActionResult(command=cmd, ok=False, error="rejected")
+        return ActionResult(command=cmd, ok=True)
+
+    executor = Mock(execute=AsyncMock(side_effect=execute))
+    capture = Mock(side_effect=OSError("capture unavailable"))
+    monkeypatch.setattr(server, "_executor_for", lambda *args: executor)
+    monkeypatch.setattr(server, "_capture", capture)
+    monkeypatch.setattr(server, "_dry_run", False)
+
+    reply = asyncio.run(server.handle_tool_call(tool, {**args, "settle_ms": 0}))
+
+    assert executor.execute.await_count == len(expected)
+    capture.assert_called_once()
+    assert reply["isError"] is True
+    assert [item["type"] for item in reply["content"]] == ["text"]
+    lines = reply["content"][0]["text"].splitlines()
+    assert len(lines) == len(expected) + 1
+    for line, result in zip(lines, expected):
+        assert line.startswith(result)
+    assert "Post-action screenshot failed: capture unavailable" in lines[-1]
+
+
 def test_mcp_stdio_subprocess_roundtrip() -> None:
     env = dict(os.environ)
     env["SKYDIVE_MCP_DRY_RUN"] = "1"

@@ -291,7 +291,11 @@ class SkydiveMCPServer:
 
                 summary_text = "\n".join(results_summary)
                 if args.get("return_screenshot", True) and not use_dry:
-                    frame = self._capture(max_edge=int(args.get("max_edge", 1470)), target=eff_target, adb_serial=eff_serial)
+                    try:
+                        frame = self._capture(max_edge=int(args.get("max_edge", 1470)), target=eff_target, adb_serial=eff_serial)
+                    except Exception as exc:
+                        summary_text += f"\nPost-action screenshot failed: {exc}. Call computer_screenshot to check the current screen."
+                        return {"content": [{"type": "text", "text": summary_text}], "isError": True}
                     return {"content": self._frame_content(frame, summary_text), "isError": not all_ok}
                 return {"content": [{"type": "text", "text": summary_text}], "isError": not all_ok}
 
