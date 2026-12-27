@@ -99,7 +99,24 @@ final class MiniSkydiveViewModel: ObservableObject {
         DisplayTargetChoice(id: "auto", name: "Auto (Follow Active Mouse Screen)"),
     ]
 
-    @Published var configBanner: String? = nil
+    enum ConfigBanner {
+        case saved
+        case failed(String)
+
+        var message: String {
+            switch self {
+            case .saved: return String(localized: "Saved & applied")
+            case .failed(let detail): return String(localized: "Save failed: \(detail)")
+            }
+        }
+
+        var succeeded: Bool {
+            if case .saved = self { return true }
+            return false
+        }
+    }
+
+    @Published var configBanner: ConfigBanner? = nil
     @Published var isSavingConfig: Bool = false
 
     // Multi-device target (macOS Desktop vs Android Phone via ADB)
@@ -234,7 +251,7 @@ final class MiniSkydiveViewModel: ObservableObject {
         let wsURL = parsedWSURL
         session.updateEndpoint(wsURL)
         connection = .connecting
-        connectionNote = "Starting local runtime..."
+        connectionNote = String(localized: "Starting local runtime...")
 
         var env: [String: String] = [:]
         if let savedDialect = defaults.string(forKey: "ms.saved.llmDialect"), !savedDialect.isEmpty {
@@ -561,9 +578,9 @@ final class MiniSkydiveViewModel: ObservableObject {
                 self.defaults.set(updated.ttsVoice, forKey: "ms.saved.ttsVoice")
                 self.defaults.set(updated.ttsRate, forKey: "ms.saved.ttsRate")
                 self.session.screenCapture.updateDisplayTarget(updated.displayTarget)
-                self.configBanner = "Saved & applied"
+                self.configBanner = .saved
             case .failure(let err):
-                self.configBanner = "Save failed: \(err.localizedDescription)"
+                self.configBanner = .failed(err.localizedDescription)
             }
         }
     }

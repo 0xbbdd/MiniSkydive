@@ -141,17 +141,17 @@ struct FloatingCompanionView: View {
 
     private var phaseDisplay: (label: String, color: Color, busy: Bool) {
         switch vm.connection {
-        case .offline: return ("OFFLINE", .secondary, false)
-        case .connecting: return ("SYNC", MSDesign.amber, false)
-        case .unreachable: return ("RETRY", MSDesign.rose, false)
+        case .offline: return (String(localized: "OFFLINE"), .secondary, false)
+        case .connecting: return (String(localized: "SYNC"), MSDesign.amber, false)
+        case .unreachable: return (String(localized: "RETRY"), MSDesign.rose, false)
         case .connected:
             if vm.isSpeaking {
-                return ("HEARING", MSDesign.sky, false)
+                return (String(localized: "HEARING"), MSDesign.sky, false)
             }
             let busy = vm.activeTask != nil || vm.phase == .working
             let word = vm.phaseLabel.trimmingCharacters(in: .whitespacesAndNewlines)
             if !vm.liveEnabled && !busy {
-                return ("PAUSED", MSDesign.amber, false)
+                return (String(localized: "PAUSED"), MSDesign.amber, false)
             }
             let lower = word.lowercased()
             if lower.contains("plan") || lower.contains("think") {
@@ -164,12 +164,12 @@ struct FloatingCompanionView: View {
                 return (word.uppercased(), MSDesign.amber, true)
             }
             if lower.contains("action") || busy {
-                return ((word.isEmpty ? "ACTION" : word.uppercased()), MSDesign.sky, true)
+                return ((word.isEmpty ? String(localized: "ACTION") : word.uppercased()), MSDesign.sky, true)
             }
             if !word.isEmpty && vm.phase == .listening {
-                return ("LISTENING", MSDesign.emerald, false)
+                return (String(localized: "LISTENING"), MSDesign.emerald, false)
             }
-            return vm.liveEnabled ? ("LIVE", MSDesign.emerald, false) : ("PAUSED", MSDesign.amber, false)
+            return vm.liveEnabled ? (String(localized: "LIVE"), MSDesign.emerald, false) : (String(localized: "PAUSED"), MSDesign.amber, false)
         }
     }
 
@@ -218,10 +218,10 @@ struct FloatingCompanionView: View {
                 .clipShape(Capsule())
             }
             .buttonStyle(.plain)
-            .help(vm.liveEnabled ? "Click to pause 24/7 voice & vision (⌃Space)" : "Click to start 24/7 voice & vision (⌃Space)")
+            .help(vm.liveEnabled ? String(localized: "Click to pause 24/7 voice & vision (⌃Space)") : String(localized: "Click to start 24/7 voice & vision (⌃Space)"))
 
             // Center: Direct inline prompt input
-            TextField(info.busy ? "Ask MiniSkydive…" : "Ask MiniSkydive, or just speak…", text: $vm.draftText)
+            TextField(info.busy ? String(localized: "Ask MiniSkydive…") : String(localized: "Ask MiniSkydive, or just speak…"), text: $vm.draftText)
                 .textFieldStyle(.plain)
                 .font(.system(size: 13.5, weight: .regular))
                 .foregroundStyle(.primary)
@@ -275,21 +275,21 @@ struct FloatingCompanionView: View {
                 barIconButton(
                     "paintbrush.pointed",
                     active: drawer == .ink || vm.overlay.model.drawModeActive || vm.overlay.model.hasActiveInk,
-                    help: "Screen ink and captions (⌥D to draw)"
+                    help: String(localized: "Screen ink and captions (⌥D to draw)")
                 ) {
                     drawer = (drawer == .ink) ? .none : .ink
                 }
-                barIconButton("key.horizontal", active: drawer == .api, help: "API URL, Model & Token") {
+                barIconButton("key.horizontal", active: drawer == .api, help: String(localized: "API URL, Model & Token")) {
                     drawer = (drawer == .api) ? .none : .api
                     if drawer == .api {
                         Task { await vm.syncConfigFromBackend() }
                     }
                 }
-                barIconButton("list.bullet.rectangle", active: drawer == .activity, help: "Active & Recent Runs") {
+                barIconButton("list.bullet.rectangle", active: drawer == .activity, help: String(localized: "Active & Recent Runs")) {
                     drawer = (drawer == .activity) ? .none : .activity
                 }
-                barIconButton("gearshape", active: false, help: "Settings (⌘,)", action: openSettings)
-                barIconButton("xmark", active: false, help: "Quit MiniSkydive (⌘Q)") {
+                barIconButton("gearshape", active: false, help: String(localized: "Settings (⌘,)"), action: openSettings)
+                barIconButton("xmark", active: false, help: String(localized: "Quit MiniSkydive (⌘Q)")) {
                     NSApp.terminate(nil)
                 }
             }
@@ -365,15 +365,15 @@ struct FloatingCompanionView: View {
 
         let msg: String = {
             if micNotDetermined && !needScreen {
-                return "Microphone access required for live voice control."
+                return String(localized: "Microphone access required for live voice control.")
             } else if needScreen {
-                return "Screen Recording required — enable MiniSkydive in System Settings (after an update, remove with '-' & re-add), then Relaunch."
+                return String(localized: "Screen Recording required — enable MiniSkydive in System Settings (after an update, remove with '-' & re-add), then Relaunch.")
             } else if onlySilent {
-                return "No audio detected from the active microphone — check Sound Input or click Retry."
+                return String(localized: "No audio detected from the active microphone — check Sound Input or click Retry.")
             } else if onlyAccessibility {
-                return "Accessibility required for desktop control — enable MiniSkydive in System Settings → Accessibility."
+                return String(localized: "Accessibility required for desktop control — enable MiniSkydive in System Settings → Accessibility.")
             } else {
-                return "Microphone access denied — enable MiniSkydive in System Settings → Microphone, then Relaunch."
+                return String(localized: "Microphone access denied — enable MiniSkydive in System Settings → Microphone, then Relaunch.")
             }
         }()
 
@@ -445,7 +445,7 @@ struct FloatingCompanionView: View {
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Circle().fill(accent).frame(width: 6, height: 6)
-                Text(b.isTranscript ? "LIVE VOICE" : "MINISKYDIVE")
+                Text(b.isTranscript ? String(localized: "LIVE VOICE") : "MINISKYDIVE")
                     .font(.system(size: 9.5, weight: .bold, design: .monospaced))
                     .foregroundStyle(accent)
                 Spacer()
@@ -563,9 +563,9 @@ struct FloatingCompanionView: View {
                     .foregroundStyle(MSDesign.indigo)
                 Spacer()
                 if let banner = vm.configBanner {
-                    Text(banner)
+                    Text(banner.message)
                         .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(banner.hasPrefix("Saved") ? MSDesign.emerald : MSDesign.rose)
+                        .foregroundStyle(banner.succeeded ? MSDesign.emerald : MSDesign.rose)
                 }
                 Button { drawer = .none } label: {
                     Image(systemName: "xmark")
@@ -592,7 +592,7 @@ struct FloatingCompanionView: View {
                 GridRow {
                     Text("LLM Key").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
                     HStack(spacing: 6) {
-                        SecureField(vm.hasSavedLLMToken ? "Saved (enter to replace)" : "sk-...", text: $vm.llmTokenInput)
+                        SecureField(vm.hasSavedLLMToken ? String(localized: "Saved (enter to replace)") : "sk-...", text: $vm.llmTokenInput)
                             .textFieldStyle(.roundedBorder)
                             .font(.system(size: 11.5, design: .monospaced))
                         if vm.hasSavedLLMToken {
@@ -656,7 +656,7 @@ struct FloatingCompanionView: View {
                     GridRow {
                         Text("ASR Key").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
                         HStack(spacing: 6) {
-                            SecureField(vm.hasSavedASRToken ? "Saved (enter to replace)" : "sk-...", text: $vm.asrTokenInput)
+                            SecureField(vm.hasSavedASRToken ? String(localized: "Saved (enter to replace)") : "sk-...", text: $vm.asrTokenInput)
                                 .textFieldStyle(.roundedBorder)
                                 .font(.system(size: 11.5, design: .monospaced))
                             if vm.hasSavedASRToken {
@@ -680,7 +680,7 @@ struct FloatingCompanionView: View {
                 Button("Quit (⌘Q)") { NSApp.terminate(nil) }
                     .font(.system(size: 11.5, weight: .medium)).foregroundStyle(MSDesign.rose).buttonStyle(.plain)
                 Spacer()
-                Button(vm.isSavingConfig ? "Applying…" : "Save & Apply") {
+                Button(vm.isSavingConfig ? String(localized: "Applying…") : String(localized: "Save & Apply")) {
                     vm.applyConfig()
                 }
                 .buttonStyle(MSPrimaryButtonStyle())
@@ -697,7 +697,7 @@ struct FloatingCompanionView: View {
     private var activityDrawerCard: some View {
         VStack(alignment: .leading, spacing: 9) {
             HStack {
-                Text(vm.activeTask != nil ? "ACTIVE TASK" : "RECENT RUNS")
+                Text(vm.activeTask != nil ? String(localized: "ACTIVE TASK") : String(localized: "RECENT RUNS"))
                     .font(.system(size: 10, weight: .bold, design: .monospaced))
                     .foregroundStyle(MSDesign.indigo)
                 Spacer()
