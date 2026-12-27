@@ -37,6 +37,7 @@ from skydive_agent.actions.linux_executor import (
 )
 from skydive_agent.actions.parser import parse_action_line
 from skydive_agent.api.skydive_session import resample_pcm16
+from skydive_agent.audio.mic import enqueue_audio_chunk
 from skydive_agent.types import ScreenFrame
 
 MEDIA_HEADER = struct.Struct(">BdI")
@@ -1164,7 +1165,7 @@ class MiniSkydiveLinuxClient:
                             def cb(indata: Any, _frames: int, _time_info: Any, _status: Any) -> None:
                                 if self.live_on and not self.stop_flag.is_set():
                                     try:
-                                        loop.call_soon_threadsafe(audio_q.put_nowait, bytes(indata))
+                                        loop.call_soon_threadsafe(enqueue_audio_chunk, audio_q, bytes(indata))
                                     except Exception:
                                         pass
 

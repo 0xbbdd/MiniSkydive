@@ -40,6 +40,7 @@ from skydive_agent.actions.windows_executor import (
     relaunch_windows_as_admin,
 )
 from skydive_agent.api.skydive_session import resample_pcm16
+from skydive_agent.audio.mic import enqueue_audio_chunk
 from skydive_agent.types import ScreenFrame
 
 if __package__:
@@ -1396,7 +1397,7 @@ class MiniSkydiveWindowsClient(RichWindowsUIMixin):
                                 if self.live_on and not self.stop_flag.is_set():
                                     data = bytes(indata)
                                     try:
-                                        loop.call_soon_threadsafe(audio_q.put_nowait, data)
+                                        loop.call_soon_threadsafe(enqueue_audio_chunk, audio_q, data)
                                     except Exception:
                                         pass
 
