@@ -83,6 +83,17 @@ struct MiniSkydiveKitTests {
         #expect(abs(pt.y - 478.0) < 0.01)
     }
 
+    @Test("QuartzActionExecutor scrolls down for dy > 0 and right for dx > 0, matching the wire protocol")
+    func scrollDirectionMatchesProtocol() {
+        // Quartz: positive wheel1 = up, positive wheel2 = left. Wire: positive dy = down, positive dx = right.
+        let down = QuartzActionExecutor.quartzWheelDeltas(dx: 0, dy: 400)
+        #expect(down.wheel1 == -400 && down.wheel2 == 0)
+        let up = QuartzActionExecutor.quartzWheelDeltas(dx: 0, dy: -120)
+        #expect(up.wheel1 == 120 && up.wheel2 == 0)
+        let right = QuartzActionExecutor.quartzWheelDeltas(dx: 80, dy: 0)
+        #expect(right.wheel1 == 0 && right.wheel2 == -80)
+    }
+
     @Test("FrameDiffEstimator detects localized visual change bounding rect")
     func frameDiffRectDetection() {
         let gridW = 16
