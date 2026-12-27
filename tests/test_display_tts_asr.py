@@ -759,4 +759,30 @@ def test_audit_regressions_display_bounds_windows_adapter_and_asr_sibling_dirs(t
     win_src = (repo_root / "windows" / "miniskydive_win.py").read_text(encoding="utf-8")
     assert "latest_sent_frame" not in win_src
 
+    # 5) Win32 winsound WAV duration watcher resets `is_speaking`, cleans temp WAV, and fires `on_done`
+    import wave as _wave
+    from skydive_agent.audio import tts as tts_mod
+    from skydive_agent.audio.tts import LocalDesktopTTSPlayer
+
+    wav_buf = io.BytesIO()
+    with _wave.open(wav_buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(16000)
+        wf.writeframes(b"\x00\x00" * 2400)  # 0.15s WAV
+    played_files: list[str] = []
+    done_event = threading.Event()
+    fake_winsound = SimpleNamespace(
+        SND_FILENAME=1,
+        SND_ASYNC=2,
+        PlaySound=lambda path, _flags: played_files.append(str(path)) if path else None,
+    )
+    monkeypatch.setitem(sys.modules, "winsound", fake_winsound)
+    monkeypatch.setattr(tts_mod, "sys", SimpleNamespace(platform="win32"))
+    player = LocalDesktopTTSPlayer()
+    assert player.play_audio_bytes(wav_buf.getvalue(), mime_type="audio/wav", on_done=done_event.set) is True
+    assert done_event.wait(timeout=1.5), "Win32 WAV duration watcher did not invoke on_done()"
+    assert player.is_speaking is False
+    assert played_files and not Path(played_files[0]).exists()
+
 
