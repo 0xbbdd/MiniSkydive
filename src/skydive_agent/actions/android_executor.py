@@ -231,13 +231,15 @@ def list_android_devices(adb_path: str = "adb") -> list[dict[str, str]]:
     return devices
 
 
+def _requested_android_serial(serial: str) -> str:
+    return serial.strip() or os.environ.get("ANDROID_SERIAL", "").strip()
+
+
 def pick_android_serial(serial: str = "", adb_path: str = "adb") -> str | None:
-    """Resolve an active (`state == 'device'`) ADB serial."""
-    if serial.strip():
-        return serial.strip()
-    env_serial = os.environ.get("ANDROID_SERIAL", "").strip()
-    if env_serial:
-        return env_serial
+    """Use the requested serial, or the first online device when none was specified."""
+    requested = _requested_android_serial(serial)
+    if requested:
+        return requested
     for d in list_android_devices(adb_path):
         if d["state"] == "device":
             return d["serial"]
@@ -276,19 +278,20 @@ def check_android_permissions(serial: str = "", adb_path: str = "adb") -> dict[s
     """Inspect ADB availability, authorized phone status, and physical screen dimensions."""
     adb = resolve_adb_binary(adb_path)
     devices = list_android_devices(adb or adb_path) if adb else []
-    ready_devices = [d for d in devices if d["state"] == "device"]
-    chosen = serial.strip() or (ready_devices[0]["serial"] if ready_devices else None)
-    dims = (_DEVICE_DIMENSIONS.get(chosen) if chosen else None) or (
-        query_android_display_size(chosen or "", adb or adb_path) if chosen else None
-    )
+    ready_serials = [d["serial"] for d in devices if d["state"] == "device"]
+    chosen = _requested_android_serial(serial) or (ready_serials[0] if ready_serials else None)
+    chosen_ready = chosen in ready_serials
+    dims = None
+    if chosen and chosen_ready:
+        dims = _DEVICE_DIMENSIONS.get(chosen) or query_android_display_size(chosen, adb or adb_path)
     return {
         "platform": "android",
         "adb_available": bool(adb),
         "adb_binary": adb,
         "devices": devices,
         "serial": chosen,
-        "screen_recording": bool(chosen and ready_devices),
-        "accessibility": bool(chosen and ready_devices),
+        "screen_recording": chosen_ready,
+        "accessibility": chosen_ready,
         "logical_width": float(dims[0]) if dims else None,
         "logical_height": float(dims[1]) if dims else None,
     }
