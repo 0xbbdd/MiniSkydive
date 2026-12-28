@@ -493,6 +493,46 @@ def test_submit_partial_speech_blocks_unsafe_verbs_until_final(tmp_path: Path) -
     assert exe.executed == []  # Neither `type` nor `press return` executed mid-sentence!
 
 
+@pytest.mark.parametrize("text", [
+    "先别打开微信", "不要打开浏览器", "不用切换到系统设置", "别打开B站",
+    "Don't open Chrome", "please don’t launch Notes", "do not visit GitHub",
+    "打开微信，不要打开浏览器", "don't open GitHub, open Chrome",
+])
+def test_negated_open_skips_instant_prep(text):
+    from skydive_agent.actions.parser import match_instant_partial_prep
+
+    assert match_instant_partial_prep(text) is None
+
+
+def test_negated_open_only_applies_to_launch_verbs():
+    from skydive_agent.actions.parser import match_instant_partial_prep
+
+    assert match_instant_partial_prep("分别打开浏览器").args["text"] == "Google Chrome"
+    assert match_instant_partial_prep("open GitHub, don't scroll").verb == "open_url"
+
+
+def test_negated_open_does_not_consume_the_next_launch(tmp_path: Path) -> None:
+    cfg = AppConfig()
+    cfg.context.runs_dir = str(tmp_path)
+    cfg.agent.dry_run = True
+    cfg.agent.auto_capture_screen = False
+    cfg.agent.early_action_on_partial = True
+    llm = _EarlyActionMockLLM(partial_reply="noop", final_reply='done "ok"')
+    exe = DryRunExecutor()
+    rt = SkyDiveRuntime(cfg, llm=llm, asr=MockASR(), executor=exe)
+
+    async def check():
+        first = await rt.submit_partial_speech("先别打开微信", wait=True)
+        assert first["status"] == "early_noop"
+        assert not any(c.verb == "open_app" for c in exe.executed)
+        second = await rt.submit_partial_speech("现在打开微信", wait=True)
+        assert second["instant"] is True
+        assert [c.raw for c in exe.executed if c.verb == "open_app"] == ['open_app "WeChat"']
+        assert len(llm.fast_messages) == 1
+
+    asyncio.run(check())
+
+
 def test_instant_partial_prelaunch_zero_llm_and_guardrail(tmp_path: Path) -> None:
     from skydive_agent.actions.parser import match_instant_partial_prep
 

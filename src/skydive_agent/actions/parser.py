@@ -443,6 +443,10 @@ _OPEN_VERB_RE = re.compile(
     r"(?:打开|启动|切到|切换|进入|回到|进一下|开一下|\b(?:open|launch|start|go to|visit|switch to)\b)",
     re.IGNORECASE,
 )
+_NEGATED_OPEN_RE = re.compile(
+    r"(?:不要|不用|不必|(?<!分)别|\b(?:do\s+not|don['’]?t|never)\b)\s*" + _OPEN_VERB_RE.pattern,
+    re.IGNORECASE,
+)
 _INSTANT_SITES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(?:bilibili|b站|哔哩哔哩|beli\s*beli)", re.IGNORECASE), "https://www.bilibili.com"),
     (re.compile(r"\bgithub\b", re.IGNORECASE), "https://github.com"),
@@ -551,7 +555,8 @@ def match_instant_partial_prep(partial_text: str, *, target: str | None = None) 
         return clear
     if not text or _DESTRUCTIVE_PARTIAL_RE.search(text):
         return None
-    if not _OPEN_VERB_RE.search(text):
+    # The target scan covers the whole partial, including any negated alternatives.
+    if not _OPEN_VERB_RE.search(text) or _NEGATED_OPEN_RE.search(text):
         return None
     for pat, url in _INSTANT_SITES:
         if pat.search(text):
