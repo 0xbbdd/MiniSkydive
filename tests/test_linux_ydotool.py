@@ -39,7 +39,7 @@ def test_wayland_ydotool_scroll_hotkeys_and_error_checking(monkeypatch: pytest.M
     async def _run() -> None:
         # 1. Scroll uses `ydotool mousemove -w` (not `ydotool click 0xC2` middle click).
         r_scroll = await ex.execute(parse_action_line("scroll 500 400 0 3"), frame)  # type: ignore[arg-type]
-        assert r_scroll.ok and ["ydotool", "mousemove", "-w", "--", "-x", "0", "-y", "-3"] in recorded
+        assert r_scroll.ok and ["ydotool", "mousemove", "-w", "-x", "0", "-y", "-3"] in recorded
         assert ["ydotool", "click", "0xC2"] not in recorded
         # 2. Hotkeys fall back from failing `wtype` to `ydotool key` with evdev keycodes.
         assert linux_executor.keys_to_evdev_keycodes(["shift", "plus"]) == [42, 13]
@@ -67,3 +67,56 @@ def test_check_linux_permissions_verifies_ydotool_socket(monkeypatch: pytest.Mon
     perms_up = linux_executor.check_linux_permissions()
     assert perms_up["ydotool_daemon_running"] is True and perms_up["input_backend"] == "ydotool"
     assert perms_up["accessibility"] is True
+
+
+def _ydotool_mousemove_values(argv: list[str]) -> list[int] | None:
+    """Mirror `ydotool mousemove` argument parsing (Client/tool_mousemove.c, getopt_long "hawx:y:").
+
+    Returns the two values ydotool would use, or None where ydotool prints its help and exits 1.
+    """
+    import getopt
+
+    assert argv[:2] == ["ydotool", "mousemove"]
+    opts, rest = getopt.gnu_getopt(argv[2:], "hawx:y:", ["absolute", "help", "wheel", "xpos=", "ypos="])
+    def strtol(text: str) -> int:  # C strtol(): a non-numeric token reads as 0
+        try:
+            return int(text)
+        except ValueError:
+            return 0
+
+    values = [strtol(val) for flag, val in opts if flag in ("-x", "--xpos", "-y", "--ypos")]
+    values += [strtol(val) for val in rest]
+    return values if len(values) == 2 else None
+
+
+def test_ydotool_mousemove_arguments_parse_to_two_values(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The `--` form treats `-x 0 -y -3` as four positional values, so ydotool exits 1.
+    assert _ydotool_mousemove_values(["ydotool", "mousemove", "-w", "--", "-x", "0", "-y", "-3"]) is None
+    assert _ydotool_mousemove_values(["ydotool", "mousemove", "-w", "-x", "0", "-y", "-3"]) == [0, -3]
+
+    monkeypatch.setattr(linux_executor, "detect_linux_session_type", lambda env=None: "wayland")
+    recorded: list[list[str]] = []
+
+    def _fake_runner(argv: list[str], _stdin: bytes | None) -> subprocess.CompletedProcess[bytes]:
+        recorded.append(list(argv))
+        return subprocess.CompletedProcess(argv, 0, b"", b"")
+
+    ex = linux_executor.LinuxExecutor(
+        coord_space="pixel", bounds_provider=lambda: (0, 0, 1920, 1080), runner=_fake_runner
+    )
+    ex._has_tool = lambda name: name == "ydotool"  # type: ignore[method-assign]
+    frame = ScreenFrame(jpeg_bytes=b"x", width=1920, height=1080, seq=1)
+
+    async def _run() -> None:
+        for line in ("scroll 500 400 0 3", "scroll 500 400 0 -2", "scroll 500 400 4 0", "move 10 20"):
+            res = await ex.execute(parse_action_line(line), frame)  # type: ignore[arg-type]
+            assert res.ok, (line, res.error)
+
+    asyncio.run(_run())
+    moves = [argv for argv in recorded if argv[:2] == ["ydotool", "mousemove"]]
+    assert moves, recorded
+    for argv in moves:
+        assert _ydotool_mousemove_values(argv) is not None, argv
+    wheel = [_ydotool_mousemove_values(argv) for argv in moves if "-w" in argv]
+    # Model dy > 0 scrolls down (negative REL_WHEEL); dx > 0 scrolls right (positive REL_HWHEEL).
+    assert wheel == [[0, -3], [0, 2], [4, 0]]

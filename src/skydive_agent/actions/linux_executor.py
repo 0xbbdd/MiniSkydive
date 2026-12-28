@@ -896,10 +896,12 @@ class LinuxExecutor:
                     self._run_ydotool_checked(["ydotool", "click", code])
                 elif kind == "scroll":
                     # `ydotool mousemove -w`: positive y scrolls up, negative y scrolls down.
+                    # Pass the deltas as `-x`/`-y` options: after `--`, ydotool reads every token as a
+                    # positional value, so `-- -x 0 -y -3` is four values and exits 1 with help text.
                     dx_ticks, dy_ticks = int(a), int(b)
                     if dx_ticks != 0 or dy_ticks != 0:
                         self._run_ydotool_checked(
-                            ["ydotool", "mousemove", "-w", "--", "-x", str(dx_ticks), "-y", str(-dy_ticks)]
+                            ["ydotool", "mousemove", "-w", "-x", str(dx_ticks), "-y", str(-dy_ticks)]
                         )
             return
 
