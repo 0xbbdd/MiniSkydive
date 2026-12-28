@@ -1036,3 +1036,110 @@ def test_linux_client_sigterm_triggers_graceful_quit_and_restores_handlers() -> 
         assert signal.getsignal(signal.SIGTERM) == prev_term
     finally:
         client._restore_signal_handlers()
+
+
+def test_linux_session_skips_local_watch_when_client_owns_fresh_frame() -> None:
+    from skydive_agent.api.skydive_session import SkydiveAppSession
+
+    sess = object.__new__(SkydiveAppSession)
+    sess._resolved_target = lambda: "linux"  # type: ignore[method-assign]
+    sess._session_created = False
+    sess.client_capabilities = set()
+    sess._last_app_frame_at = 0.0
+
+    # Before handshake completes, do not race the Linux companion for screen capture.
+    assert sess._should_skip_local_watch() is True
+
+    # Native Linux client owns screen streaming (`fresh_frame`).
+    sess._session_created = True
+    sess.client_capabilities = {"fresh_frame", "virtual_cursor"}
+    assert sess._should_skip_local_watch() is True
+
+    # Standalone Web Console on Linux does not stream frames, so backend fallback watch remains active.
+    sess.client_capabilities = set()
+    assert sess._should_skip_local_watch() is False
+
+
+def test_provide_latest_frame_skips_local_linux_capture_when_client_owns_fresh_frame(monkeypatch: Any) -> None:
+    from types import SimpleNamespace
+
+    from skydive_agent.api import skydive_session
+    from skydive_agent.api.skydive_session import SkydiveAppSession
+
+    monkeypatch.setattr(skydive_session.sys, "platform", "linux")
+    sess = object.__new__(SkydiveAppSession)
+    sess._resolved_target = lambda: "linux"  # type: ignore[method-assign]
+    sess._session_created = True
+    sess.client_capabilities = {"fresh_frame", "virtual_cursor"}
+    sess.latest_app_frame = None
+    sess.runtime = SimpleNamespace(
+        cfg=SimpleNamespace(agent=SimpleNamespace(watch_max_edge=1280, jpeg_quality=60, dry_run=False))
+    )
+
+    calls = 0
+
+    def _local_capture(**kwargs: Any) -> ScreenFrame:
+        nonlocal calls
+        calls += 1
+        return ScreenFrame(jpeg_bytes=_make_jpeg(320, 200), width=320, height=200, seq=kwargs["seq"])
+
+    sess._capture_local_target = _local_capture  # type: ignore[method-assign]
+
+    frame = sess._provide_latest_frame(seq=3)
+    assert calls == 0
+    assert frame.seq == 3
+    assert len(frame.jpeg_bytes) > 0
+
+    # Standalone console without `fresh_frame` still falls back to local Brain capture.
+    sess.client_capabilities = set()
+    frame2 = sess._provide_latest_frame(seq=4)
+    assert calls == 1
+    assert frame2.seq == 4
+    assert frame2.width == 320
+
+
+def test_device_screenshot_skips_local_capture_while_linux_client_owns_capture(tmp_path: Path) -> None:
+    cfg = AppConfig()
+    cfg.agent.dry_run = True
+    cfg.agent.device_target = "linux"
+    runtime = SkyDiveRuntime(cfg, asr=MockASR(), history=HistoryStore(tmp_path, session_id="linux-cap-own"))
+
+    calls = 0
+
+    def _fake_capture(**kwargs: Any) -> ScreenFrame:
+        nonlocal calls
+        calls += 1
+        return ScreenFrame(jpeg_bytes=_make_jpeg(320, 200), width=320, height=200, seq=kwargs.get("seq", 0))
+
+    runtime._capture_native_screen = _fake_capture  # type: ignore[method-assign]
+
+    with TestClient(create_app(runtime=runtime)) as client:
+        # 1. Native Linux client with `fresh_frame` connected, no frame pushed yet -> Brain must not capture locally.
+        with client.websocket_connect("/v1/session") as ws:
+            ws.send_json({"type": "session.create", "data": {"mode": "drive", "capabilities": ["fresh_frame"]}})
+            _ = ws.receive_json()
+            _ = ws.receive_json()
+            resp = client.get("/v1/device/screenshot.jpg")
+            assert resp.status_code == 200
+            assert resp.headers["content-type"] == "image/jpeg"
+            assert calls == 0
+
+            # Once the client pushes a frame, `/v1/device/screenshot.jpg` serves it directly.
+            pushed = _make_jpeg(400, 240, (12, 34, 56))
+            ws.send_bytes(MEDIA_HEADER.pack(1, 0.05, 1) + pushed)
+            ws.send_json({"type": "media.frame.meta", "data": {"seq": 1, "display": 1, "width": 400, "height": 240}})
+            ws.send_json({"type": "live.stop", "data": {}})
+            _ = ws.receive_json()
+            resp_live = client.get("/v1/device/screenshot.jpg")
+            assert resp_live.status_code == 200
+            assert resp_live.content == pushed
+            assert calls == 0
+
+        # 2. Standalone Web Console without `fresh_frame` -> Brain local capture remains active.
+        with client.websocket_connect("/v1/session") as ws:
+            ws.send_json({"type": "session.create", "data": {"mode": "drive", "capabilities": []}})
+            _ = ws.receive_json()
+            _ = ws.receive_json()
+            resp2 = client.get("/v1/device/screenshot.jpg")
+            assert resp2.status_code == 200
+            assert calls == 1
