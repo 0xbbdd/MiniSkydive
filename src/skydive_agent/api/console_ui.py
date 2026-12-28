@@ -105,6 +105,7 @@ CONSOLE_HTML = r"""<!DOCTYPE html>
       <option value="android">📱 Android Phone (ADB)</option>
       <option value="windows">🪟 Windows Desktop</option>
       <option value="macos">🍎 macOS Desktop</option>
+      <option value="linux">🐧 Linux Desktop</option>
     </select>
     <select id="serialSelect" title="ADB Device Serial">
       <option value="">Auto ADB Device</option>
@@ -291,8 +292,8 @@ function connectWS() {
     } else if (t === "say") {
       showCaption(d.text, 7000);
       addLog("say", d.text);
-    } else if (t === "input.speech.final" || t === "asr.final") {
-      addLog("user", d.text);
+    } else if (t === "live.transcript") {
+      if (d.role === "user" && d.final) addLog("user", d.text);
     } else if (t === "task.updated" && d.summary) {
       refreshScreen();
     } else if (t === "error") {

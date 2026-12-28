@@ -195,13 +195,16 @@ def test_config_capture_quality_sync_and_clamping(tmp_path):
         assert c0["capture"]["jpeg_quality"] == cfg.agent.jpeg_quality
 
         c1 = client.post("/v1/config", json={"capture": {"max_edge": 1920, "jpeg_quality": 82}}).json()
-        assert c1["capture"] == {"max_edge": 1920, "jpeg_quality": 82}
+        assert c1["capture"]["max_edge"] == 1920
+        assert c1["capture"]["jpeg_quality"] == 82
+        assert c1["capture"]["display_target"] == "auto"
         assert rt.cfg.agent.watch_max_edge == 1920
         assert rt.cfg.agent.jpeg_quality == 82
 
         # Out-of-bounds values must clamp safely to [640..3840] and [30..95]
         c2 = client.post("/v1/config", json={"watch_max_edge": 99999, "jpeg_quality": 10}).json()
-        assert c2["capture"] == {"max_edge": 3840, "jpeg_quality": 30}
+        assert c2["capture"]["max_edge"] == 3840
+        assert c2["capture"]["jpeg_quality"] == 30
 
 
 # === test_session_isolation.py ===
@@ -1088,6 +1091,35 @@ from pathlib import Path
 from skydive_agent.mcp_server import SERVER_NAME, SkydiveMCPServer
 
 
+@pytest.mark.parametrize("goal, code, body, failed", [
+    ("test", 200, '{"status":"error","error":"offline"}', True),
+    ("test", 200, '{"status":"completed"}', False),
+    ("test", 200, '{"status":"paused"}', False),
+    ("test", 200, '{"status":"max_steps"}', False),
+    ("test", 503, "offline", True),
+    ("test", 200, "plain text", False),
+    ("test", 200, "[]", False),
+    ("", 200, '{"status":"error"}', False),
+])
+def test_mcp_delegate_reports_task_errors(monkeypatch, goal, code, body, failed):
+    import httpx
+
+    def respond(request):
+        if goal:
+            assert request.url.path == "/v1/input/text"
+            assert json.loads(request.content) == {"text": goal, "wait": True}
+        else:
+            assert request.url.path == "/health"
+        return httpx.Response(code, text=body)
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: client)
+    server = SkydiveMCPServer(dry_run=True)
+    reply = asyncio.run(server.handle_tool_call("computer_delegate", {"goal": goal}))
+    assert reply["content"][0]["text"] == body
+    assert reply["isError"] is failed
+
+
 def test_mcp_protocol_initialize_list_and_dry_run_actions() -> None:
     srv = SkydiveMCPServer(dry_run=True)
 
@@ -1142,6 +1174,39 @@ def test_mcp_protocol_initialize_list_and_dry_run_actions() -> None:
     assert open_res is not None
     assert open_res["result"]["isError"] is False
     assert 'open_url "https://github.com" -> OK' in open_res["result"]["content"][0]["text"]
+
+
+@pytest.mark.parametrize("tool, args, expected", [
+    ("computer_action", {"commands": ["click 12 34", "click 56 78"]},
+     ["click 12 34 -> OK", "click 56 78 -> ERR(rejected)"]),
+    ("computer_open", {"app": "Notes"}, ['open_app "Notes" -> OK']),
+])
+def test_mcp_post_action_capture_failure_keeps_results(monkeypatch, tool, args, expected):
+    server = SkydiveMCPServer(dry_run=True)
+    server._latest_frame = ScreenFrame(b"", 640, 480)
+
+    async def execute(cmd, frame):
+        if cmd.raw == "click 56 78":
+            return ActionResult(command=cmd, ok=False, error="rejected")
+        return ActionResult(command=cmd, ok=True)
+
+    executor = Mock(execute=AsyncMock(side_effect=execute))
+    capture = Mock(side_effect=OSError("capture unavailable"))
+    monkeypatch.setattr(server, "_executor_for", lambda *args: executor)
+    monkeypatch.setattr(server, "_capture", capture)
+    monkeypatch.setattr(server, "_dry_run", False)
+
+    reply = asyncio.run(server.handle_tool_call(tool, {**args, "settle_ms": 0}))
+
+    assert executor.execute.await_count == len(expected)
+    capture.assert_called_once()
+    assert reply["isError"] is True
+    assert [item["type"] for item in reply["content"]] == ["text"]
+    lines = reply["content"][0]["text"].splitlines()
+    assert len(lines) == len(expected) + 1
+    for line, result in zip(lines, expected):
+        assert line.startswith(result)
+    assert "Post-action screenshot failed: capture unavailable" in lines[-1]
 
 
 def test_mcp_stdio_subprocess_roundtrip() -> None:
@@ -1360,6 +1425,90 @@ from skydive_agent.agent.runtime import SkyDiveRuntime
 from skydive_agent.api.skydive_session import MEDIA_HEADER, SkydiveAppSession
 from skydive_agent.audio.asr import MockASR
 from skydive_agent.config import AgentConfig, AppConfig, VADConfig
+
+
+@pytest.mark.parametrize("message", ["media.frame.meta", "media.frame.result"])
+def test_late_frame_display_stays_with_its_frame(tmp_path, message):
+    async def check():
+        cfg = AppConfig(vad=VADConfig(backend="energy"), agent=AgentConfig(dry_run=True, device_target="windows"))
+        cfg.context.runs_dir = str(tmp_path)
+        session = SkydiveAppSession(None, SkyDiveRuntime(cfg, llm=object(), asr=MockASR()))
+        session._maybe_trigger_screen_watch = AsyncMock()
+        buffer = BytesIO()
+        Image.new("RGB", (8, 8)).save(buffer, format="JPEG")
+        for seq in (1, 2):
+            await session.handle_binary(MEDIA_HEADER.pack(1, 0.1, seq) + buffer.getvalue())
+
+        async def deliver(seq, display):
+            data = {"seq": seq, "display": display}
+            if message == "media.frame.result":
+                future = asyncio.get_running_loop().create_future()
+                session._fresh_frame_futures[str(seq)] = future
+                data.update(ok=True, request_id=str(seq), display_bounds=[0, 0, 8, 8])
+            await session.handle_json(json.dumps({"type": message, "data": data}))
+            if message == "media.frame.result":
+                return future.result()
+            return session._maybe_trigger_screen_watch.await_args.kwargs["frame_override"]
+
+        current = await deliver(2, 22)
+        assert current.display_id == session.display_id == 22
+        older = await deliver(1, 11)
+        assert (older.seq, older.display_id) == (1, 11)
+        assert session.latest_app_frame is current
+
+        session.emit = AsyncMock()
+        session.request_cmd = AsyncMock(return_value={"ok": True})
+        cmd = ActionCommand("click", {"x": 500, "y": 500, "button": "left"}, "click 500 500")
+        await session.runtime.executor.execute(cmd, current)
+        item = session.request_cmd.await_args.args[1]
+        assert (item["frame_seq"], item["target"]["display"]) == (2, 22)
+
+    asyncio.run(check())
+
+
+def test_unmatched_frame_result_does_not_change_display(tmp_path):
+    async def check():
+        cfg = AppConfig(vad=VADConfig(backend="energy"), agent=AgentConfig(dry_run=True, device_target="windows"))
+        cfg.context.runs_dir = str(tmp_path)
+        session = SkydiveAppSession(None, SkyDiveRuntime(cfg, llm=object(), asr=MockASR()))
+        session.display_id = 22
+        data = {"request_id": "expired", "ok": True, "seq": 1, "display": 11}
+        await session.handle_json(json.dumps({"type": "media.frame.result", "data": data}))
+        assert session.display_id == 22
+
+    asyncio.run(check())
+
+
+def test_expired_frame_result_still_sets_display_of_latest_frame(tmp_path):
+    async def check():
+        cfg = AppConfig(vad=VADConfig(backend="energy"), agent=AgentConfig(dry_run=True, device_target="windows"))
+        cfg.context.runs_dir = str(tmp_path)
+        session = SkydiveAppSession(None, SkyDiveRuntime(cfg, llm=object(), asr=MockASR()))
+        buffer = BytesIO()
+        Image.new("RGB", (8, 8)).save(buffer, format="JPEG")
+        for seq in (1, 2):
+            await session.handle_binary(MEDIA_HEADER.pack(1, 0.1, seq) + buffer.getvalue())
+        session.display_id = 11
+
+        async def expired_result(seq, display):
+            data = {"request_id": "timed_out", "ok": True, "seq": seq, "display": display}
+            await session.handle_json(json.dumps({"type": "media.frame.result", "data": data}))
+
+        # A late reply for an older frame does not move commands to its display.
+        await expired_result(1, 33)
+        assert session.display_id == 11
+        # The newest frame came from display 22 after its request timed out: commands follow it.
+        await expired_result(2, 22)
+        assert session.display_id == 22
+
+        session.emit = AsyncMock()
+        session.request_cmd = AsyncMock(return_value={"ok": True})
+        cmd = ActionCommand("click", {"x": 500, "y": 500, "button": "left"}, "click 500 500")
+        await session.runtime.executor.execute(cmd, session.latest_app_frame)
+        item = session.request_cmd.await_args.args[1]
+        assert (item["frame_seq"], item["target"]["display"]) == (2, 22)
+
+    asyncio.run(check())
 
 
 def test_watch_metadata_resolves_its_frame_not_the_latest_frame(tmp_path):

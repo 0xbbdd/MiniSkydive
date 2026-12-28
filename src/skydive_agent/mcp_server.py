@@ -291,7 +291,11 @@ class SkydiveMCPServer:
 
                 summary_text = "\n".join(results_summary)
                 if args.get("return_screenshot", True) and not use_dry:
-                    frame = self._capture(max_edge=int(args.get("max_edge", 1470)), target=eff_target, adb_serial=eff_serial)
+                    try:
+                        frame = self._capture(max_edge=int(args.get("max_edge", 1470)), target=eff_target, adb_serial=eff_serial)
+                    except Exception as exc:
+                        summary_text += f"\nPost-action screenshot failed: {exc}. Call computer_screenshot to check the current screen."
+                        return {"content": [{"type": "text", "text": summary_text}], "isError": True}
                     return {"content": self._frame_content(frame, summary_text), "isError": not all_ok}
                 return {"content": [{"type": "text", "text": summary_text}], "isError": not all_ok}
 
@@ -325,7 +329,13 @@ class SkydiveMCPServer:
                         resp = await client.get(f"{base}/health")
                         return {"content": [{"type": "text", "text": resp.text}], "isError": resp.status_code >= 400}
                     resp = await client.post(f"{base}/v1/input/text", json={"text": goal, "wait": True})
-                    return {"content": [{"type": "text", "text": resp.text}], "isError": resp.status_code >= 400}
+                    # The daemon can return a task error inside a successful HTTP response.
+                    try:
+                        result = resp.json()
+                    except ValueError:
+                        result = None
+                    failed = isinstance(result, dict) and result.get("status") == "error"
+                    return {"content": [{"type": "text", "text": resp.text}], "isError": resp.status_code >= 400 or failed}
 
             return {"content": [{"type": "text", "text": f"Unknown tool: {name}"}], "isError": True}
         except Exception as exc:

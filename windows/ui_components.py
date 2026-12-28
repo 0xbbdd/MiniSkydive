@@ -25,7 +25,7 @@ from skydive_agent.actions.windows_executor import is_windows_admin_or_high_inte
 
 KEY_COLOR = "#010203"
 DIALECTS = {
-    "deepseek": ("http://127.0.0.1:8000/v1", ""),
+    "deepseek": ("", ""),
     "openai_realtime": ("wss://api.openai.com/v1/realtime", "gpt-4o-realtime-preview"),
     "gemini_live": ("wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent", "gemini-2.0-flash-live-001"),
 }
@@ -261,6 +261,14 @@ class RichWindowsUIMixin:
                     self._clear_virtual_cursor()
                 self._save_settings_fn({"virtual_cursor": value})
                 self._post_config({"virtual_cursor": value})
+            elif attr == "tts_enabled":
+                if not value and hasattr(self, "tts_player"):
+                    self.tts_player.stop()
+                    self._post_net("json", {"type": "tts.state", "data": {"speaking": False}})
+                if hasattr(self, "_apply_tts_btn_style"):
+                    self._apply_tts_btn_style()
+                self._save_settings_fn({"tts_enabled": value})
+                self._post_config({"tts": {"enabled": value}})
             else:
                 self._save_settings_fn({attr: value})
                 self._clear_rich_caption()
@@ -328,7 +336,7 @@ class RichWindowsUIMixin:
             root.wm_attributes("-transparentcolor", KEY_COLOR)
         root.geometry(f"{self._bar_w}x{self._bar_h}+{self._bar_xy[0]}+{self._bar_xy[1]}")
         ui_glass.attach(root, self._bar_h / 2, sp(24), self._bar_opacity,
-                        fill=self.p["bar_bg"], clear=self._clear_glass)
+                        exclude=True, fill=self.p["bar_bg"], clear=self._clear_glass)
         self.bar_canvas = tk.Canvas(root, highlightthickness=0, bd=0, bg=KEY_COLOR)
         self.bar_canvas.pack(fill="both", expand=True)
         self.bar_canvas.bind("<ButtonPress-1>", self._on_drag_start)
@@ -607,6 +615,8 @@ class RichWindowsUIMixin:
             self._draft.set("")
 
     def _send_task(self, text):
+        if hasattr(self, "tts_player") and self.tts_player is not None:
+            self.tts_player.stop()
         if self._post_net("json", {"type": "input.text.append", "data": {"text": text}}):
             return True
         self._show_reply_card(self._t("msg_not_sent"), is_warning=True)
@@ -1024,13 +1034,15 @@ class RichWindowsUIMixin:
         saved = self._load_settings_fn()
         values = {
             "dialect": "deepseek", "url": "", "model": "", "token": "",
-            "asr_mode": "local", "asr_endpoint": "", "asr_model": "", "asr_api_key": "",
+            "asr_mode": "local", "asr_profile": "sensevoice-small",
+            "asr_endpoint": "", "asr_model": "", "asr_api_key": "",
             "capture_max_edge": self.max_edge, "capture_jpeg_quality": self.jpeg_quality,
-            "device_target": "windows",
+            "device_target": "windows", "display_target": getattr(self, "display_target", "auto") or "auto",
         }
         f = self._form = {k: self.tk.StringVar(master=self.root, value=saved.get(k, v)
                           if k not in ("token", "asr_api_key") else "") for k, v in values.items()}
         initial = {k: var.get() for k, var in f.items()}
+        initial_tts = self.tts_enabled
         self._has_secret = {k: bool(saved.get(k)) for k in ("token", "asr_api_key")}
         self._notice = ""
         self._reachable = self.out_queue is not None
@@ -1043,13 +1055,16 @@ class RichWindowsUIMixin:
                     cfg = json.loads(response.read())
                 with self._opener_ref.open(base + "/v1/device", timeout=1.8) as response:
                     device = json.loads(response.read())
-                llm, asr, capture = (cfg.get(key) or {} for key in ("llm", "asr", "capture"))
+                llm, asr, tts_c, capture = (cfg.get(key) or {} for key in ("llm", "asr", "tts", "capture"))
+                tts_enabled = tts_c.get("enabled") if isinstance(tts_c, dict) else None
                 live = {
                     "dialect": llm.get("dialect"), "url": llm.get("base_url", cfg.get("url")),
                     "model": llm.get("model", cfg.get("model")), "asr_mode": asr.get("mode"),
+                    "asr_profile": asr.get("local_profile") or "sensevoice-small",
                     "asr_endpoint": asr.get("endpoint"), "asr_model": asr.get("model"),
                     "capture_max_edge": capture.get("max_edge"), "capture_jpeg_quality": capture.get("jpeg_quality"),
                     "device_target": "android" if device.get("configured_target") == "android" else "windows",
+                    "display_target": cfg.get("display_target") or getattr(self, "display_target", "auto") or "auto",
                 }
             except (OSError, ValueError, AttributeError):
                 return
@@ -1062,6 +1077,9 @@ class RichWindowsUIMixin:
                     self._update_connection()
                 if any(f[k].get() != val for k, val in initial.items()):
                     return
+                # TTS is an immediate switch, separate from the editable StringVars.
+                if self.tts_enabled == initial_tts and isinstance(tts_enabled, bool):
+                    self.tts_enabled = tts_enabled
                 for key, value in live.items():
                     if value is not None:
                         f[key].set(value)
@@ -1116,12 +1134,21 @@ class RichWindowsUIMixin:
             record.update(capture_max_edge=edge, capture_jpeg_quality=quality)
             self.max_edge, self.jpeg_quality = edge, quality
         else:
-            for k in ("capture_max_edge", "capture_jpeg_quality", "device_target"):
+            for k in ("capture_max_edge", "capture_jpeg_quality", "device_target", "display_target"):
                 record.pop(k, None)
         payload = {k: record[k] for k in ("url", "model", "dialect", "token") if k in record}
-        payload["asr"] = {k[4:]: v for k, v in record.items() if k.startswith("asr_") and (v or k == "asr_mode")}
+        asr_payload = {k[4:]: v for k, v in record.items()
+                       if k.startswith("asr_") and k != "asr_profile" and (v or k == "asr_mode")}
+        if record.get("asr_profile"):
+            asr_payload["local_profile"] = record["asr_profile"]
+        payload["asr"] = asr_payload
         if not quick:
             payload["capture"] = {"max_edge": edge, "jpeg_quality": quality}
+            if record.get("display_target"):
+                payload["display_target"] = record["display_target"]
+                self.display_target = record["display_target"]
+                if hasattr(self, "executor"):
+                    self.executor.display_target = self.display_target
         self._save_settings_fn(record)
         for k in self._has_secret:
             if record.get(k):
@@ -1267,6 +1294,19 @@ class RichWindowsUIMixin:
         self._segmented(row, [("local", t("asr_local")), ("http", t("asr_remote"))],
                         f["asr_mode"].get(), select_asr)
         if f["asr_mode"].get() == "local":
+            if not quick:
+                def select_asr_profile(val):
+                    f["asr_profile"].set(val)
+                    self._notice = ""
+                    self._refresh_form()
+
+                prow = self._row(asr, "lbl_asr_profile", 41)
+                self._segmented(
+                    prow,
+                    [("sensevoice-small", "SenseVoice"), ("paraformer-zh", "Paraformer"), ("whisper-small", "Whisper")],
+                    f["asr_profile"].get() or "sensevoice-small",
+                    select_asr_profile,
+                )
             self._label(asr, t("desc_asr_local"), 12, color="secondary").pack(anchor="w", pady=(0, sp(7)))
         else:
             field(asr, "lbl_asr_endpoint", "asr_endpoint", "https://…")
@@ -1439,6 +1479,25 @@ class RichWindowsUIMixin:
         self._segmented(self._row(group, "lbl_target", 43),
                         [("windows", t("opt_windows")), ("android", t("opt_android"))],
                         self._form["device_target"].get(), target)
+        if self._form["device_target"].get() == "windows":
+            from skydive_agent.actions.windows_executor import list_windows_displays
+
+            disps = list_windows_displays()
+            disp_opts = [("auto", t("opt_disp_auto"))] + [(str(d.get("id", idx + 1)), f"#{d.get('id', idx + 1)}") for idx, d in enumerate(disps[:4])]
+
+            def select_disp(val):
+                self._form["display_target"].set(val)
+                self.display_target = val
+                if hasattr(self, "executor"):
+                    self.executor.display_target = val
+                self._save_settings_fn({"display_target": val})
+                self._post_config({"display_target": val})
+                self._draw_settings()
+
+            cur_dt = self._form["display_target"].get() or "auto"
+            if cur_dt not in {k for k, _ in disp_opts}:
+                cur_dt = "auto"
+            self._segmented(self._row(group, "lbl_display", 43), disp_opts, cur_dt, select_disp)
         row = self._row(group, height=46)
         self._button(row, t("btn_web_mirror"), lambda: webbrowser.open(self._http_base() + "/console")).pack(side="right")
         self._label(row, self.ws_url.split("?")[0], 12, color="secondary", mono=True, anchor="w",
@@ -1446,6 +1505,7 @@ class RichWindowsUIMixin:
         group = self._group(body, "grp_behavior")
         self._switch(self._row(group, "sw_cursor", 42), "virtual_cursor_enabled")
         self._switch(self._row(group, "sw_caption", 42), "route_replies_to_captions")
+        self._switch(self._row(group, "sw_tts", 42), "tts_enabled")
 
     def _permissions(self, body):
         sp, t = self._sp, self._t
