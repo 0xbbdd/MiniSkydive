@@ -1120,6 +1120,30 @@ def test_mcp_delegate_reports_task_errors(monkeypatch, goal, code, body, failed)
     assert reply["isError"] is failed
 
 
+@pytest.mark.parametrize("commands", [
+    "click 12 34\nclick bad 20\npress enter",
+    ["click 12 34", "click bad 20", "press enter"],
+])
+def test_mcp_mixed_commands_report_parse_errors_in_order(commands):
+    srv = SkydiveMCPServer(dry_run=True)
+    result = asyncio.run(srv.handle_tool_call("computer_action", {"commands": commands}))
+
+    assert result["isError"] is True
+    first, invalid, last = result["content"][0]["text"].splitlines()
+    assert first.startswith("click 12 34 -> OK")
+    assert invalid.startswith("click bad 20 -> ERR")
+    assert last.startswith("press enter -> OK")
+
+
+def test_mcp_mixed_commands_ignore_comments_and_blank_lines():
+    srv = SkydiveMCPServer(dry_run=True)
+    args = {"commands": "# first step\n\nclick 12 34"}
+    result = asyncio.run(srv.handle_tool_call("computer_action", args))
+
+    assert result["isError"] is False
+    assert result["content"][0]["text"].startswith("click 12 34 -> OK")
+
+
 def test_mcp_protocol_initialize_list_and_dry_run_actions() -> None:
     srv = SkydiveMCPServer(dry_run=True)
 
