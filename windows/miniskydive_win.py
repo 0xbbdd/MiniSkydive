@@ -44,7 +44,7 @@ from skydive_agent.actions.windows_executor import (
 from skydive_agent.audio.tts import LocalDesktopTTSPlayer
 from skydive_agent.api.skydive_session import resample_pcm16
 from skydive_agent.audio.mic import enqueue_audio_chunk
-from skydive_agent.types import ScreenFrame
+from skydive_agent.types import ActionCommand, ScreenFrame
 
 if __package__:
     from .ui_components import RichWindowsUIMixin
@@ -460,6 +460,28 @@ class _FramePublisher:
             )
             self.latest = frame
             await self._ws.send(json.dumps({"type": event_type, "data": {**data, "seq": frame.seq}}))
+
+
+# Desktop verbs carried by computer.commands after normalizing double/right clicks.
+_WIRE_ACTIONS = {
+    "move", "click", "double_click", "right_click", "drag", "scroll", "mouse_down", "mouse_up",
+    "type", "press", "hotkey", "wait", "done", "noop",
+}
+
+
+def _parse_wire_action(line: str, target: Any) -> ActionCommand | None:
+    # The model parser also accepts JSON. The desktop protocol sends a plain command line.
+    if line.startswith("{") or (target is not None and not isinstance(target, dict)):
+        return None
+    try:
+        parsed = parse_action_line(line)
+    except (ValueError, OverflowError):
+        return None
+    if parsed is None or parsed.verb not in _WIRE_ACTIONS:
+        return None
+    if parsed.verb in ("press", "hotkey") and not parsed.args.get("keys"):
+        return None
+    return parsed
 
 
 def _session_task_id(payload: dict[str, Any]) -> str | None:
@@ -2306,6 +2328,8 @@ class MiniSkydiveWindowsClient(RichWindowsUIMixin):
                             elif etype == "computer.commands":
                                 results = []
                                 for item in d.get("cmds") or []:
+                                    if not isinstance(item, dict):
+                                        item = {}
                                     cid = item.get("cmd_id", "")
                                     line = str(item.get("line", ""))
                                     # Wire lines from SkydiveAppSession are translated into frame pixels
@@ -2314,8 +2338,10 @@ class MiniSkydiveWindowsClient(RichWindowsUIMixin):
                                         wire_norm = "double_click " + wire_norm[7:]
                                     elif wire_norm.startswith("click ") and wire_norm.endswith(" right"):
                                         wire_norm = "right_click " + wire_norm[6:-6].strip()
-                                    parsed = parse_action_line(wire_norm)
-                                    ok, err = True, None
+                                    parsed = _parse_wire_action(wire_norm, item.get("target"))
+                                    # The session may finish with an empty message, which has no input to execute.
+                                    ok = parsed is not None or wire_norm == 'done ""'
+                                    err = None if ok else "unsupported_command"
                                     t_exec0 = time.perf_counter()
                                     if parsed is not None:
                                         tgt = item.get("target")
