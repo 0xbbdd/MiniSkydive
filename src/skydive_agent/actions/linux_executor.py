@@ -17,6 +17,7 @@ import math
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -128,6 +129,61 @@ X11_KEYSYM_MAP: dict[str, str] = {
     "\\": "backslash",
     "`": "grave",
 }
+
+# Linux evdev keycodes (`linux/input-event-codes.h`) for `ydotool key`
+LINUX_EVDEV_KEYCODES: dict[str, int] = {
+    "Escape": 1, "1": 2, "2": 3, "3": 4, "4": 5, "5": 6, "6": 7, "7": 8, "8": 9, "9": 10, "0": 11,
+    "minus": 12, "equal": 13, "BackSpace": 14, "Tab": 15,
+    "q": 16, "w": 17, "e": 18, "r": 19, "t": 20, "y": 21, "u": 22, "i": 23, "o": 24, "p": 25,
+    "bracketleft": 26, "bracketright": 27, "Return": 28, "ctrl": 29,
+    "a": 30, "s": 31, "d": 32, "f": 33, "g": 34, "h": 35, "j": 36, "k": 37, "l": 38,
+    "semicolon": 39, "apostrophe": 40, "grave": 41, "shift": 42, "backslash": 43,
+    "z": 44, "x": 45, "c": 46, "v": 47, "b": 48, "n": 49, "m": 50,
+    "comma": 51, "period": 52, "slash": 53, "alt": 56, "space": 57, "Caps_Lock": 58,
+    "F1": 59, "F2": 60, "F3": 61, "F4": 62, "F5": 63, "F6": 64, "F7": 65, "F8": 66, "F9": 67, "F10": 68,
+    "F11": 87, "F12": 88, "Home": 102, "Up": 103, "Prior": 104, "Left": 105, "Right": 106,
+    "End": 107, "Down": 108, "Next": 109, "Insert": 110, "Delete": 111, "super": 125,
+}
+
+
+def keys_to_evdev_keycodes(norm_keys: list[str]) -> list[int] | None:
+    """Convert normalized Linux key names to evdev keycodes, or ``None`` if any key is unmapped."""
+    codes: list[int] = []
+    for k in norm_keys:
+        if k == "plus":
+            for kc in (LINUX_EVDEV_KEYCODES["shift"], LINUX_EVDEV_KEYCODES["equal"]):
+                if kc not in codes:
+                    codes.append(kc)
+            continue
+        kc = LINUX_EVDEV_KEYCODES.get(k)
+        if kc is None:
+            kc = LINUX_EVDEV_KEYCODES.get(k.lower())
+        if kc is None:
+            return None
+        if kc not in codes:
+            codes.append(kc)
+    return codes
+
+
+def _ydotool_socket_available(env: dict[str, str] | None = None) -> bool:
+    """Return True only when a live `ydotoold` Unix socket exists."""
+    e = env if env is not None else os.environ
+    explicit = (e.get("YDOTOOL_SOCKET") or "").strip()
+    candidates: list[str] = [explicit] if explicit else []
+    if not candidates:
+        runtime_dir = (e.get("XDG_RUNTIME_DIR") or "").strip()
+        if runtime_dir:
+            candidates.append(os.path.join(runtime_dir, ".ydotool_socket"))
+        elif hasattr(os, "getuid"):
+            candidates.append(f"/run/user/{os.getuid()}/.ydotool_socket")
+        candidates.append("/tmp/.ydotool_socket")
+    for path in candidates:
+        try:
+            if stat.S_ISSOCK(os.stat(path).st_mode):
+                return True
+        except OSError:
+            continue
+    return False
 
 _XRANDR_CUR_RE = re.compile(r"current\s+(\d+)\s*x\s*(\d+)", re.IGNORECASE)
 _XRANDR_PRI_RE = re.compile(r"connected(?:\s+primary)?\s+(\d+)x(\d+)\+(-?\d+)\+(-?\d+)")
@@ -485,7 +541,7 @@ def check_linux_permissions() -> dict[str, Any]:
     session_type = detect_linux_session_type()
     ox, oy, sw, sh = get_linux_primary_bounds()
     has_xdotool = bool(shutil.which("xdotool"))
-    has_ydotool = bool(shutil.which("ydotool"))
+    has_ydotoold = bool(shutil.which("ydotool")) and _ydotool_socket_available()
     has_wtype = bool(shutil.which("wtype"))
     has_xtest = False
     if sys.platform.startswith("linux"):
@@ -512,11 +568,14 @@ def check_linux_permissions() -> dict[str, Any]:
             "pil_imagegrab",
         )
     )
-    input_backend = (
-        "xdotool"
-        if (session_type != "wayland" and has_xdotool)
-        else ("ydotool" if has_ydotool else ("xtest_ctypes" if has_xtest else "none"))
-    )
+    if session_type == "wayland":
+        input_backend = "ydotool" if has_ydotoold else ("wtype" if has_wtype else "none")
+    else:
+        input_backend = (
+            "xdotool"
+            if has_xdotool
+            else ("xtest_ctypes" if has_xtest else ("ydotool" if has_ydotoold else "none"))
+        )
     return {
         "platform": sys.platform,
         "session_type": session_type,
@@ -524,8 +583,9 @@ def check_linux_permissions() -> dict[str, Any]:
         "wayland_display": os.environ.get("WAYLAND_DISPLAY", ""),
         "capture_backend": capture_tool,
         "input_backend": input_backend,
+        "ydotool_daemon_running": has_ydotoold,
         "screen_recording": session_type in ("x11", "wayland") and (has_mss or capture_tool != "none"),
-        "accessibility": input_backend != "none" or has_wtype,
+        "accessibility": input_backend != "none",
         "origin_x": ox,
         "origin_y": oy,
         "width": sw,
@@ -756,6 +816,8 @@ class LinuxExecutor:
         if self._runner is not None:
             # In injected test runner mode, treat xdotool/xdg-open/xclip as available unless overridden
             return name in ("xdotool", "xdg-open", "xclip")
+        if name == "ydotool":
+            return bool(shutil.which("ydotool")) and _ydotool_socket_available()
         return bool(shutil.which(name))
 
     def _map_xy(self, x: float, y: float, frame: ScreenFrame | None) -> tuple[int, int]:
@@ -783,8 +845,15 @@ class LinuxExecutor:
             return 2
         return 1
 
+    def _run_ydotool_checked(self, argv: list[str]) -> None:
+        res = self._run_cmd(argv)
+        if res.returncode != 0:
+            detail = (res.stderr or res.stdout or b"").decode("utf-8", errors="replace").strip()
+            raise RuntimeError(f"ydotool failed ({' '.join(argv)}): {detail or f'rc={res.returncode}'}")
+
     def _pointer_sync(self, ops: list[tuple[str, int, int]]) -> None:
-        if self._has_tool("xdotool") and detect_linux_session_type() != "wayland":
+        is_wayland = detect_linux_session_type() == "wayland"
+        if self._has_tool("xdotool") and not is_wayland:
             args = ["xdotool"]
             for kind, a, b in ops:
                 if kind in ("move", "move_fast"):
@@ -799,6 +868,13 @@ class LinuxExecutor:
                     args.extend(["mousedown", str(a)])
                 elif kind == "up":
                     args.extend(["mouseup", str(a)])
+                elif kind == "scroll":
+                    # X11 wheel buttons: 4=up, 5=down, 6=left, 7=right
+                    for ticks, neg_btn, pos_btn in ((int(b), 4, 5), (int(a), 6, 7)):
+                        if ticks != 0:
+                            btn = neg_btn if ticks < 0 else pos_btn
+                            cnt = abs(ticks)
+                            args.extend(["click", "--repeat", str(cnt), "--delay", "55", str(btn)] if cnt > 1 else ["click", str(btn)])
             res = self._run_cmd(args)
             if res.returncode != 0:
                 raise RuntimeError(f"xdotool failed: {res.stderr.decode('utf-8', errors='replace').strip()}")
@@ -807,21 +883,30 @@ class LinuxExecutor:
         if self._has_tool("ydotool"):
             for kind, a, b in ops:
                 if kind in ("move", "move_fast"):
-                    self._run_cmd(["ydotool", "mousemove", "--absolute", "-x", str(a), "-y", str(b)])
+                    self._run_ydotool_checked(["ydotool", "mousemove", "--absolute", "-x", str(a), "-y", str(b)])
                 elif kind == "click":
                     code = "0xC0" if a == 1 else ("0xC1" if a == 3 else "0xC2")
                     for _ in range(max(1, b)):
-                        self._run_cmd(["ydotool", "click", code])
+                        self._run_ydotool_checked(["ydotool", "click", code])
                 elif kind == "down":
                     code = "0x40" if a == 1 else ("0x41" if a == 3 else "0x42")
-                    self._run_cmd(["ydotool", "click", code])
+                    self._run_ydotool_checked(["ydotool", "click", code])
                 elif kind == "up":
                     code = "0x80" if a == 1 else ("0x81" if a == 3 else "0x82")
-                    self._run_cmd(["ydotool", "click", code])
+                    self._run_ydotool_checked(["ydotool", "click", code])
+                elif kind == "scroll":
+                    # `ydotool mousemove -w`: positive y scrolls up, negative y scrolls down.
+                    # Pass the deltas as `-x`/`-y` options: after `--`, ydotool reads every token as a
+                    # positional value, so `-- -x 0 -y -3` is four values and exits 1 with help text.
+                    dx_ticks, dy_ticks = int(a), int(b)
+                    if dx_ticks != 0 or dy_ticks != 0:
+                        self._run_ydotool_checked(
+                            ["ydotool", "mousemove", "-w", "-x", str(dx_ticks), "-y", str(-dy_ticks)]
+                        )
             return
 
         # Zero-CLI X11 fallback via libX11 + libXtst
-        if sys.platform.startswith("linux") and os.environ.get("DISPLAY"):
+        if not is_wayland and sys.platform.startswith("linux") and os.environ.get("DISPLAY"):
             if self._xtest is None:
                 self._xtest = _XTestFallback()
             expanded: list[tuple[str, int, int]] = []
@@ -832,12 +917,21 @@ class LinuxExecutor:
                     for _ in range(max(1, b)):
                         expanded.append(("down", a, 0))
                         expanded.append(("up", a, 0))
+                elif kind == "scroll":
+                    for ticks, neg_btn, pos_btn in ((int(b), 4, 5), (int(a), 6, 7)):
+                        if ticks != 0:
+                            btn = neg_btn if ticks < 0 else pos_btn
+                            for _ in range(abs(ticks)):
+                                expanded.append(("down", btn, 0))
+                                expanded.append(("up", btn, 0))
                 else:
                     expanded.append((kind, a, b))
             self._xtest.pointer_op(expanded)
             return
 
-        raise RuntimeError("No Linux pointer backend available (install `xdotool` for X11 or `ydotool` for Wayland)")
+        raise RuntimeError(
+            "No Linux pointer backend available (install `xdotool` on X11, or run `ydotoold` + `ydotool` on Wayland)"
+        )
 
     def _type_text_sync(self, text: str) -> None:
         if not text:
@@ -865,13 +959,14 @@ class LinuxExecutor:
         if is_wayland and self._has_tool("wl-copy") and self._has_tool("ydotool"):
             c_res = self._run_cmd(["wl-copy"], stdin_bytes=text.encode("utf-8"))
             if c_res.returncode == 0:
-                self._run_cmd(["ydotool", "key", "29:1", "47:1", "47:0", "29:0"])  # Ctrl+V
+                if self._runner is None:
+                    time.sleep(0.03)
+                self._run_ydotool_checked(["ydotool", "key", "29:1", "47:1", "47:0", "29:0"])  # Ctrl+V
                 return
 
         if not has_non_ascii and self._has_tool("ydotool"):
-            res = self._run_cmd(["ydotool", "type", "--", text])
-            if res.returncode == 0:
-                return
+            self._run_ydotool_checked(["ydotool", "type", "--", text])
+            return
 
         # Zero-dependency X11 XTest fallback when `xdotool` is not installed on vanilla Ubuntu/Linux
         if not is_wayland and sys.platform.startswith("linux") and os.environ.get("DISPLAY"):
@@ -911,6 +1006,12 @@ class LinuxExecutor:
                 w_args.extend(["-m", mod_name_map[m]])
             res = self._run_cmd(w_args)
             if res.returncode == 0:
+                return
+        if is_wayland and self._has_tool("ydotool"):
+            keycodes = keys_to_evdev_keycodes(norm)
+            if keycodes:
+                seq = [f"{kc}:1" for kc in keycodes] + [f"{kc}:0" for kc in reversed(keycodes)]
+                self._run_ydotool_checked(["ydotool", "key", *seq])
                 return
         if not is_wayland and sys.platform.startswith("linux") and os.environ.get("DISPLAY"):
             if self._xtest is None:
@@ -1041,14 +1142,17 @@ class LinuxExecutor:
                 px, py = self._map_xy(a["x"], a["y"], frame)
                 dx = int(a.get("dx", 0))
                 dy = int(a.get("dy", 0))
-                ops = [("move", px, py)]
-                # X11 wheel buttons: 4=up, 5=down, 6=left, 7=right
+                dx_ticks = 0
+                dy_ticks = 0
                 if dy != 0:
-                    ticks = max(1, min(20, abs(dy) if abs(dy) <= 20 else max(1, abs(dy) // 60)))
-                    ops.append(("click", 4 if dy < 0 else 5, ticks))
+                    mag_y = max(1, min(20, abs(dy) if abs(dy) <= 20 else max(1, abs(dy) // 60)))
+                    dy_ticks = mag_y if dy > 0 else -mag_y
                 if dx != 0:
-                    ticks_x = max(1, min(20, abs(dx) if abs(dx) <= 20 else max(1, abs(dx) // 60)))
-                    ops.append(("click", 6 if dx < 0 else 7, ticks_x))
+                    mag_x = max(1, min(20, abs(dx) if abs(dx) <= 20 else max(1, abs(dx) // 60)))
+                    dx_ticks = mag_x if dx > 0 else -mag_x
+                ops = [("move", px, py)]
+                if dx_ticks != 0 or dy_ticks != 0:
+                    ops.append(("scroll", dx_ticks, dy_ticks))
                 await asyncio.to_thread(self._pointer_sync, ops)
             elif v == "type":
                 await asyncio.to_thread(self._type_text_sync, str(a.get("text", "")))
