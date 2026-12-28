@@ -6,6 +6,28 @@ import Testing
 @Suite("MiniSkydiveKit Clean-Room Tests")
 struct MiniSkydiveKitTests {
 
+    @Test("Drive changes send explicit consent and invalidate queued desktop input")
+    func driveModeChanges() {
+        var mode = SessionDriveMode(enabled: false)
+        #expect(mode.wireValue == "dry-run")
+        #expect(mode.update(false) == nil)
+        #expect(!mode.allows("drive", receivedAt: mode.revision))
+        #expect(mode.allows("dry-run", receivedAt: mode.revision))
+
+        let on = mode.update(true)
+        #expect(on?["mode"] as? String == "drive")
+        #expect(on?["drive_consent"] as? Bool == true)
+        let queued = mode.revision
+        #expect(mode.allows("drive", receivedAt: queued))
+
+        let off = mode.update(false)
+        #expect(off?["mode"] as? String == "dry-run")
+        #expect(off?["drive_consent"] as? Bool == false)
+        #expect(!mode.allows("drive", receivedAt: queued))
+        _ = mode.update(true)
+        #expect(!mode.allows("drive", receivedAt: queued))
+    }
+
     @Test("MediaPacketCodec encodes and decodes big-endian >BdI headers accurately")
     func mediaPacketRoundTrip() {
         let payload = Data([0xDE, 0xAD, 0xBE, 0xEF])

@@ -1357,6 +1357,26 @@ class SkydiveAppSession:
                 if len(self._ptt_audio) + len(payload) <= 24000 * 2 * 120:
                     self._ptt_audio.extend(payload)
 
+    def _apply_mode(self, mode: str) -> None:
+        self.mode = mode
+        agent = self.runtime.cfg.agent
+        agent.dry_run = mode == "dry-run"
+        agent.allow_slow_bash = not agent.dry_run and self.base_runtime.cfg.agent.allow_slow_bash
+
+    async def _change_drive_mode(self, enabled: bool) -> None:
+        # Keep both transitions in dry-run until work from the old mode has stopped.
+        self._apply_mode("dry-run")
+        was_speaking = self.runtime.vad.in_speech
+        self._discard_pending_speech()
+        reason = "drive_mode_enabled" if enabled else "drive_consent_revoked"
+        if self._realtime is not None:
+            await self._realtime.cancel_current(reason=reason)
+        await self.runtime.stop_current(reason=reason)
+        if was_speaking:
+            await self.emit("live.activity", who="user", active=False)
+        if enabled:
+            self._apply_mode("drive")
+
     def _frame_display_id(self, frame: ScreenFrame, display: Any) -> str | int | None:
         # A late reply still describes its own frame, but commands target the latest one.
         if type(display) is int and display > 0:
@@ -1384,10 +1404,7 @@ class SkydiveAppSession:
             self.modes = MODES.intersection(modes) | {"drive", "dry-run"}
             self.drive_consent = True
             req_mode = str(d.get("mode") or "drive")
-            self.mode = req_mode if req_mode in self.modes else "drive"
-            self.runtime.cfg.agent.dry_run = self.mode == "dry-run"
-            if self.mode == "dry-run":
-                self.runtime.cfg.agent.allow_slow_bash = False
+            self._apply_mode(req_mode if req_mode in self.modes else "drive")
             if displays and isinstance(displays[0], dict) and isinstance(displays[0].get("id"), int):
                 self.display_id = displays[0]["id"]
             target = d.get("target_app")
@@ -1522,9 +1539,14 @@ class SkydiveAppSession:
             if "drive_consent" in d:
                 self.drive_consent = d["drive_consent"] is True
                 if not self.drive_consent and self.mode == "drive":
-                    await self.runtime.stop_current(reason="drive_consent_revoked")
-                    self.mode = "dry-run"
-                    self.runtime.cfg.agent.dry_run = True
+                    await self._change_drive_mode(False)
+                elif (
+                    self.drive_consent
+                    and d.get("mode") == "drive"
+                    and self.mode == "dry-run"
+                    and "drive" in self.modes
+                ):
+                    await self._change_drive_mode(True)
             return
 
         if etype == "input.text.append":
