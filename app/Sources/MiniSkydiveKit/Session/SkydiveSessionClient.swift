@@ -30,6 +30,11 @@ struct SessionDriveMode {
     private(set) var revision = 0
     var wireValue: String { enabled ? "drive" : "dry-run" }
 
+    // Explicit, because a memberwise initializer takes the private access of the setters.
+    init(enabled: Bool = true) {
+        self.enabled = enabled
+    }
+
     mutating func update(_ enabled: Bool) -> [String: Any]? {
         guard self.enabled != enabled else { return nil }
         self.enabled = enabled
