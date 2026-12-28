@@ -680,6 +680,114 @@ def test_linux_sync_runtime_config_applies_virtual_cursor(monkeypatch: Any) -> N
     assert client.virtual_cursor_enabled is False
 
 
+def test_linux_offline_enter_keeps_input_without_queuing_it() -> None:
+    client = MiniSkydiveLinuxClient(
+        "ws://127.0.0.1:8790/v1/session",
+        tk_module=_HeadlessLinuxTkStub,
+        owns_backend=False,
+    )
+    try:
+        client.entry.insert(0, "open browser")
+        client._on_submit_text()
+        assert client.entry.get() == "open browser"
+        assert "disconnected" in client.caption_lbl.get().lower()
+    finally:
+        client._quit_app()
+
+
+def test_linux_cross_thread_send_is_bound_to_its_original_connection_queue() -> None:
+    client = MiniSkydiveLinuxClient(
+        "ws://127.0.0.1:8790/v1/session",
+        tk_module=_HeadlessLinuxTkStub,
+        owns_backend=False,
+    )
+    try:
+        async def _check() -> None:
+            client.net_loop = asyncio.get_running_loop()
+            first_q: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
+            second_q: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
+            client.out_queue = first_q
+
+            assert client._post_net("json", {"type": "input.text.append", "data": {"text": "old"}}) is True
+            client.out_queue = second_q
+            await asyncio.sleep(0)
+
+            assert first_q.qsize() == 1
+            assert second_q.qsize() == 0
+
+            client.out_queue = None
+            assert client._post_net("json", {"type": "input.text.append", "data": {"text": "drop"}}) is False
+
+        asyncio.run(_check())
+    finally:
+        client._quit_app()
+
+
+def test_linux_concurrent_frame_producers_send_distinct_paired_ids() -> None:
+    from linux import miniskydive_linux as mod
+
+    async def _check() -> None:
+        first_binary = asyncio.Event()
+        unblock = asyncio.Event()
+        sent: list[Any] = []
+
+        class _Socket:
+            async def send(self, value: Any) -> None:
+                sent.append(value)
+                if len(sent) == 1:
+                    first_binary.set()
+                    await unblock.wait()
+
+        pub = mod._FramePublisher(_Socket(), time.monotonic())
+        streaming = ScreenFrame(jpeg_bytes=b"ordinary-image", width=4, height=4)
+        requested = ScreenFrame(jpeg_bytes=b"requested-image", width=5, height=5)
+        video_task = asyncio.create_task(pub.publish(streaming, "media.frame.meta", change_ratio=0.1))
+        await first_binary.wait()
+        fresh_task = asyncio.create_task(pub.publish(requested, "media.frame.result", request_id="r1", ok=True))
+        await asyncio.sleep(0)
+        assert len(sent) == 1
+        unblock.set()
+        await asyncio.gather(video_task, fresh_task)
+
+        b1, meta, b2, result = sent
+        assert mod.MEDIA_HEADER.unpack_from(b1)[2] == json.loads(meta)["data"]["seq"] == 1
+        assert mod.MEDIA_HEADER.unpack_from(b2)[2] == json.loads(result)["data"]["seq"] == 2
+        assert b1[mod.MEDIA_HEADER.size :] == streaming.jpeg_bytes
+        assert b2[mod.MEDIA_HEADER.size :] == requested.jpeg_bytes
+        assert pub.latest is not None and pub.latest.seq == 2
+
+    asyncio.run(_check())
+
+
+def test_linux_active_backend_phase_keeps_stop_visible() -> None:
+    import queue as _q
+    from threading import Event
+    from unittest.mock import Mock
+
+    for phase in ("Action", "Planning", "Tool", "Search", "Opening"):
+        client = MiniSkydiveLinuxClient.__new__(MiniSkydiveLinuxClient)
+        client.ui_queue = _q.Queue()
+        client.status_pill, client.state_lbl, client.dot_lbl, client.stop_btn = Mock(), Mock(), Mock(), Mock()
+        client.dpi_scale = 1.0
+        client.entry, client.entry_wrap = Mock(), Mock()
+        client.task_active = False
+        client.stop_flag = Event()
+        client.stop_flag.set()
+        client._caption_expiry = 0.0
+        client._cursor_visible = False
+
+        client.ui_queue.put(("status", ("Working", phase)))
+        client._ui_tick()
+        assert client.state_lbl.configure.call_args.kwargs["text"] == phase.upper()
+        client.stop_btn.pack.assert_called_once()
+        assert client.task_active is True
+
+        client.ui_queue.put(("status", ("Listening", None)))
+        client._ui_tick()
+        client.stop_btn.pack_forget.assert_called_once()
+        assert client.task_active is False
+
+
 def test_console_target_list_includes_linux(tmp_path: Path) -> None:
     cfg = AppConfig()
     cfg.agent.dry_run = True

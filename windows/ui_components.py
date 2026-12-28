@@ -1042,6 +1042,7 @@ class RichWindowsUIMixin:
         f = self._form = {k: self.tk.StringVar(master=self.root, value=saved.get(k, v)
                           if k not in ("token", "asr_api_key") else "") for k, v in values.items()}
         initial = {k: var.get() for k, var in f.items()}
+        initial_tts = self.tts_enabled
         self._has_secret = {k: bool(saved.get(k)) for k in ("token", "asr_api_key")}
         self._notice = ""
         self._reachable = self.out_queue is not None
@@ -1055,12 +1056,12 @@ class RichWindowsUIMixin:
                 with self._opener_ref.open(base + "/v1/device", timeout=1.8) as response:
                     device = json.loads(response.read())
                 llm, asr, tts_c, capture = (cfg.get(key) or {} for key in ("llm", "asr", "tts", "capture"))
+                tts_enabled = tts_c.get("enabled") if isinstance(tts_c, dict) else None
                 live = {
                     "dialect": llm.get("dialect"), "url": llm.get("base_url", cfg.get("url")),
                     "model": llm.get("model", cfg.get("model")), "asr_mode": asr.get("mode"),
                     "asr_profile": asr.get("local_profile") or "sensevoice-small",
                     "asr_endpoint": asr.get("endpoint"), "asr_model": asr.get("model"),
-                    "tts_enabled": tts_c.get("enabled") if isinstance(tts_c.get("enabled"), bool) else None,
                     "capture_max_edge": capture.get("max_edge"), "capture_jpeg_quality": capture.get("jpeg_quality"),
                     "device_target": "android" if device.get("configured_target") == "android" else "windows",
                     "display_target": cfg.get("display_target") or getattr(self, "display_target", "auto") or "auto",
@@ -1076,6 +1077,9 @@ class RichWindowsUIMixin:
                     self._update_connection()
                 if any(f[k].get() != val for k, val in initial.items()):
                     return
+                # TTS is an immediate switch, separate from the editable StringVars.
+                if self.tts_enabled == initial_tts and isinstance(tts_enabled, bool):
+                    self.tts_enabled = tts_enabled
                 for key, value in live.items():
                     if value is not None:
                         f[key].set(value)

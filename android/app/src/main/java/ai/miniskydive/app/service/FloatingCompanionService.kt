@@ -53,6 +53,7 @@ class FloatingCompanionService : Service(), ExecutorBridge {
     private val transport = OpenAICompatibleClient()
     private lateinit var brain: SkydiveMobileBrain
     private lateinit var voiceController: VoiceInputController
+    private var microphoneForeground = false
 
     private var inkView: InkOverlayView? = null
     private var rootContainer: LinearLayout? = null
@@ -72,7 +73,6 @@ class FloatingCompanionService : Service(), ExecutorBridge {
 
     override fun onCreate() {
         super.onCreate()
-        isRunningService = true
         prefs = AppPreferences(this)
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
 
@@ -109,23 +109,6 @@ class FloatingCompanionService : Service(), ExecutorBridge {
                 }
             }
         )
-
-        promoteToForeground()
-
-        if (Settings.canDrawOverlays(this)) {
-            installOverlayWindows()
-        }
-
-        MiniSkydiveAccessibilityService.overlayVisibilityHook = { visible ->
-            mainHandler.post {
-                val vis = if (visible) View.VISIBLE else View.INVISIBLE
-                rootContainer?.visibility = vis
-                inkView?.visibility = vis
-            }
-        }
-
-        voiceController.prewarmAsync()
-        setVoiceLive(hasMicPermission())
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -139,8 +122,35 @@ class FloatingCompanionService : Service(), ExecutorBridge {
                 stopTts()
                 brain.interrupt("notification_stop")
             }
+            else -> {
+                if (!isRunningService) {
+                    startCompanion()
+                } else if (!microphoneForeground && hasMicPermission()) {
+                    microphoneForeground = promoteToForeground()
+                    if (microphoneForeground) setVoiceLive(true)
+                }
+            }
         }
         return START_NOT_STICKY
+    }
+
+    private fun startCompanion() {
+        microphoneForeground = promoteToForeground()
+        if (Settings.canDrawOverlays(this)) {
+            installOverlayWindows()
+        }
+
+        MiniSkydiveAccessibilityService.overlayVisibilityHook = { visible ->
+            mainHandler.post {
+                val vis = if (visible) View.VISIBLE else View.INVISIBLE
+                rootContainer?.visibility = vis
+                inkView?.visibility = vis
+            }
+        }
+
+        isRunningService = true
+        if (microphoneForeground) voiceController.prewarmAsync()
+        setVoiceLive(microphoneForeground)
     }
 
     private fun shutdownAndExit() {
@@ -176,7 +186,7 @@ class FloatingCompanionService : Service(), ExecutorBridge {
     private fun hasMicPermission(): Boolean =
         ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
-    private fun promoteToForeground() {
+    private fun promoteToForeground(): Boolean {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val channel = NotificationChannel(
             CHANNEL_ID,
@@ -214,20 +224,32 @@ class FloatingCompanionService : Service(), ExecutorBridge {
             .setOngoing(true)
             .build()
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && hasMicPermission()) {
+        if (hasMicPermission()) {
             try {
                 startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
-                return
-            } catch (_: Exception) {
+                return true
+            } catch (_: SecurityException) {
+                // The app may have left the foreground before Android granted microphone access.
             }
         }
-        startForeground(NOTIF_ID, notif)
+        @Suppress("DEPRECATION") // NONE is allowed for a non-recording service on Android 13 and earlier.
+        val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+        } else {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_NONE
+        }
+        startForeground(NOTIF_ID, notif, overlayType)
+        return false
     }
 
     private fun setVoiceLive(enable: Boolean) {
         if (enable && !hasMicPermission()) {
             brain.setLiveListening(false)
             showFloatingBubble("请先在 MiniSkydive 主界面授予麦克风权限", autoHideMs = 5000L)
+            return
+        }
+        if (enable && !microphoneForeground) {
+            showFloatingBubble("请回到 MiniSkydive 主界面点击「保存并启动」以开启语音", autoHideMs = 5000L)
             return
         }
         brain.setLiveListening(enable)
