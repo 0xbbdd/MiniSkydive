@@ -41,7 +41,7 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--config", default="config.toml")
     s.add_argument("--host")
     s.add_argument("--port", type=int)
-    s.add_argument("--dialect", choices=["qwen4", "deepseek", "openai", "openai_realtime", "gemini", "gemini_live"])
+    s.add_argument("--dialect", choices=["qwen4", "deepseek", "kimi", "openai", "openai_realtime", "gemini", "gemini_live"])
     s.add_argument("--llm-base-url")
     s.add_argument("--model")
     s.add_argument("--vad-backend", choices=["auto", "silero", "energy"])
@@ -125,6 +125,15 @@ def main(argv: list[str] | None = None) -> None:
                 )
                 cfg.vad.backend = "energy"
         app = create_app(cfg)
+        from .api.security import is_loopback_host
+
+        if not is_loopback_host(cfg.server.host):
+            print(
+                f"[MiniSkydive] WARNING: listening on {cfg.server.host}, not on 127.0.0.1. The API has no login: "
+                "every device that can reach this port can change the model settings and control this computer. "
+                "Use --host 127.0.0.1 unless you trust the whole network.",
+                flush=True,
+            )
         print(f"[MiniSkydive] Starting HTTP/WS server on http://{cfg.server.host}:{cfg.server.port} ...", flush=True)
         uvicorn.run(app, host=cfg.server.host, port=cfg.server.port)
         return

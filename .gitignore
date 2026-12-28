@@ -21,6 +21,7 @@ runs/
 .env.local
 
 # Release archives & Android binary build caches
+/SkyDive-Arena.html
 dist/
 *.zip
 *.dmg

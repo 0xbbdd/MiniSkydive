@@ -36,6 +36,17 @@ async def iter_wav_pcm16(wav_path: str | Path, *, chunk_ms: int = 30, realtime: 
             await asyncio.sleep(chunk_ms / 1000.0)
 
 
+def enqueue_audio_chunk(q: asyncio.Queue[bytes], chunk: bytes) -> None:
+    """Queue a microphone chunk, or drop it if the consumer is too far behind.
+
+    Runs on the event loop: `call_soon_threadsafe` only schedules the call, so the audio thread can't catch `QueueFull`.
+    """
+    try:
+        q.put_nowait(chunk)
+    except asyncio.QueueFull:
+        pass
+
+
 async def iter_microphone_pcm16(*, sample_rate: int = 16000, chunk_ms: int = 30, device: int | str | None = None) -> AsyncIterator[bytes]:
     blocksize = int(sample_rate * chunk_ms / 1000)
     try:
@@ -46,7 +57,7 @@ async def iter_microphone_pcm16(*, sample_rate: int = 16000, chunk_ms: int = 30,
 
         def cb(indata, frames, time_info, status) -> None:
             try:
-                loop.call_soon_threadsafe(q.put_nowait, bytes(indata))
+                loop.call_soon_threadsafe(enqueue_audio_chunk, q, bytes(indata))
             except Exception:
                 pass
 

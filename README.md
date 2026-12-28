@@ -6,6 +6,7 @@
   <p>
     <a href="https://arxiv.org/pdf/2612.35593"><img src="https://img.shields.io/badge/arXiv-2612.35593-b31b1b?style=flat-square&logo=arxiv&logoColor=white" alt="arXiv Paper (2612.35593)" /></a>
     <a href="skydive-arena"><img src="https://img.shields.io/badge/Benchmark-Skydive--Arena%20(13%20Tasks)-ea580c?style=flat-square&logo=googlechrome&logoColor=white" alt="Skydive-Arena Benchmark" /></a>
+    <a href="https://huggingface.co/spaces/lxysl/skydive-arena"><img src="https://img.shields.io/badge/Hugging%20Face-Try%20Arena%20Online-ffd21e?style=flat-square&logo=huggingface&logoColor=white" alt="Try Skydive-Arena online on Hugging Face Spaces" /></a>
     <br />
     <a href="https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-macOS-arm64.dmg"><img src="https://img.shields.io/badge/macOS-.dmg-0ea5e9?style=flat-square&logo=apple&logoColor=white" alt="macOS App (.dmg)" /></a>
     <a href="docs/windows.md"><img src="https://img.shields.io/badge/Windows-.exe-0078d4?style=flat-square&logo=windows11&logoColor=white" alt="Windows App (.exe)" /></a>
@@ -24,7 +25,7 @@
 </div>
 
 <p align="center">
-  [<a href="https://miniskydive.github.io">🌐 Project Homepage</a>] &nbsp;|&nbsp; [<a href="https://arxiv.org/pdf/2612.35593">📄 Paper (arXiv)</a>] &nbsp;|&nbsp; [<a href="skydive-arena">🏟️ Skydive-Arena Benchmark</a>]
+  [<a href="https://miniskydive.github.io">🌐 Project Homepage</a>] &nbsp;|&nbsp; [<a href="https://arxiv.org/pdf/2612.35593">📄 Paper (arXiv)</a>] &nbsp;|&nbsp; [<a href="skydive-arena">🏟️ Skydive-Arena Benchmark</a>] &nbsp;|&nbsp; [<a href="https://huggingface.co/spaces/lxysl/skydive-arena">🤗 Try Arena Online</a>]
   <br />
   [<a href="https://youtu.be/8TUHeB0NAtU">📽️ Demo Video (English)</a>] &nbsp;|&nbsp; [<a href="https://youtu.be/d3icdHYXgNI">📽️ 演示视频（中文）</a>]
 </p>
@@ -66,6 +67,7 @@ https://github.com/user-attachments/assets/1f8a1316-9ca6-4552-9b19-08eb231611d2
 
 Existing desktop suites freeze the environment while an agent thinks, whereas streaming dialogue benchmarks exclude GUI control. To bridge this evaluation gap, we introduce [**Skydive-Arena**](skydive-arena) — a controlled real-time desktop benchmark of **13 interactive tasks** across **5 capability categories** (**A: Dynamic Vision**, **B: Audio-Visual Coordination**, **C: Real-Time Collaboration**, **D: Long-Horizon Memory**, and **E: Comprehensive Challenges**). Every task runs under a deterministic **non-blocking world clock** with pre-synthesized bilingual speech/audio streams, a black-box screen/audio + mouse/keyboard interface, manually calibrated multi-level difficulty ladders, and objective **1,000-point programmatic scoring**.
 
+- **Play Online**: Try all 13 tasks in your browser on [Hugging Face Spaces](https://huggingface.co/spaces/lxysl/skydive-arena), with nothing to download.
 - **Play or Evaluate Locally**: All 13 interactive environments (including WebGL 2 + MuJoCo 3D physics and Univer Sheets) run **100% offline** in any desktop browser (`open skydive-arena/index.html?lang=en`), with built-in standardized agent prompts and programmatic JSON score export in [**`skydive-arena/`**](skydive-arena).
 
 <br />
@@ -134,6 +136,8 @@ Bring **any OpenAI-compatible HTTP Vision LLM**, **OpenAI Realtime WebSocket API
 | **Project [`config.toml`](config.toml)** | Edit `dialect` (`deepseek` / `openai_realtime` / `gemini_live`), `base_url`, `model`, and `virtual_cursor` under `[llm]` and `[agent]` |
 | **Runtime HTTP API** | Live-switch without restarting via `GET` / `POST http://127.0.0.1:8790/v1/config` |
 
+> **Local API security (v0.2.1+):** the brain on `127.0.0.1:8790` refuses requests from other web pages (cross-site `fetch` / WebSocket) and DNS-rebinding hostnames, so a malicious site open in your browser cannot change the model URL or send instructions. Native clients, `curl`, and the built-in `/console` page work as before. To let a trusted web page use the API, add its origin to `[server] allowed_origins` in `config.toml` (or `SKYDIVE_ALLOWED_ORIGINS`). Keep `[server] host = "127.0.0.1"`: the API has no login.
+
 ```bash
 # Example 1: HTTP Vision LLM (/v1/chat/completions) + Virtual AI Cursor
 curl -X POST http://127.0.0.1:8790/v1/config \
@@ -160,7 +164,7 @@ curl -X POST http://127.0.0.1:8790/v1/config \
 ```
 
 > **Model &amp; Protocol Support:**
-> - **HTTP Vision Reasoning LLM (`dialect: "deepseek"`)**: Supports any OpenAI-compatible `/v1/chat/completions` vision model (`image_url`).
+> - **HTTP Vision Reasoning LLM (`dialect: "deepseek"`)**: Supports any OpenAI-compatible `/v1/chat/completions` vision model (`image_url`). Models with a fixed temperature (e.g. Kimi K3) are handled automatically (temperature auto-omitted on HTTP 400 or via `action_temperature = -1` / `reflect_temperature = -1`, with top-level `reasoning_effort` on Kimi/Moonshot endpoints; `dialect: "kimi"` also available via CLI/config).
 > - **Realtime Full-Duplex Streaming (`openai_realtime` / `gemini_live`)**: Native bidirectional WebSocket streaming for **OpenAI Realtime API** (`/v1/realtime`) and **Google Gemini Live API** (`BidiGenerateContent`, e.g. `gemini-2.0-flash-live-001`, with automatic `contextWindowCompression` and `sessionResumption`), compatible out of the box with Windows System Proxy (Clash / v2rayN).
 > - **Speech Recognition (ASR)**: Ships with **built-in on-device streaming ASR (`SenseVoice-Small int8`)** enabled by default (~20 ms partial latency, zero ASR API key required), or switch to **Remote API** anytime (and bypassed automatically when using native Realtime voice streaming).
 
@@ -183,7 +187,7 @@ curl -X POST http://127.0.0.1:8790/v1/config \
       <img src="assets/platforms/windows.svg" width="38" height="38" alt="Windows" /><br />
       <strong>Windows</strong><br />
       <sub>Preview (For Trial)</sub><br />
-      <a href="https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-Windows-x64-Setup.exe">Windows 10/11 (.exe)</a> · <a href="docs/windows.md">Guide</a>
+      <a href="https://github.com/MiG-NJU/MiniSkydive/releases/download/v0.2.1-windows-preview/MiniSkydive-Windows-x64-Setup.exe">Windows 10/11 (.exe)</a> · <a href="docs/windows.md">Guide</a>
     </td>
     <td align="center" width="20%">
       <img src="assets/platforms/linux.svg" width="38" height="38" alt="Linux" /><br />
@@ -210,7 +214,7 @@ curl -X POST http://127.0.0.1:8790/v1/config \
 **Option 1 · Native App Installers (macOS `.dmg`, Windows `.exe`, Linux `.run`)**
 
 - **macOS 14+ (Apple Silicon &amp; Intel)**: Download [**`MiniSkydive-macOS-arm64.dmg`**](https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-macOS-arm64.dmg) (Apple Silicon) or [**`MiniSkydive-macOS-x86_64.dmg`**](https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-macOS-x86_64.dmg) (Intel), drag `MiniSkydive.app` into **Applications**, launch it, and configure your model in **Settings → API &amp; Model** (local `SenseVoice-Small int8` ASR runs out of the box).
-- **Windows 10/11 (x64)**: Download [**`MiniSkydive-Windows-x64-Setup.exe`**](https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-Windows-x64-Setup.exe) (or portable [`.zip`](https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-Windows-x64.zip)), double-click to install &amp; launch, then click **`⚙`** on the Floating Bar to pick **HTTP VLM / OpenAI Realtime / Gemini Live**, enter your API Key, and toggle **Virtual AI Cursor** (see [Windows Guide](docs/windows.md)).
+- **Windows 10/11 (x64)**: Download [**`MiniSkydive-Windows-x64-Setup.exe`**](https://github.com/MiG-NJU/MiniSkydive/releases/download/v0.2.1-windows-preview/MiniSkydive-Windows-x64-Setup.exe) (or portable [`.zip`](https://github.com/MiG-NJU/MiniSkydive/releases/download/v0.2.1-windows-preview/MiniSkydive-Windows-x64.zip)), double-click to install &amp; launch, then click **`⚙`** on the Floating Bar to pick **HTTP VLM / OpenAI Realtime / Gemini Live**, enter your API Key, and toggle **Virtual AI Cursor** (see [Windows Guide](docs/windows.md)).
 - **Linux (x86_64)**: Download [**`MiniSkydive-Linux-x86_64.run`**](https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-Linux-x86_64.run) (or portable [`.tar.gz`](https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-Linux-x86_64.tar.gz)) and run `chmod +x MiniSkydive-Linux-x86_64.run && ./MiniSkydive-Linux-x86_64.run` (see [Linux Guide](docs/linux.md)).
 
 **Option 2 · Build &amp; Run from Source**
@@ -237,6 +241,8 @@ cp .env.example .env.local
 
 ## Shortcuts &amp; Commands
 
+On macOS, use **Settings → Shortcuts** to rebind the default voice, floating bar, and drawing shortcuts. Drag the dotted handle at the left of the floating bar to move it. The app restores its position when opened again.
+
 | Shortcut | Action | Command | Purpose |
 | :--- | :--- | :--- | :--- |
 | `Esc` | Clear screen ink and exit Draw mode, or stop the current task | `./start_app.sh` | Launch agent &amp; menu bar app |
@@ -253,11 +259,10 @@ Try “Circle this button on screen” for a temporary overlay, or “Draw a cir
 
 ## Community
 
-Scan a group QR code with WeChat to join the MiniSkydive Discussion Group: Group 3 (valid until December 30, 2026) or Group 2 (valid until December 28, 2026). If that doesn't work, add **MiniSkydive群助手** (group assistant) as a friend, and it will invite you in.
+Scan the group QR code with WeChat to join the MiniSkydive Discussion Group 4 (valid until January 1, 2027). If that doesn't work, add **MiniSkydive群助手** (group assistant) as a friend, and it will invite you in.
 
 <p>
-  <a href="assets/wechat-group-3.png"><img src="assets/wechat-group-3.png" height="280" alt="WeChat QR code for MiniSkydive Discussion Group 3" /></a>
-  <a href="assets/wechat-group-2.png"><img src="assets/wechat-group-2.png" height="280" alt="WeChat QR code for MiniSkydive Discussion Group 2" /></a>
+  <a href="assets/wechat-group-4.png"><img src="assets/wechat-group-4.png" height="280" alt="WeChat QR code for MiniSkydive Discussion Group 4" /></a>
   <a href="assets/wechat-assistant.png"><img src="assets/wechat-assistant.png" height="280" alt="WeChat QR code for the MiniSkydive group assistant" /></a>
 </p>
 

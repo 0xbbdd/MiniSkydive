@@ -12,6 +12,55 @@ from skydive_agent.config import LLMConfig
 from skydive_agent.llm.client import UnifiedDualModeLLM
 
 
+def test_deepseek_official_api_uses_top_level_thinking_switch():
+    """api.deepseek.com ignores `chat_template_kwargs`, so fast mode would silently keep thinking enabled."""
+    llm = UnifiedDualModeLLM(LLMConfig(base_url="https://api.deepseek.com/v1", model="deepseek-flash"))
+    fast = llm.build_fast_action_payload([])
+    slow = llm.build_low_reflect_payload([])
+    assert fast["thinking"] == {"type": "disabled"}
+    assert slow["thinking"] == {"type": "enabled"}
+    assert slow["reasoning_effort"] == "low"
+    assert "chat_template_kwargs" not in fast and "chat_template_kwargs" not in slow
+
+    # Self-hosted endpoints keep the template switch.
+    vllm = UnifiedDualModeLLM(LLMConfig(base_url="http://127.0.0.1:8000/v1", model="deepseek-flash"))
+    fast = vllm.build_fast_action_payload([])
+    assert fast["chat_template_kwargs"]["enable_thinking"] is False and "thinking" not in fast
+
+    # Only the real host counts, not a proxy path that mentions it.
+    proxy = UnifiedDualModeLLM(LLMConfig(base_url="https://proxy.example/api.deepseek.com/v1", model="deepseek-flash"))
+    assert "thinking" not in proxy.build_fast_action_payload([])
+
+
+@pytest.mark.parametrize(
+    ("effort", "thinking", "sent"),
+    [("high", "enabled", "high"), ("none", "disabled", None), ("disabled", "disabled", None), ("", "enabled", None)],
+)
+def test_deepseek_official_reflection_respects_configured_effort(effort, thinking, sent):
+    llm = UnifiedDualModeLLM(
+        LLMConfig(base_url="https://api.deepseek.com/v1", model="deepseek-flash", reflect_reasoning_effort=effort)
+    )
+    payload = llm.build_low_reflect_payload([])
+    assert payload["thinking"] == {"type": thinking}
+    assert payload.get("reasoning_effort") == sent
+
+
+def test_deepseek_official_api_skips_prefill():
+    requests: list[httpx.Request] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        requests.append(req)
+        return httpx.Response(200, json={"choices": []})
+
+    async def run() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            cfg = LLMConfig(base_url="https://api.deepseek.com/v1", model="deepseek-flash")
+            assert await UnifiedDualModeLLM(cfg, http_client=client).prefill_cache([{"role": "user", "content": "x"}]) == 0.0
+
+    asyncio.run(run())
+    assert requests == []
+
+
 def test_qwen4_and_deepseek_dialects_toggle_thinking_correctly():
     qwen_llm = UnifiedDualModeLLM(LLMConfig(dialect="qwen4", model="Qwen4-35B-A3B"))
     q_fast = qwen_llm.build_fast_action_payload([{"role": "user", "content": "hi"}])
@@ -807,3 +856,71 @@ def test_stop_cancels_queued_partial_before_it_is_resubmitted(tmp_path: Path) ->
         await rt.aclose()
 
     asyncio.run(_run())
+
+
+def test_kimi_endpoint_uses_reasoning_effort_without_fixed_sampling():
+    for url, dialect in (
+        ("https://api.kimi.com/coding/v1", "deepseek"),
+        ("https://api.moonshot.cn/v1", "deepseek"),
+        ("http://127.0.0.1:8000/v1", "kimi"),
+    ):
+        llm = UnifiedDualModeLLM(LLMConfig(dialect=dialect, base_url=url, model="k3.2-flash"))
+        fast = llm.build_fast_action_payload([{"role": "user", "content": "hi"}])
+        assert "temperature" not in fast
+        assert "chat_template_kwargs" not in fast
+        assert fast["reasoning_effort"] == "low"
+        assert fast["stream"] is True
+
+        ref = llm.build_low_reflect_payload([{"role": "user", "content": "reflect"}])
+        assert "temperature" not in ref
+        assert "chat_template_kwargs" not in ref
+        assert ref["reasoning_effort"] == "low"
+        assert ref["response_format"] == {"type": "json_object"}
+
+
+def test_configured_temperature_omit_and_custom_values():
+    llm = UnifiedDualModeLLM(LLMConfig(action_temperature=-1, reflect_temperature=None))
+    assert "temperature" not in llm.build_fast_action_payload([])
+    assert "temperature" not in llm.build_low_reflect_payload([])
+
+    llm2 = UnifiedDualModeLLM(LLMConfig(action_temperature=0.6, reflect_temperature=0.7))
+    assert llm2.build_fast_action_payload([])["temperature"] == 0.6
+    assert llm2.build_low_reflect_payload([])["temperature"] == 0.7
+
+
+def test_temperature_rejection_auto_omits_and_recovers():
+    requests_seen: list[dict] = []
+    rejection = json.dumps({"error": {"message": "invalid temperature: only 1 is allowed for this model"}})
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        body = json.loads(req.content.decode())
+        requests_seen.append(body)
+        if "temperature" in body:
+            return httpx.Response(400, content=rejection.encode(), headers={"content-type": "application/json"})
+        if body["stream"]:
+            sse = (
+                'data: {"choices":[{"delta":{"content":"click 10 20\\n"}}]}\n\n'
+                'data: {"choices":[],"usage":{"prompt_tokens":10}}\n\n'
+                "data: [DONE]\n\n"
+            )
+            return httpx.Response(200, content=sse.encode(), headers={"content-type": "text/event-stream"})
+        return httpx.Response(200, json={"choices": [{"message": {"content": '{"task_completed": true}'}}]})
+
+    async def run():
+        http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        llm = UnifiedDualModeLLM(LLMConfig(dialect="deepseek"), http_client=http)
+        first = "".join([c async for c in llm.stream_fast_action([{"role": "user", "content": "go"}])])
+        child = llm.for_session("s_child")
+        second = "".join([c async for c in child.stream_fast_action([{"role": "user", "content": "go again"}])])
+        ref = await llm.reflect_low_thinking([{"role": "user", "content": "reflect"}])
+        await http.aclose()
+        return first, second, ref
+
+    first, second, ref = asyncio.run(run())
+    assert first == "click 10 20\n"
+    assert second == "click 10 20\n"
+    assert ref.content == '{"task_completed": true}'
+    # Only the very first request fails on temperature; subsequent fast, session-child, and reflect calls omit it.
+    assert len(requests_seen) == 4
+    assert "temperature" in requests_seen[0]
+    assert all("temperature" not in b for b in requests_seen[1:])

@@ -20,7 +20,6 @@ final class FloatingBarPanel: NSPanel {
         isOpaque = false
         backgroundColor = .clear
         hasShadow = false
-        isMovableByWindowBackground = true
         hidesOnDeactivate = false
         isReleasedWhenClosed = false
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
@@ -28,11 +27,14 @@ final class FloatingBarPanel: NSPanel {
 }
 
 @MainActor
-final class MiniSkydiveAppDelegate: NSObject, NSApplicationDelegate {
+final class MiniSkydiveAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+    private static let floatingBarOriginKey = "ms.floatingBarOrigin"
+    private static let collapsedBarSize = NSSize(width: 596, height: 86)
     private let vm = MiniSkydiveViewModel()
     private var statusItem: NSStatusItem?
     private var statusMenu: NSMenu?
     private var floatingPanel: FloatingBarPanel?
+    private var floatingBarOrigin: NSPoint?
     private var settingsWindow: NSWindow?
     private var historyWindow: NSWindow?
     private var editKeyMonitor: Any?
@@ -50,7 +52,7 @@ final class MiniSkydiveAppDelegate: NSObject, NSApplicationDelegate {
             self?.toggleFloatingPanel(focus: true)
         }
 
-        // Keep the Floating Bar clickable above the full-screen Metal ink canvas during Draw mode (⌥D)
+        // Keep the floating bar clickable above the full-screen Metal ink canvas during drawing.
         vm.overlay.model.$drawModeActive
             .receive(on: DispatchQueue.main)
             .sink { [weak self] drawing in
@@ -68,6 +70,11 @@ final class MiniSkydiveAppDelegate: NSObject, NSApplicationDelegate {
                     phase == .idle ? "MiniSkydive" : "MiniSkydive, \(phase.displayTitle)"
                 )
             }
+            .store(in: &cancellables)
+
+        NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.fitFloatingPanelToDisplays() }
             .store(in: &cancellables)
 
         vm.startApp()
@@ -97,32 +104,32 @@ final class MiniSkydiveAppDelegate: NSObject, NSApplicationDelegate {
         let appMenuItem = NSMenuItem()
         mainMenu.addItem(appMenuItem)
         let appMenu = NSMenu()
-        appMenu.addItem(withTitle: "Settings…", action: #selector(menuOpenSettings), keyEquivalent: ",")
+        appMenu.addItem(withTitle: String(localized: "Settings…"), action: #selector(menuOpenSettings), keyEquivalent: ",")
         appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: "Quit MiniSkydive", action: #selector(menuQuit), keyEquivalent: "q")
+        appMenu.addItem(withTitle: String(localized: "Quit MiniSkydive"), action: #selector(menuQuit), keyEquivalent: "q")
         appMenuItem.submenu = appMenu
 
         let editMenuItem = NSMenuItem()
         mainMenu.addItem(editMenuItem)
-        let editMenu = NSMenu(title: "Edit")
-        editMenu.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
-        let redo = NSMenuItem(title: "Redo", action: Selector(("redo:")), keyEquivalent: "Z")
+        let editMenu = NSMenu(title: String(localized: "Edit"))
+        editMenu.addItem(withTitle: String(localized: "Undo"), action: Selector(("undo:")), keyEquivalent: "z")
+        let redo = NSMenuItem(title: String(localized: "Redo"), action: Selector(("redo:")), keyEquivalent: "Z")
         redo.keyEquivalentModifierMask = [.command, .shift]
         editMenu.addItem(redo)
         editMenu.addItem(.separator())
-        editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
-        editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
-        editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
-        editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editMenu.addItem(withTitle: String(localized: "Cut"), action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: String(localized: "Copy"), action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: String(localized: "Paste"), action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: String(localized: "Select All"), action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         editMenuItem.submenu = editMenu
 
         NSApp.mainMenu = mainMenu
     }
 
-    /// Route Cmd+V/C/X/A/Z directly to the focused text field even inside a `.nonactivatingPanel`
+    /// Route Cmd+V/C/X/A/Z/Q/, directly inside `.nonactivatingPanel`
     /// (where `NSApp.isActive` is false and menu-bar key equivalents would otherwise be ignored).
     private func installEditShortcutMonitor() {
-        editKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+        editKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
             guard flags.contains(.command), !flags.contains(.control), !flags.contains(.option) else {
                 return event
@@ -135,6 +142,14 @@ final class MiniSkydiveAppDelegate: NSObject, NSApplicationDelegate {
                 return event
             }
             guard flags == [.command] else { return event }
+            if key == "q" {
+                NSApp.terminate(nil)
+                return nil
+            }
+            if key == "," {
+                self?.openSettingsWindow()
+                return nil
+            }
             let action: Selector?
             switch key {
             case "v": action = #selector(NSText.paste(_:))
@@ -166,48 +181,53 @@ final class MiniSkydiveAppDelegate: NSObject, NSApplicationDelegate {
         }
 
         let menu = NSMenu()
-        let toggleBar = NSMenuItem(title: "Show / Hide Floating Bar (⌥Space)", action: #selector(menuToggleBar), keyEquivalent: "")
+        menu.delegate = self
+        let toggleBar = NSMenuItem(title: String(localized: "Show / Hide Floating Bar"), action: #selector(menuToggleBar), keyEquivalent: "")
         toggleBar.target = self
         menu.addItem(toggleBar)
 
-        let toggleLive = NSMenuItem(title: "Toggle Live Voice (⌃Space)", action: #selector(menuToggleLive), keyEquivalent: "")
+        let toggleLive = NSMenuItem(title: String(localized: "Toggle Live Voice"), action: #selector(menuToggleLive), keyEquivalent: "")
         toggleLive.target = self
         menu.addItem(toggleLive)
 
-        let toggleDraw = NSMenuItem(title: "Draw on Screen (⌥D)", action: #selector(menuToggleDraw), keyEquivalent: "")
+        let toggleDraw = NSMenuItem(title: String(localized: "Draw on Screen"), action: #selector(menuToggleDraw), keyEquivalent: "")
         toggleDraw.target = self
         menu.addItem(toggleDraw)
 
         menu.addItem(.separator())
 
-        let settingsItem = NSMenuItem(title: "Settings & API…", action: #selector(menuOpenSettings), keyEquivalent: ",")
+        let settingsItem = NSMenuItem(title: String(localized: "Settings & API…"), action: #selector(menuOpenSettings), keyEquivalent: ",")
         settingsItem.target = self
         menu.addItem(settingsItem)
 
-        let historyItem = NSMenuItem(title: "Task History…", action: #selector(menuOpenHistory), keyEquivalent: "")
+        let historyItem = NSMenuItem(title: String(localized: "Task History…"), action: #selector(menuOpenHistory), keyEquivalent: "")
         historyItem.target = self
         menu.addItem(historyItem)
 
         menu.addItem(.separator())
 
-        let quitItem = NSMenuItem(title: "Quit MiniSkydive", action: #selector(menuQuit), keyEquivalent: "q")
+        let quitItem = NSMenuItem(title: String(localized: "Quit MiniSkydive"), action: #selector(menuQuit), keyEquivalent: "q")
         quitItem.target = self
         menu.addItem(quitItem)
 
         self.statusMenu = menu
+        item.menu = menu
         self.statusItem = item
     }
 
-    @objc private func statusItemClicked(_ sender: NSStatusBarButton) {
-        let event = NSApp.currentEvent
-        let isRightClick = (event?.type == .rightMouseUp) || (event?.modifierFlags.contains(.control) == true)
-        if isRightClick, let menu = statusMenu, let item = statusItem {
-            item.menu = menu
-            item.button?.performClick(nil)
-            item.menu = nil
-        } else {
-            toggleFloatingPanel(focus: true)
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        let shortcuts: [(Selector, String, GlobalHotkeyAction)] = [
+            (#selector(menuToggleBar), String(localized: "Show / Hide Floating Bar"), .toggleBar),
+            (#selector(menuToggleLive), String(localized: "Toggle Live Voice"), .toggleVoice),
+            (#selector(menuToggleDraw), String(localized: "Draw on Screen"), .toggleDraw),
+        ]
+        for (selector, title, action) in shortcuts {
+            menu.items.first { $0.action == selector }?.title = "\(title) (\(vm.shortcut(for: action).displayName))"
         }
+    }
+
+    @objc private func statusItemClicked(_ sender: NSStatusBarButton) {
+        toggleFloatingPanel(focus: true)
     }
 
     private func loadBrandMenuIcon() -> NSImage? {
@@ -220,15 +240,10 @@ final class MiniSkydiveAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func setupFloatingPanel() {
-        let screen = NSScreen.main ?? NSScreen.screens.first
-        let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        let width: CGFloat = 596
-        let height: CGFloat = 86
-        let origin = NSPoint(
-            x: visible.midX - width / 2,
-            y: visible.minY + 18
-        )
-        let rect = NSRect(origin: origin, size: NSSize(width: width, height: height))
+        let size = Self.collapsedBarSize
+        let saved = UserDefaults.standard.string(forKey: Self.floatingBarOriginKey).map(NSPointFromString)
+        let rect = NSRect(origin: fittedOrigin(saved, size: size), size: size)
+        floatingBarOrigin = rect.origin
         let panel = FloatingBarPanel(contentRect: rect)
 
         let contentView = FloatingCompanionView(
@@ -237,7 +252,8 @@ final class MiniSkydiveAppDelegate: NSObject, NSApplicationDelegate {
             openHistory: { [weak self] in self?.openHistoryWindow() },
             onHeightChange: { [weak self] newHeight in
                 self?.resizeFloatingPanel(toHeight: newHeight)
-            }
+            },
+            onMove: { [weak self] origin in self?.saveFloatingBarOrigin(origin) }
         )
         let hostView = NSHostingView(rootView: contentView)
         hostView.frame = NSRect(origin: .zero, size: rect.size)
@@ -246,19 +262,45 @@ final class MiniSkydiveAppDelegate: NSObject, NSApplicationDelegate {
         hostView.layer?.backgroundColor = NSColor.clear.cgColor
         panel.contentView = hostView
         panel.setFrame(rect, display: true)
-        panel.orderFrontRegardless()
         self.floatingPanel = panel
+        panel.orderFrontRegardless()
+    }
+
+    private func saveFloatingBarOrigin(_ origin: NSPoint) {
+        let fitted = fittedOrigin(origin, size: Self.collapsedBarSize)
+        floatingBarOrigin = fitted
+        UserDefaults.standard.set(NSStringFromPoint(fitted), forKey: Self.floatingBarOriginKey)
+        fitFloatingPanelToDisplays()
+    }
+
+    private func fittedOrigin(_ origin: NSPoint?, size: NSSize) -> NSPoint {
+        let primary = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame
+            ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        return FloatingBarPlacement.origin(
+            for: origin, size: size, primary: primary, displays: NSScreen.screens.map(\.visibleFrame),
+            anchorSize: Self.collapsedBarSize
+        )
+    }
+
+    private func fitFloatingPanelToDisplays() {
+        guard let panel = floatingPanel else { return }
+        let frame = panel.frame
+        let anchor = fittedOrigin(floatingBarOrigin ?? frame.origin, size: Self.collapsedBarSize)
+        floatingBarOrigin = anchor
+        let origin = fittedOrigin(anchor, size: frame.size)
+        if origin != frame.origin { panel.setFrameOrigin(origin) }
     }
 
     private func resizeFloatingPanel(toHeight targetHeight: CGFloat) {
         guard let panel = floatingPanel else { return }
         let clamped = max(82, min(680, ceil(targetHeight)))
         var frame = panel.frame
-        let widthChanged = abs(frame.size.width - 596) > 1
+        let widthChanged = abs(frame.size.width - Self.collapsedBarSize.width) > 1
         guard widthChanged || abs(frame.size.height - clamped) > 1 else { return }
-        // Keep bottom edge anchored so drawers & reply cards grow upward
-        frame.size.width = 596
+        // Let drawers grow above the saved bar position, while keeping them on-screen.
+        frame.size.width = Self.collapsedBarSize.width
         frame.size.height = clamped
+        frame.origin = fittedOrigin(floatingBarOrigin ?? frame.origin, size: frame.size)
         panel.setFrame(frame, display: true, animate: false)
     }
 
@@ -291,7 +333,7 @@ final class MiniSkydiveAppDelegate: NSObject, NSApplicationDelegate {
             backing: .buffered,
             defer: false
         )
-        win.title = "MiniSkydive Settings"
+        win.title = String(localized: "MiniSkydive Settings")
         win.isReleasedWhenClosed = false
         win.center()
         win.contentView = NSHostingView(rootView: SettingsWindowView(vm: vm))
@@ -312,7 +354,7 @@ final class MiniSkydiveAppDelegate: NSObject, NSApplicationDelegate {
             backing: .buffered,
             defer: false
         )
-        win.title = "MiniSkydive Task History"
+        win.title = String(localized: "MiniSkydive Task History")
         win.isReleasedWhenClosed = false
         win.center()
         win.contentView = NSHostingView(rootView: HistoryWindowView(vm: vm))
