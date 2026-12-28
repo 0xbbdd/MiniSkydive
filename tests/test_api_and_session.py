@@ -109,6 +109,31 @@ def test_http_and_websocket_endpoints(tmp_path):
             assert "task.completed" in types
 
 
+def test_history_tail_survives_truncated_utf8_after_restart(tmp_path):
+    history = HistoryStore(tmp_path, session_id="tail")
+    history.log_user_input("before", source="text")
+    with history.history_path.open("ab") as f:
+        f.write(b"partial: \xe4\xb8")  # First two bytes of a three-byte UTF-8 character.
+
+    resumed = HistoryStore(tmp_path, session_id="tail")
+    resumed.log_user_input("恢复", source="text")
+    original = resumed.history_path.read_bytes()
+    rt = SkyDiveRuntime(
+        AppConfig(vad=VADConfig(backend="energy")),
+        llm=StubLLM(),
+        asr=MockASR(),
+        history=resumed,
+    )
+    with TestClient(create_app(runtime=rt), raise_server_exceptions=False) as client:
+        latest = client.get("/v1/history?lines=1")
+        tail = client.get("/v1/history?lines=5")
+
+    assert (latest.status_code, tail.status_code) == (200, 200)
+    assert len(latest.text.splitlines()) == 1 and latest.text.endswith("恢复")
+    assert "before" in tail.text and "partial: \ufffd" in tail.text and "恢复" in tail.text
+    assert resumed.history_path.read_bytes() == original
+
+
 def test_independent_llm_and_asr_api_keys(tmp_path, monkeypatch):
     import asyncio
     import httpx
