@@ -786,3 +786,13 @@ def test_linux_active_backend_phase_keeps_stop_visible() -> None:
         client._ui_tick()
         client.stop_btn.pack_forget.assert_called_once()
         assert client.task_active is False
+
+
+def test_console_target_list_includes_linux(tmp_path: Path) -> None:
+    cfg = AppConfig()
+    cfg.agent.dry_run = True
+    cfg.agent.device_target = "linux"
+    runtime = SkyDiveRuntime(cfg, asr=MockASR(), history=HistoryStore(tmp_path, session_id="console"))
+    with TestClient(create_app(runtime=runtime)) as client:
+        assert client.get("/v1/device").json()["configured_target"] == "linux"
+        assert '<option value="linux">' in client.get("/console").text
