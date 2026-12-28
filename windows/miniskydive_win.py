@@ -12,7 +12,6 @@ from __future__ import annotations
 import argparse
 import asyncio
 import ctypes
-import io
 import json
 import math
 import os
@@ -29,11 +28,11 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-from PIL import Image
 
 from skydive_agent.actions.parser import parse_action_line
 from skydive_agent.actions.windows_executor import (
     WindowsExecutor,
+    capture_windows_image,
     capture_windows_screen,
     enable_windows_dpi_awareness,
     get_windows_primary_bounds,
@@ -152,6 +151,29 @@ def _compute_masked_screen_diff(prev_gray: np.ndarray | None, gray: np.ndarray) 
     changed = (np.abs(gray - prev_gray) >= 14) & mask
     valid = int(np.sum(mask))
     return float(np.sum(changed)) / float(max(1, valid))
+
+
+class _LiveScreenCapture:
+    """Compare scaled RGB captures on the worker thread before paying for JPEG."""
+
+    def __init__(self) -> None:
+        self._gray: np.ndarray | None = None
+        self._source = None
+        self._last_emit = 0.0
+
+    def capture(self, *, max_edge: int, jpeg_quality: int, display_target: str) -> tuple[ScreenFrame, float] | None:
+        image = capture_windows_image(max_edge=max_edge, display_target=display_target)
+        source = (image.display_id, image.display_bounds, image.rgb.size)
+        gray = np.asarray(image.rgb.convert("L").resize((64, 36)), dtype=np.int16)
+        ratio = _compute_masked_screen_diff(self._gray if source == self._source else None, gray)
+        now = time.monotonic()
+        if ratio < 0.005 and now - self._last_emit < 2.0:
+            return None
+        frame = image.encode(jpeg_quality=jpeg_quality)
+        # Compare against the last emitted image so small changes can accumulate.
+        self._source, self._gray, self._last_emit = source, gray, now
+        return frame, ratio
+
 
 INK_PALETTE: dict[str, str] = {
     "coral": "#FF685C",
@@ -2049,14 +2071,13 @@ class MiniSkydiveWindowsClient(RichWindowsUIMixin):
                                 await ws.send(payload)
 
                     async def screen_loop() -> None:
-                        prev_gray: np.ndarray | None = None
-                        last_emit = 0.0
+                        stream = None
                         while not self.stop_flag.is_set():
                             # When Live is paused, upload at most one silent baseline frame (`change_ratio=0.0`)
                             # so manual text tasks have an initial screen reference, then suspend passive capture
                             # until Live is resumed (on-demand `media.frame.request` remains active!).
                             if not self.live_on and frames.latest is not None:
-                                prev_gray = None
+                                stream = None
                                 assert self._live_state_event is not None
                                 self._live_state_event.clear()
                                 if not self.live_on and not self.stop_flag.is_set():
@@ -2067,28 +2088,25 @@ class MiniSkydiveWindowsClient(RichWindowsUIMixin):
                                 continue
                             await asyncio.sleep(0.24)
                             try:
-                                frame = await asyncio.to_thread(
-                                    capture_windows_screen,
-                                    max_edge=self.max_edge,
-                                    jpeg_quality=self.jpeg_quality,
-                                    seq=0,  # Assigned by the publisher if the frame is sent.
-                                    display_target=self.display_target,
-                                )
+                                if self.live_on:
+                                    if stream is None or frames.latest is None:
+                                        stream = _LiveScreenCapture()
+                                    sample = await asyncio.to_thread(
+                                        stream.capture, max_edge=self.max_edge,
+                                        jpeg_quality=self.jpeg_quality, display_target=self.display_target,
+                                    )
+                                    if sample is None or not self.live_on:
+                                        continue
+                                    frame, ratio = sample
+                                else:
+                                    stream = None
+                                    if frames.latest is None:
+                                        await _upload_fresh_baseline()
+                                    continue
                             except Exception:
                                 continue
                             if frame.display_bounds is not None:
                                 self.ui_queue.put(("display_bounds", frame.display_bounds))
-                            with Image.open(io.BytesIO(frame.jpeg_bytes)) as im:
-                                gray = np.asarray(im.convert("L").resize((64, 36)), dtype=np.int16)
-                            now = time.monotonic()
-                            if not self.live_on:
-                                ratio = 0.0
-                            else:
-                                ratio = _compute_masked_screen_diff(prev_gray, gray)
-                                if prev_gray is not None and ratio < 0.005 and (now - last_emit) < 2.0:
-                                    continue
-                            prev_gray = gray
-                            last_emit = now
                             await frames.publish(
                                 frame,
                                 "media.frame.meta",
