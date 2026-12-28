@@ -1,4 +1,4 @@
-"""Global Escape monitoring on macOS, Windows and Linux X11."""
+"""Global Escape monitoring on macOS, Windows and Linux (X11 / Wayland evdev)."""
 from __future__ import annotations
 
 import asyncio
@@ -8,6 +8,7 @@ import time
 from typing import TYPE_CHECKING, Callable
 
 if TYPE_CHECKING:
+    from .evdev_esc import EvdevEscMonitor
     from .x11_esc import X11EscMonitor
 
 SYNTHETIC_EVENT_TAG = 0x534B5944  # "SKYD"
@@ -33,18 +34,25 @@ class GlobalEscMonitor:
         self._stop_flag = threading.Event()
         self._last_esc_ts: float = 0.0
         self._x11: X11EscMonitor | None = None
+        self._evdev: EvdevEscMonitor | None = None
 
     def start(self) -> bool:
-        if self._thread is not None or self._x11 is not None:
+        if self._thread is not None or self._x11 is not None or self._evdev is not None:
             return False
         if sys.platform.startswith("linux"):
             from .x11_esc import X11EscMonitor
 
             monitor = X11EscMonitor(self._loop, self._on_esc, self._double_window_s)
-            if not monitor.start():
-                return False
-            self._x11 = monitor
-            return True
+            if monitor.start():
+                self._x11 = monitor
+                return True
+            from .evdev_esc import EvdevEscMonitor
+
+            evdev = EvdevEscMonitor(self._loop, self._on_esc, self._double_window_s)
+            if evdev.start():
+                self._evdev = evdev
+                return True
+            return False
         if sys.platform == "win32":
             return self._start_windows()
         if sys.platform != "darwin":
@@ -150,6 +158,9 @@ class GlobalEscMonitor:
         if self._x11 is not None:
             self._x11.stop()
             self._x11 = None
+        if self._evdev is not None:
+            self._evdev.stop()
+            self._evdev = None
         self._stop_flag.set()
         rl = self._runloop
         if rl is not None:

@@ -27,15 +27,19 @@ cd MiniSkydive
 ./linux/start_linux.sh
 ```
 
-## Global Escape on X11
+## Global Escape on Linux (X11 & Wayland)
 
 Press **Esc** to stop the current task while another window has focus. Press it
 twice within 650 ms to also pause listening. The foreground app still receives
-the key. The global monitor ignores the XTEST keyboard used by MiniSkydive, so
-the agent can press Esc to dismiss a menu without cancelling its task.
+the key.
 
-This shortcut requires XInput 2.1 or later, `libXi.so.6` (`libxi6` on
-Debian/Ubuntu) and libX11 1.7 or later. On Wayland, in headless sessions, or
-when the extension or library is unavailable, the global shortcut is disabled.
-If the X server goes away while the brain keeps running, the shortcut turns
-off and the brain keeps working. You can still use the companion's Stop button.
+- **X11**: listens via XInput 2.1 (`libXi.so.6` / `libxi6`, `libX11 >= 1.7`) and
+  ignores the XTEST keyboard used by MiniSkydive, so the agent can press Esc to
+  dismiss a menu without cancelling its task. If the X server goes away while the
+  brain keeps running, the shortcut turns off cleanly.
+- **Wayland (opt-in)**: when your user has read access to physical `/dev/input/event*`
+  keyboards (for example via `sudo usermod -aG input $USER` and re-login),
+  MiniSkydive listens on those physical evdev descriptors and skips virtual/uinput
+  devices (such as `ydotoold`). Without `input` group access (the default on most
+  distros) or in headless sessions, the global shortcut stays disabled and you can
+  use the companion's Stop button.
