@@ -36,6 +36,3 @@ android/keystore/
 # Windows PyInstaller build outputs
 windows/build/
 windows/*.spec
-
-# SkyDive-Arena standalone build output
-SkyDive-Arena.html

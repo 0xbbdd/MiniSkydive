@@ -103,12 +103,6 @@ jobs:
       - name: Run full pytest suite on Windows
         run: pytest -q
 
-      - name: Build standalone MiniSkydive.exe with PyInstaller
-        shell: cmd
-        run: |
-          call windows\build_exe.bat
-          if not exist windows\dist\MiniSkydive.exe exit /b 1
-
       - name: Build MiniSkydive.exe & verify Windows Go launcher + port-conflict live boot
         working-directory: windows/launcher
         shell: pwsh

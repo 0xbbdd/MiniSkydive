@@ -12,7 +12,7 @@ def _text(rel: str) -> str:
 
 def test_gitignore_covers_windows_and_arena_build_outputs():
     entries = {ln.strip() for ln in _text(".gitignore").splitlines()}
-    for expected in ("windows/build/", "windows/*.spec", "SkyDive-Arena.html", "dist/"):
+    for expected in ("windows/build/", "windows/*.spec", "/SkyDive-Arena.html", "dist/"):
         assert expected in entries, f".gitignore must ignore build artifact {expected!r}"
 
 
@@ -46,9 +46,3 @@ def test_install_plugin_ps1_writes_bomless_utf8_json():
     ps1 = _text("plugin/install_plugin.ps1")
     assert "UTF8Encoding($false)" in ps1
     assert 'Set-Content -Path (Join-Path $Dst "mcp_config.json")' not in ps1
-
-
-def test_windows_ci_builds_the_pyinstaller_executable():
-    ci = _text(".github/workflows/ci.yml")
-    assert "call windows\\build_exe.bat" in ci
-    assert "if not exist windows\\dist\\MiniSkydive.exe" in ci
