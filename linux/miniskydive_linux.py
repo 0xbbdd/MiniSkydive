@@ -19,6 +19,7 @@ import math
 import os
 import queue
 import re
+import signal
 import struct
 import sys
 import threading
@@ -415,6 +416,9 @@ class MiniSkydiveLinuxClient:
         self.net_loop: asyncio.AbstractEventLoop | None = None
         self._live_state_event: asyncio.Event | None = None
         self.stop_flag = threading.Event()
+        self._quitting = False
+        self._signal_quit = False
+        self._prev_sig_handlers: dict[int, Any] = {}
 
         self.live_on = True
         self.task_active = False
@@ -433,6 +437,8 @@ class MiniSkydiveLinuxClient:
             self.origin_x, self.origin_y, self.screen_w, self.screen_h = get_linux_primary_bounds()
         self.root = self.tk.Tk()
         self.root.title("MiniSkydive")
+        if callable(getattr(self.root, "protocol", None)):
+            self.root.protocol("WM_DELETE_WINDOW", self._quit_app)
         # IMPORTANT on Ubuntu/GNOME/KDE/Wayland: NEVER use `overrideredirect(True)` on the interactive Floating Bar!
         # Window managers deny keyboard focus & IME input to `overrideredirect` windows, making the text box un-typeable.
         # Instead keep `self.root` WM-managed and strip borders via `_MOTIF_WM_HINTS` (decorations=0) + `-topmost`.
@@ -867,7 +873,41 @@ class MiniSkydiveLinuxClient:
         except Exception:
             return False
 
+    def _install_signal_handlers(self) -> None:
+        if threading.current_thread() is not threading.main_thread():
+            return
+        for sig_name in ("SIGTERM", "SIGINT"):
+            sig = getattr(signal, sig_name, None)
+            if sig is None:
+                continue
+            try:
+                prev = signal.getsignal(sig)
+
+                def _on_signal(_signum: int, _frame: Any) -> None:
+                    # Async-signal-safe: let the Tk main thread's `_ui_tick` run `_quit_app()`.
+                    self._signal_quit = True
+
+                signal.signal(sig, _on_signal)
+                self._prev_sig_handlers[int(sig)] = prev
+            except (OSError, ValueError):
+                continue
+
+    def _restore_signal_handlers(self) -> None:
+        if not self._prev_sig_handlers or threading.current_thread() is not threading.main_thread():
+            self._prev_sig_handlers.clear()
+            return
+        for sig_num, prev in list(self._prev_sig_handlers.items()):
+            try:
+                signal.signal(sig_num, prev)
+            except (OSError, ValueError):
+                pass
+        self._prev_sig_handlers.clear()
+
     def _quit_app(self) -> None:
+        if getattr(self, "_quitting", False):
+            return
+        self._quitting = True
+        self._restore_signal_handlers()
         self.stop_flag.set()
         if self._tick_after_id is not None and callable(getattr(self.root, "after_cancel", None)):
             try:
@@ -878,7 +918,12 @@ class MiniSkydiveLinuxClient:
         self.tts_player.stop()
         self._wake_live_event()
         self._request_owned_backend_shutdown()
-        self.root.destroy()
+        try:
+            exists_fn = getattr(self.root, "winfo_exists", None)
+            if not callable(exists_fn) or exists_fn():
+                self.root.destroy()
+        except Exception:
+            pass
 
     def _show_caption(self, text: str, ttl_ms: int = 6500) -> None:
         clean = text.strip()
@@ -901,7 +946,10 @@ class MiniSkydiveLinuxClient:
     def _hide_caption(self) -> None:
         self._caption_expiry = 0.0
         if callable(getattr(self.caption_win, "withdraw", None)):
-            self.caption_win.withdraw()
+            try:
+                self.caption_win.withdraw()
+            except Exception:
+                pass
 
     def _move_virtual_cursor(self, px: int, py: int, verb: str = "move") -> None:
         if not self.virtual_cursor_enabled:
@@ -1457,6 +1505,9 @@ class MiniSkydiveLinuxClient:
             win.lift()
 
     def _ui_tick(self) -> None:
+        if getattr(self, "_signal_quit", False):
+            self._quit_app()
+            return
         now = time.monotonic()
         while True:
             try:
@@ -1502,7 +1553,10 @@ class MiniSkydiveLinuxClient:
             if now >= self._cursor_expiry:
                 self._cursor_visible = False
                 if callable(getattr(self.cursor_win, "withdraw", None)):
-                    self.cursor_win.withdraw()
+                    try:
+                        self.cursor_win.withdraw()
+                    except Exception:
+                        pass
             else:
                 self._render_virtual_cursor_step()
 
@@ -1963,11 +2017,17 @@ class MiniSkydiveLinuxClient:
                 await asyncio.sleep(1.5)
 
     def run(self) -> None:
+        self._install_signal_handlers()
         net_thread = threading.Thread(target=lambda: asyncio.run(self._network_main()), daemon=True)
         net_thread.start()
         self._tick_after_id = self.root.after(35, self._ui_tick)
-        self.root.mainloop()
-        self.stop_flag.set()
+        try:
+            self.root.mainloop()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            self._quit_app()
+            self._restore_signal_handlers()
 
 
 class _HeadlessLinuxTkStub:
@@ -1977,10 +2037,13 @@ class _HeadlessLinuxTkStub:
         def __init__(self, *_a: Any, **_kw: Any) -> None:
             self._text = str(_kw.get("text", ""))
             self.config_kwargs: dict[str, Any] = dict(_kw)
+            self.protocols: dict[str, Any] = {}
 
         def pack(self, *_a: Any, **_kw: Any) -> None: pass
         def pack_forget(self) -> None: pass
         def bind(self, *_a: Any, **_kw: Any) -> None: pass
+        def protocol(self, name: str, fn: Any) -> None:
+            self.protocols[name] = fn
         def configure(self, **_kw: Any) -> None:
             self.config_kwargs.update(_kw)
             if "text" in _kw:

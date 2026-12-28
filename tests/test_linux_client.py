@@ -981,3 +981,58 @@ def test_console_target_list_includes_linux(tmp_path: Path) -> None:
     with TestClient(create_app(runtime=runtime)) as client:
         assert client.get("/v1/device").json()["configured_target"] == "linux"
         assert '<option value="linux">' in client.get("/console").text
+
+
+def test_linux_client_binds_wm_delete_window_and_quits_idempotently() -> None:
+    client = MiniSkydiveLinuxClient(
+        "ws://127.0.0.1:8790/v1/session",
+        tk_module=_HeadlessLinuxTkStub,
+        owns_backend=False,
+    )
+    assert client.root.protocols.get("WM_DELETE_WINDOW") == client._quit_app
+    destroy_calls = 0
+    real_destroy = client.root.destroy
+
+    def _counting_destroy() -> None:
+        nonlocal destroy_calls
+        destroy_calls += 1
+        real_destroy()
+
+    client.root.destroy = _counting_destroy  # type: ignore[method-assign]
+    client.root.protocols["WM_DELETE_WINDOW"]()
+    client._quit_app()  # second invocation must be a safe no-op
+    assert client.stop_flag.is_set() is True
+    assert destroy_calls == 1
+
+
+@pytest.mark.skipif(not hasattr(os, "kill") or not sys.platform.startswith("linux"), reason="POSIX SIGTERM")
+def test_linux_client_sigterm_triggers_graceful_quit_and_restores_handlers() -> None:
+    import signal
+
+    prev_term = signal.getsignal(signal.SIGTERM)
+    client = MiniSkydiveLinuxClient(
+        "ws://127.0.0.1:8790/v1/session",
+        tk_module=_HeadlessLinuxTkStub,
+        owns_backend=True,
+    )
+    shutdown_calls = 0
+
+    def _fake_shutdown() -> bool:
+        nonlocal shutdown_calls
+        shutdown_calls += 1
+        return True
+
+    client._request_owned_backend_shutdown = _fake_shutdown  # type: ignore[method-assign]
+    client._install_signal_handlers()
+    try:
+        handler = signal.getsignal(signal.SIGTERM)
+        assert callable(handler) and handler is not prev_term
+        handler(signal.SIGTERM, None)
+        assert client._signal_quit is True
+        assert client.stop_flag.is_set() is False
+        client._ui_tick()
+        assert client.stop_flag.is_set() is True
+        assert shutdown_calls == 1
+        assert signal.getsignal(signal.SIGTERM) == prev_term
+    finally:
+        client._restore_signal_handlers()
