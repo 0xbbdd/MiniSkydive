@@ -291,8 +291,8 @@ function connectWS() {
     } else if (t === "say") {
       showCaption(d.text, 7000);
       addLog("say", d.text);
-    } else if (t === "input.speech.final" || t === "asr.final") {
-      addLog("user", d.text);
+    } else if (t === "live.transcript") {
+      if (d.role === "user" && d.final) addLog("user", d.text);
     } else if (t === "task.updated" && d.summary) {
       refreshScreen();
     } else if (t === "error") {
