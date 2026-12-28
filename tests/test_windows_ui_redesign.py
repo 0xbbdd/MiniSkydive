@@ -5,6 +5,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
@@ -200,6 +202,51 @@ def test_reconnect_ends_stale_tasks_and_keeps_sessions_apart():
     assert not busy()
     assert miniskydive_win._session_task_id({"task_id": 3}) == "3"
     assert miniskydive_win._session_task_id({"task_id": ""}) is None
+
+
+@pytest.mark.parametrize("enabled,toggle", [(True, False), (False, False), (None, False), (False, True)])
+def test_rich_settings_sync_keeps_tts_boolean_and_ui_queue_alive(enabled, toggle):
+    import io
+    import json
+    import queue
+    import threading
+    from unittest.mock import Mock
+
+    client = miniskydive_win.MiniSkydiveWindowsClient.__new__(miniskydive_win.MiniSkydiveWindowsClient)
+    client.root, client.tk = Mock(), Mock()
+    client.tk.StringVar.side_effect = lambda master, value: miniskydive_win._HeadlessTkStub.StringVar(value)
+    client._rich_ui = True
+    client._form = client._settings_win = None
+    client._load_settings_fn = lambda: {}
+    client._http_base = lambda: "http://test.invalid"
+    client._opener_ref = Mock()
+    config = {"tts": {} if enabled is None else {"enabled": enabled},
+              "capture": {"max_edge": 1536}, "display_target": "2"}
+    client._opener_ref.open.side_effect = [
+        io.BytesIO(json.dumps(config).encode()), io.BytesIO(b'{"configured_target":"android"}')]
+    client.max_edge, client.jpeg_quality = 1280, 58
+    client.tts_enabled = False if toggle else not enabled
+    client._refresh_form, client._apply_status_badge = Mock(), Mock()
+    client._tick_rich_waveform, client._refresh_overlay_platform_mask = Mock(), Mock()
+    client._ink_items, client._caption_ids, client._cursor_item_ids = [], [], []
+    client.stop_flag = threading.Event()
+    client.ui_queue, client.out_queue = queue.Queue(), None
+
+    client._start_form()
+    callback = client.ui_queue.get(timeout=2)
+    if toggle:
+        client.tts_enabled = True  # User changed the immediate switch while the request was pending.
+    client.ui_queue.put(callback)
+    client.ui_queue.put(("status", "Listening"))
+    client._ui_tick()
+    assert client.tts_enabled is (toggle or enabled is not False)
+    assert "tts_enabled" not in client._form
+    assert int(client._form["capture_max_edge"].get()) == 1536
+    assert client._form["device_target"].get() == "android"
+    assert client._form["display_target"].get() == "2"
+    client._refresh_form.assert_called_once()
+    client._apply_status_badge.assert_called_once_with("Listening", "Listening")
+    client.root.after.assert_called_once_with(40, client._ui_tick)
 
 
 def test_config_validation_and_secret_placeholders():
