@@ -279,10 +279,10 @@ function connectWS() {
     const msg = JSON.parse(ev.data);
     const t = msg.type, d = msg.data || {};
     if (t === "computer.label.updated") {
-      const lbl = d.detail || d.label || "Listening";
-      statusText.textContent = lbl.toUpperCase();
-      const working = ["working", "action", "thinking"].includes(lbl.toLowerCase());
-      statusDot.className = "dot" + (working ? " working" : (lbl.toLowerCase() === "paused" ? " paused" : ""));
+      const label = d.label || d.detail || "Listening";
+      statusText.textContent = (d.detail || label).toUpperCase();
+      const working = ["working", "action", "thinking"].includes(label.toLowerCase());
+      statusDot.className = "dot" + (working ? " working" : (label.toLowerCase() === "paused" ? " paused" : ""));
       stopBtn.style.display = working ? "" : "none";
     } else if (t === "ink.draw") {
       drawInk(d);
