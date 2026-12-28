@@ -1510,6 +1510,11 @@ class SkydiveAppSession:
                         if self.latest_app_seq == seq_num:
                             self.latest_app_frame = frame
                 fut.set_result(frame)
+            elif d.get("ok") is True and type(d.get("seq")) is int and d["seq"] == self.latest_app_seq:
+                # The request already timed out, but its frame is the newest one, so commands use it:
+                # keep its display, or the next click targets the previous monitor.
+                if self.latest_app_frame is not None:
+                    self._frame_display_id(self.latest_app_frame, d.get("display"))
             return
 
         if etype == "client.state":

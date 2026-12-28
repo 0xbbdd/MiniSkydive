@@ -1423,6 +1423,38 @@ def test_unmatched_frame_result_does_not_change_display(tmp_path):
     asyncio.run(check())
 
 
+def test_expired_frame_result_still_sets_display_of_latest_frame(tmp_path):
+    async def check():
+        cfg = AppConfig(vad=VADConfig(backend="energy"), agent=AgentConfig(dry_run=True, device_target="windows"))
+        cfg.context.runs_dir = str(tmp_path)
+        session = SkydiveAppSession(None, SkyDiveRuntime(cfg, llm=object(), asr=MockASR()))
+        buffer = BytesIO()
+        Image.new("RGB", (8, 8)).save(buffer, format="JPEG")
+        for seq in (1, 2):
+            await session.handle_binary(MEDIA_HEADER.pack(1, 0.1, seq) + buffer.getvalue())
+        session.display_id = 11
+
+        async def expired_result(seq, display):
+            data = {"request_id": "timed_out", "ok": True, "seq": seq, "display": display}
+            await session.handle_json(json.dumps({"type": "media.frame.result", "data": data}))
+
+        # A late reply for an older frame does not move commands to its display.
+        await expired_result(1, 33)
+        assert session.display_id == 11
+        # The newest frame came from display 22 after its request timed out: commands follow it.
+        await expired_result(2, 22)
+        assert session.display_id == 22
+
+        session.emit = AsyncMock()
+        session.request_cmd = AsyncMock(return_value={"ok": True})
+        cmd = ActionCommand("click", {"x": 500, "y": 500, "button": "left"}, "click 500 500")
+        await session.runtime.executor.execute(cmd, session.latest_app_frame)
+        item = session.request_cmd.await_args.args[1]
+        assert (item["frame_seq"], item["target"]["display"]) == (2, 22)
+
+    asyncio.run(check())
+
+
 def test_watch_metadata_resolves_its_frame_not_the_latest_frame(tmp_path):
     def packet(seq, color):
         buffer = BytesIO()
