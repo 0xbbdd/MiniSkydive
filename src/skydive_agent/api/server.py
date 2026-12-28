@@ -182,6 +182,7 @@ def create_app(cfg: AppConfig | None = None, *, runtime: SkyDiveRuntime | None =
     rt = runtime or SkyDiveRuntime(cfg)
     set_default_display_target(rt.cfg.agent.display_target)
     sessions = SessionManager(rt)
+    asr_selection_id = 0
 
     @asynccontextmanager
     async def lifespan(_app: Starlette):
@@ -247,6 +248,7 @@ def create_app(cfg: AppConfig | None = None, *, runtime: SkyDiveRuntime | None =
         )
 
     async def update_config(req: Request) -> JSONResponse:
+        nonlocal asr_selection_id
         body = await req.json()
         llm_in = dict(body.get("llm")) if isinstance(body.get("llm"), dict) else {}
         asr_in = dict(body.get("asr")) if isinstance(body.get("asr"), dict) else {}
@@ -321,6 +323,10 @@ def create_app(cfg: AppConfig | None = None, *, runtime: SkyDiveRuntime | None =
             disp_in = body["agent"].get("display_target")
 
         all_rts = [rt, *sessions._sessions.values(), *(s.runtime for s in sessions._app_sessions.values())]
+        asr_mode = asr_in["mode"].strip() if isinstance(asr_in.get("mode"), str) else ""
+        profile = asr_in["local_profile"].strip() if isinstance(asr_in.get("local_profile"), str) else ""
+        if asr_mode or profile:
+            asr_selection_id += 1
         for r in all_rts:
             if isinstance(vcur_in, bool):
                 r.cfg.agent.virtual_cursor = vcur_in
@@ -354,10 +360,10 @@ def create_app(cfg: AppConfig | None = None, *, runtime: SkyDiveRuntime | None =
                 val = _clean_ascii_field(llm_in["api_key"])
                 r.cfg.llm.api_key_value = val
                 r.cfg.llm.api_key_cleared = val == ""
-            if isinstance(asr_in.get("mode"), str) and asr_in["mode"].strip():
-                r.cfg.asr.mode = asr_in["mode"].strip()
-            if isinstance(asr_in.get("local_profile"), str) and asr_in["local_profile"].strip():
-                r.cfg.asr.local_profile = normalize_local_asr_profile(asr_in["local_profile"])
+            if asr_mode:
+                r.cfg.asr.mode = asr_mode
+            if profile:
+                r.cfg.asr.local_profile = normalize_local_asr_profile(profile)
             if isinstance(asr_in.get("endpoint"), str) and asr_in["endpoint"].strip():
                 r.cfg.asr.endpoint = asr_in["endpoint"].strip()
             if isinstance(asr_in.get("model"), str) and asr_in["model"].strip():
@@ -712,6 +718,7 @@ def create_app(cfg: AppConfig | None = None, *, runtime: SkyDiveRuntime | None =
         return JSONResponse(info)
 
     async def select_asr_model(req: Request) -> JSONResponse:
+        nonlocal asr_selection_id
         try:
             body = await req.json()
         except Exception:
@@ -723,6 +730,7 @@ def create_app(cfg: AppConfig | None = None, *, runtime: SkyDiveRuntime | None =
             matched = next((p for p in REMOTE_ASR_PRESETS if p["id"] == preset_id), None)
             if matched is None:
                 return JSONResponse({"ok": False, "error": f"unknown preset: {preset_id}"}, status_code=400)
+            asr_selection_id += 1
             for r in all_rts:
                 r.cfg.asr.mode = "http"
                 r.cfg.asr.endpoint = matched["endpoint"]
@@ -735,32 +743,35 @@ def create_app(cfg: AppConfig | None = None, *, runtime: SkyDiveRuntime | None =
             return JSONResponse({"ok": False, "error": "missing profile or preset"}, status_code=400)
         prof_id = normalize_local_asr_profile(raw_prof)
         download_async = bool(body.get("download_async", True))
+        asr_selection_id += 1
+        selection = asr_selection_id
+
+        def _activate_if_current() -> bool:
+            # Finish caching older downloads without undoing a newer selection.
+            if selection != asr_selection_id:
+                return False
+            for r in [rt, *sessions._sessions.values(), *(s.runtime for s in sessions._app_sessions.values())]:
+                r.cfg.asr.mode = "local"
+                r.cfg.asr.local_profile = prof_id
+            return True
 
         async def _download_and_activate() -> None:
             try:
                 await asyncio.to_thread(ensure_local_asr_profile_model, prof_id, configured=rt.cfg.asr.local_model_dir)
-                for r in [rt, *sessions._sessions.values(), *(s.runtime for s in sessions._app_sessions.values())]:
-                    r.cfg.asr.mode = "local"
-                    r.cfg.asr.local_profile = prof_id
-                if hasattr(rt.asr, "prewarm"):
+                if _activate_if_current() and hasattr(rt.asr, "prewarm"):
                     await _safe_prewarm(rt.asr)
             except Exception as exc:
                 print(f"[ASR] Profile '{prof_id}' download/load error: {exc}", flush=True)
 
         if download_async:
             if is_local_asr_profile_installed(prof_id, configured=rt.cfg.asr.local_model_dir):
-                for r in all_rts:
-                    r.cfg.asr.mode = "local"
-                    r.cfg.asr.local_profile = prof_id
+                _activate_if_current()
             asyncio.create_task(_download_and_activate())
             info = await asyncio.to_thread(list_asr_model_profiles, rt.cfg.asr)
             return JSONResponse({"ok": True, "requested_profile": prof_id, **info})
         else:
             await asyncio.to_thread(ensure_local_asr_profile_model, prof_id, configured=rt.cfg.asr.local_model_dir)
-            for r in all_rts:
-                r.cfg.asr.mode = "local"
-                r.cfg.asr.local_profile = prof_id
-            if hasattr(rt.asr, "prewarm"):
+            if _activate_if_current() and hasattr(rt.asr, "prewarm"):
                 asyncio.create_task(_safe_prewarm(rt.asr))
 
         info = await asyncio.to_thread(list_asr_model_profiles, rt.cfg.asr)

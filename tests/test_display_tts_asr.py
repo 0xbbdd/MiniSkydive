@@ -594,6 +594,58 @@ def test_asr_profile_dual_mirror_download_and_hotswap(tmp_path, monkeypatch):
     assert factory_calls == ["sense_voice", "paraformer", "whisper"]
 
 
+@pytest.mark.parametrize("background, path, change, expected", [
+    (True, "/v1/asr/models/select", {"preset": "qwen3-asr-local"}, ("http", "sensevoice-small")),
+    (False, "/v1/asr/models/select", {"preset": "qwen3-asr-local"}, ("http", "sensevoice-small")),
+    (True, "/v1/asr/models/select", {"profile": "paraformer-zh", "download_async": False}, ("local", "paraformer-zh")),
+    (True, "/v1/config", {"asr_mode": "http"}, ("http", "sensevoice-small")),
+    (True, "/v1/config", {"asr": {"local_profile": "paraformer-zh"}}, ("local", "paraformer-zh")),
+    (True, "/v1/config", {"tts_enabled": True}, ("local", "whisper-small")),
+])
+def test_asr_download_respects_later_selection(tmp_path, monkeypatch, background, path, change, expected):
+    import httpx
+
+    from skydive_agent.api import server
+
+    async def check():
+        cfg = AppConfig()
+        cfg.context.runs_dir = str(tmp_path)
+        cfg.asr.mode = "local"
+        cfg.asr.local_profile = "sensevoice-small"
+        rt = SkyDiveRuntime(cfg, llm=ScriptedLLM(), asr=ScriptedASR())
+        started = asyncio.get_running_loop().create_future()
+        release = asyncio.Event()
+        to_thread = asyncio.to_thread
+
+        async def hold_download(fn, *args, **kwargs):
+            if fn is server.ensure_local_asr_profile_model:
+                if args[0] == "whisper-small":
+                    started.set_result(asyncio.current_task())
+                    await release.wait()
+                return tmp_path
+            return await to_thread(fn, *args, **kwargs)
+
+        monkeypatch.setattr(asyncio, "to_thread", hold_download)
+        monkeypatch.setattr(server, "is_local_asr_profile_installed", lambda *a, **kw: False)
+        transport = httpx.ASGITransport(app=create_app(runtime=rt))
+        async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1") as client:
+            first = asyncio.create_task(client.post(
+                "/v1/asr/models/select", json={"profile": "whisper-small", "download_async": background},
+            ))
+            download = await asyncio.wait_for(started, 2)
+            response = await client.post(path, json=change)
+            assert response.status_code == 200
+            release.set()
+            assert (await first).status_code == 200
+            if background:
+                await download
+            catalog = (await client.get("/v1/asr/models")).json()
+        await rt.aclose()
+        assert (catalog["mode"], catalog["active_local_profile"]) == expected
+
+    asyncio.run(check())
+
+
 def test_asr_models_api_endpoints_and_qwen3_preset(tmp_path, monkeypatch):
     """Verify GET /v1/asr/models and POST /v1/asr/models/select for remote Qwen3-ASR preset and local profiles."""
     for sub, files in [
