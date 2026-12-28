@@ -13,6 +13,7 @@ import base64
 import ctypes
 import io
 import json
+import os
 import select
 import shutil
 import socket
@@ -156,6 +157,91 @@ def test_linux_global_esc(monkeypatch):
             asyncio.run(check())
         finally:
             server.terminate()
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux sessions")
+def test_linux_esc_stays_off_without_io_exit_handler(monkeypatch):
+    """libX11 < 1.7 cannot stop Xlib from calling exit() when the connection breaks."""
+    from unittest.mock import MagicMock
+
+    async def check():
+        monkeypatch.setenv("DISPLAY", ":12345")
+        monkeypatch.setenv("XDG_SESSION_TYPE", "x11")
+        monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+        old_libx11 = MagicMock()
+        del old_libx11.XSetIOErrorExitHandler
+        with patch("ctypes.CDLL", return_value=old_libx11):
+            monitor = GlobalEscMonitor(asyncio.get_running_loop(), lambda _: pytest.fail("unexpected Esc"))
+            assert not monitor.start()
+        old_libx11.XOpenDisplay.assert_not_called()
+
+    asyncio.run(check())
+
+
+_X_LOSS_CHILD = r"""
+import asyncio, ctypes, sys
+from skydive_agent.actions.esc_monitor import GlobalEscMonitor
+
+async def main():
+    monitor = GlobalEscMonitor(asyncio.get_running_loop(), lambda _double: None)
+    assert monitor.start()
+    x = ctypes.CDLL("libX11.so.6")
+    x.XOpenDisplay.restype = ctypes.c_void_p
+    other = ctypes.c_void_p(x.XOpenDisplay(None))
+    assert other
+    print("ready", flush=True)
+    await asyncio.get_running_loop().run_in_executor(None, sys.stdin.readline)
+    await asyncio.sleep(1.0)  # The reader sees EOF and the monitor drains the dead connection.
+    print("alive", monitor._x11._fd is None, flush=True)
+    monitor.stop()
+    print("stopped", flush=True)
+    x.XSync(other, 0)  # Any other connection still gets Xlib's own fatal-error handling.
+    print("unreachable", flush=True)
+
+asyncio.run(main())
+"""
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux") or not shutil.which("Xvfb"), reason="requires Xvfb")
+def test_linux_global_esc_survives_x_server_loss(monkeypatch):
+    """A broken monitor connection turns the shortcut off instead of exiting the brain."""
+    try:
+        ctypes.CDLL("libXi.so.6")
+    except OSError as exc:
+        pytest.skip(str(exc))
+    if not hasattr(ctypes.CDLL("libX11.so.6"), "XSetIOErrorExitHandler"):
+        pytest.skip("libX11 < 1.7")
+
+    cmd = ["Xvfb", "-displayfd", "1", "-nolisten", "tcp", "-noreset"]
+    with subprocess.Popen(cmd, stdout=subprocess.PIPE) as server:
+        try:
+            assert server.stdout is not None
+            assert select.select([server.stdout], [], [], 5)[0]
+            number = server.stdout.readline().strip().decode("ascii")
+            assert number.isdigit()
+            env = {k: v for k, v in os.environ.items() if k != "WAYLAND_DISPLAY"}
+            env.update(DISPLAY=":" + number, XDG_SESSION_TYPE="x11", PYTHONPATH=os.pathsep.join(sys.path))
+            child = subprocess.Popen(
+                [sys.executable, "-c", _X_LOSS_CHILD], env=env, text=True,
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            )
+            try:
+                assert child.stdout is not None and child.stdin is not None
+                assert child.stdout.readline().strip() == "ready"
+                server.kill()
+                server.wait(5)
+                child.stdin.write("go\n")
+                child.stdin.flush()
+                out, err = child.communicate(timeout=20)
+            finally:
+                if child.poll() is None:
+                    child.kill()
+            assert "alive True" in out and "stopped" in out, (out, err)
+            assert "X11 connection lost" in out
+            assert "unreachable" not in out and child.returncode == 1 and "XIO" in err, (out, err, child.returncode)
+        finally:
+            if server.poll() is None:
+                server.terminate()
 
 
 def test_linux_target_executor_verbs_and_companion_ui(monkeypatch):

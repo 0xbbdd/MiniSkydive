@@ -34,7 +34,8 @@ twice within 650 ms to also pause listening. The foreground app still receives
 the key. The global monitor ignores the XTEST keyboard used by MiniSkydive, so
 the agent can press Esc to dismiss a menu without cancelling its task.
 
-This shortcut requires XInput 2.1 or later and `libXi.so.6` (`libxi6` on
-Debian/Ubuntu). On Wayland, in headless sessions, or when the extension or
-library is unavailable, the global shortcut is disabled. You can still use
-the companion's Stop button.
+This shortcut requires XInput 2.1 or later, `libXi.so.6` (`libxi6` on
+Debian/Ubuntu) and libX11 1.7 or later. On Wayland, in headless sessions, or
+when the extension or library is unavailable, the global shortcut is disabled.
+If the X server goes away while the brain keeps running, the shortcut turns
+off and the brain keeps working. You can still use the companion's Stop button.
