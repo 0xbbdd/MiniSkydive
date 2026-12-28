@@ -300,6 +300,57 @@ def test_tts_text_cleaning_and_http_synthesis():
         server.server_close()
 
 
+@pytest.mark.parametrize("status, content_type, body, mode", [
+    (204, None, b"", "native"),
+    (200, "audio/wav", b"", "native"),
+    (200, "application/problem+json", b'{"title":"Busy"}', "native"),
+    (200, "application/json; charset=utf-8", b'{"error":"busy"}', "native"),
+    (200, "text/html", b"<html>Unavailable</html>", "native"),
+    (302, None, b"redirect", "native"),
+    (200, "application/octet-stream", b"RIFF", "http"),
+    (200, None, b"RIFF", "http"),
+])
+def test_http_tts_falls_back_when_no_audio_is_returned(tmp_path, monkeypatch, status, content_type, body, mode):
+    from unittest.mock import AsyncMock
+
+    import httpx
+
+    from skydive_agent.api.skydive_session import SkydiveAppSession
+    from skydive_agent.audio import tts
+
+    def respond(request):
+        headers = {"Content-Type": content_type} if content_type else {}
+        return httpx.Response(status, headers=headers, content=body)
+
+    async def check():
+        cfg = AppConfig()
+        cfg.context.runs_dir = str(tmp_path)
+        cfg.tts = TTSConfig(enabled=True, mode="http", endpoint="https://tts.example.com/v1/audio/speech")
+        rt = SkyDiveRuntime(cfg, llm=ScriptedLLM(), asr=ScriptedASR())
+        session = SkydiveAppSession(None, rt)
+        session.emit = AsyncMock()
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            async def synthesize(text, config):
+                return await synthesize_http_speech(text, config, http_client=client)
+
+            monkeypatch.setattr(tts, "synthesize_http_speech", synthesize)
+            await session.maybe_speak_reply("Ready")
+            await session._tts_synth_task
+        await rt.aclose()
+        session.emit.assert_awaited_once()
+        args, data = session.emit.await_args
+        assert args == ("tts.speak",)
+        assert data["text"] == "Ready"
+        assert data["mode"] == mode
+        if mode == "http":
+            assert data["mime_type"] == "audio/wav"
+            assert base64.b64decode(data["audio_base64"]) == body
+        else:
+            assert "audio_base64" not in data
+
+    asyncio.run(check())
+
+
 def test_local_desktop_tts_player_instant_barge_in(monkeypatch):
     """Verify LocalDesktopTTSPlayer terminates an active speech subprocess in <100ms on barge-in stop()."""
     player = LocalDesktopTTSPlayer()
@@ -541,6 +592,58 @@ def test_asr_profile_dual_mirror_download_and_hotswap(tmp_path, monkeypatch):
     assert r3.text == "decoded-by-whisper"
     assert engine.name == "local:whisper-small"
     assert factory_calls == ["sense_voice", "paraformer", "whisper"]
+
+
+@pytest.mark.parametrize("background, path, change, expected", [
+    (True, "/v1/asr/models/select", {"preset": "qwen3-asr-local"}, ("http", "sensevoice-small")),
+    (False, "/v1/asr/models/select", {"preset": "qwen3-asr-local"}, ("http", "sensevoice-small")),
+    (True, "/v1/asr/models/select", {"profile": "paraformer-zh", "download_async": False}, ("local", "paraformer-zh")),
+    (True, "/v1/config", {"asr_mode": "http"}, ("http", "sensevoice-small")),
+    (True, "/v1/config", {"asr": {"local_profile": "paraformer-zh"}}, ("local", "paraformer-zh")),
+    (True, "/v1/config", {"tts_enabled": True}, ("local", "whisper-small")),
+])
+def test_asr_download_respects_later_selection(tmp_path, monkeypatch, background, path, change, expected):
+    import httpx
+
+    from skydive_agent.api import server
+
+    async def check():
+        cfg = AppConfig()
+        cfg.context.runs_dir = str(tmp_path)
+        cfg.asr.mode = "local"
+        cfg.asr.local_profile = "sensevoice-small"
+        rt = SkyDiveRuntime(cfg, llm=ScriptedLLM(), asr=ScriptedASR())
+        started = asyncio.get_running_loop().create_future()
+        release = asyncio.Event()
+        to_thread = asyncio.to_thread
+
+        async def hold_download(fn, *args, **kwargs):
+            if fn is server.ensure_local_asr_profile_model:
+                if args[0] == "whisper-small":
+                    started.set_result(asyncio.current_task())
+                    await release.wait()
+                return tmp_path
+            return await to_thread(fn, *args, **kwargs)
+
+        monkeypatch.setattr(asyncio, "to_thread", hold_download)
+        monkeypatch.setattr(server, "is_local_asr_profile_installed", lambda *a, **kw: False)
+        transport = httpx.ASGITransport(app=create_app(runtime=rt))
+        async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1") as client:
+            first = asyncio.create_task(client.post(
+                "/v1/asr/models/select", json={"profile": "whisper-small", "download_async": background},
+            ))
+            download = await asyncio.wait_for(started, 2)
+            response = await client.post(path, json=change)
+            assert response.status_code == 200
+            release.set()
+            assert (await first).status_code == 200
+            if background:
+                await download
+            catalog = (await client.get("/v1/asr/models")).json()
+        await rt.aclose()
+        assert (catalog["mode"], catalog["active_local_profile"]) == expected
+
+    asyncio.run(check())
 
 
 def test_asr_models_api_endpoints_and_qwen3_preset(tmp_path, monkeypatch):

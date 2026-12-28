@@ -574,10 +574,20 @@ class WebSocketStreamingASR:
                     continue
                 if not isinstance(msg, dict):
                     continue
-                text = clean_asr_transcript(msg.get("final") or msg.get("text") or msg.get("transcript") or msg.get("partial") or "")
-                if not text:
+                final = msg.get("final")
+                is_final = bool(msg.get("is_final") or final is True or msg.get("type") == "final")
+                if isinstance(final, str):
+                    raw_text, is_final = final, True
+                elif is_final:
+                    # An explicit empty transcript retracts the partial. A control message has no text.
+                    raw_text = msg.get("text", msg.get("transcript", msg.get("partial")))
+                else:
+                    raw_text = msg.get("text") or msg.get("transcript") or msg.get("partial")
+                if not isinstance(raw_text, str):
                     continue
-                is_final = bool(msg.get("is_final") or msg.get("final") or msg.get("type") == "final")
+                text = clean_asr_transcript(raw_text)
+                if not text and not is_final:
+                    continue
                 yield ASREvent(text=text, is_final=is_final, elapsed_ms=(time.perf_counter() - t0) * 1000.0)
             await send_task
         finally:
@@ -598,8 +608,9 @@ class WebSocketStreamingASR:
         last_partial = ""
         async for ev in self.stream_utterance(one_shot(), rate):
             if ev.is_final:
-                finals.append(ev.text)
                 last_partial = ""
+                if ev.text:
+                    finals.append(ev.text)
             else:
                 last_partial = ev.text
         text = " ".join([*finals, *([last_partial] if last_partial else [])]).strip()

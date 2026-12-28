@@ -98,6 +98,10 @@ async def synthesize_http_speech(
         if resp.status_code >= 400:
             raise RuntimeError(f"TTS HTTP {resp.status_code}: {resp.text[:180]}")
         ctype = (resp.headers.get("content-type") or "audio/wav").split(";", 1)[0].strip().lower()
+        if not resp.is_success or not resp.content:
+            raise RuntimeError(f"TTS HTTP {resp.status_code}: no audio returned")
+        if ctype.startswith("text/") or ctype == "application/json" or ctype.endswith("+json"):
+            raise RuntimeError(f"TTS returned {ctype} instead of audio")
         if not ctype.startswith("audio/"):
             ctype = "audio/wav"
         return (resp.content, ctype)

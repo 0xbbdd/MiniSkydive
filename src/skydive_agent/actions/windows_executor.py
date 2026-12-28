@@ -21,6 +21,7 @@ import subprocess
 import sys
 import time
 import webbrowser
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -907,6 +908,23 @@ def recent_synthetic_esc(window_s: float = 0.20) -> bool:
     return (time.monotonic() - _LAST_SYNTHETIC_ESC_AT) <= window_s
 
 
+@dataclass(frozen=True, slots=True)
+class WindowsScreenImage:
+    """A scaled capture with the physical monitor bounds used to produce it."""
+
+    rgb: Image.Image
+    display_bounds: tuple[int, int, int, int]
+    display_id: str
+
+    def encode(self, *, jpeg_quality: int, seq: int = 0) -> ScreenFrame:
+        out = io.BytesIO()
+        self.rgb.save(out, format="JPEG", quality=max(20, min(95, int(jpeg_quality))), optimize=True)
+        return ScreenFrame(
+            jpeg_bytes=out.getvalue(), width=self.rgb.width, height=self.rgb.height, seq=seq,
+            display_bounds=self.display_bounds, display_id=self.display_id,
+        )
+
+
 def capture_windows_screen(
     *,
     max_edge: int = 1280,
@@ -914,6 +932,12 @@ def capture_windows_screen(
     seq: int = 0,
     display_target: str = "auto",
 ) -> ScreenFrame:
+    """Always return a JPEG for explicit screenshots, even on a static desktop."""
+    image = capture_windows_image(max_edge=max_edge, display_target=display_target)
+    return image.encode(jpeg_quality=jpeg_quality, seq=seq)
+
+
+def capture_windows_image(*, max_edge: int = 1280, display_target: str = "auto") -> WindowsScreenImage:
     """Capture the selected or cursor-active Windows display via `mss` or native Win32 GDI `BitBlt`."""
     if sys.platform != "win32" and os.environ.get("MINISKYDIVE_ALLOW_MSS_SIM") != "1":
         raise RuntimeError("capture_windows_screen is only available on Windows")
@@ -986,19 +1010,7 @@ def capture_windows_screen(
         out_w = max(2, int(round(pw * scale)))
         out_h = max(2, int(round(ph * scale)))
         rgb = rgb.resize((out_w, out_h), Image.Resampling.BILINEAR)
-    else:
-        out_w, out_h = pw, ph
-
-    out_buf = io.BytesIO()
-    rgb.save(out_buf, format="JPEG", quality=max(20, min(95, int(jpeg_quality))), optimize=True)
-    return ScreenFrame(
-        jpeg_bytes=out_buf.getvalue(),
-        width=out_w,
-        height=out_h,
-        seq=seq,
-        display_bounds=dbounds,
-        display_id=did,
-    )
+    return WindowsScreenImage(rgb, dbounds, did)
 
 
 def map_windows_coords(

@@ -1357,6 +1357,16 @@ class SkydiveAppSession:
                 if len(self._ptt_audio) + len(payload) <= 24000 * 2 * 120:
                     self._ptt_audio.extend(payload)
 
+    def _frame_display_id(self, frame: ScreenFrame, display: Any) -> str | int | None:
+        # A late reply still describes its own frame, but commands target the latest one.
+        if type(display) is int and display > 0:
+            if frame.seq == self.latest_app_seq:
+                self.display_id = display
+            return display
+        if frame.seq != self.latest_app_seq:
+            return frame.display_id
+        return frame.display_id or self.display_id or None
+
     async def handle_json(self, raw_text: str) -> None:
         try:
             event = json.loads(raw_text)
@@ -1407,8 +1417,7 @@ class SkydiveAppSession:
             frame = self._app_frames_by_seq.get(seq) if type(seq) is int else self.latest_app_frame
             if frame is None:
                 return
-            if isinstance(d.get("display"), int) and d["display"] > 0:
-                self.display_id = d["display"]
+            display_id = self._frame_display_id(frame, d.get("display"))
             raw_bounds = d.get("display_bounds")
             if isinstance(raw_bounds, list) and len(raw_bounds) == 4:
                 try:
@@ -1422,7 +1431,7 @@ class SkydiveAppSession:
                         mime_type=frame.mime_type,
                         saved_path=frame.saved_path,
                         display_bounds=b_tup,
-                        display_id=self.display_id or frame.display_id,
+                        display_id=display_id,
                     )
                     if type(seq) is int:
                         self._app_frames_by_seq[seq] = frame
@@ -1430,7 +1439,7 @@ class SkydiveAppSession:
                         self.latest_app_frame = frame
                 except (TypeError, ValueError):
                     pass
-            elif self.display_id and frame.display_id != self.display_id:
+            elif display_id and frame.display_id != display_id:
                 frame = ScreenFrame(
                     jpeg_bytes=frame.jpeg_bytes,
                     width=frame.width,
@@ -1440,7 +1449,7 @@ class SkydiveAppSession:
                     mime_type=frame.mime_type,
                     saved_path=frame.saved_path,
                     display_bounds=frame.display_bounds,
-                    display_id=self.display_id,
+                    display_id=display_id,
                 )
                 if type(seq) is int:
                     self._app_frames_by_seq[seq] = frame
@@ -1459,8 +1468,6 @@ class SkydiveAppSession:
         if etype == "media.frame.result":
             req_id = d.get("request_id")
             fut = self._fresh_frame_futures.get(req_id) if isinstance(req_id, str) else None
-            if isinstance(d.get("display"), int) and d["display"] > 0:
-                self.display_id = d["display"]
             if fut is not None and not fut.done():
                 seq_num = d.get("seq")
                 frame: ScreenFrame | None = None
@@ -1468,6 +1475,7 @@ class SkydiveAppSession:
                     frame = self._app_frames_by_seq.pop(seq_num, None)
                     if frame is None and self.latest_app_seq == seq_num:
                         frame = self.latest_app_frame
+                    display_id = self._frame_display_id(frame, d.get("display")) if frame is not None else None
                     raw_b = d.get("display_bounds")
                     if frame is not None and isinstance(raw_b, list) and len(raw_b) == 4:
                         try:
@@ -1481,13 +1489,13 @@ class SkydiveAppSession:
                                 mime_type=frame.mime_type,
                                 saved_path=frame.saved_path,
                                 display_bounds=b_t,
-                                display_id=self.display_id or frame.display_id,
+                                display_id=display_id,
                             )
                             if self.latest_app_seq == seq_num:
                                 self.latest_app_frame = frame
                         except (TypeError, ValueError):
                             pass
-                    elif frame is not None and self.display_id and frame.display_id != self.display_id:
+                    elif frame is not None and display_id and frame.display_id != display_id:
                         frame = ScreenFrame(
                             jpeg_bytes=frame.jpeg_bytes,
                             width=frame.width,
@@ -1497,11 +1505,16 @@ class SkydiveAppSession:
                             mime_type=frame.mime_type,
                             saved_path=frame.saved_path,
                             display_bounds=frame.display_bounds,
-                            display_id=self.display_id,
+                            display_id=display_id,
                         )
                         if self.latest_app_seq == seq_num:
                             self.latest_app_frame = frame
                 fut.set_result(frame)
+            elif d.get("ok") is True and type(d.get("seq")) is int and d["seq"] == self.latest_app_seq:
+                # The request already timed out, but its frame is the newest one, so commands use it:
+                # keep its display, or the next click targets the previous monitor.
+                if self.latest_app_frame is not None:
+                    self._frame_display_id(self.latest_app_frame, d.get("display"))
             return
 
         if etype == "client.state":
