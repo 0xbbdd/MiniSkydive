@@ -500,11 +500,29 @@ def create_app(cfg: AppConfig | None = None, *, runtime: SkyDiveRuntime | None =
             raw = await req.body()
             if raw:
                 body = json.loads(raw)
-        except Exception:
-            body = {}
-        target = sessions.get(_extract_session_id(req, body))
-        await target.stop_current(reason="api_stop")
-        return JSONResponse({"ok": True, "session_id": target.session_id, "status": target.status()})
+        except ValueError:
+            return JSONResponse({"ok": False, "error": "invalid_json"}, status_code=400)
+        if not isinstance(body, dict) or ("session_id" in body and not isinstance(body["session_id"], str)):
+            return JSONResponse({"ok": False, "error": "invalid_session"}, status_code=400)
+
+        # Stop must never create a new runtime or mistake a shared history ID for the app ID.
+        raw_sid = _extract_session_id(req, body)
+        sid = _sanitize_session_id(raw_sid)
+        if sid is None and raw_sid not in (None, "default"):
+            return JSONResponse({"ok": False, "error": "invalid_session"}, status_code=400)
+        sid = sid or rt.session_id
+        target = rt if sid == rt.session_id else sessions._sessions.get(sid)
+        app_session = sessions._app_sessions.get(sid)
+        if app_session is not None:
+            if target is not None:
+                return JSONResponse({"ok": False, "error": "ambiguous_session"}, status_code=409)
+            await app_session.stop_from_client()
+            target = app_session.runtime
+        elif target is not None:
+            await target.stop_current(reason="api_stop")
+        else:
+            return JSONResponse({"ok": False, "error": "unknown_session"}, status_code=404)
+        return JSONResponse({"ok": True, "session_id": sid, "status": {**target.status(), "session_id": sid}})
 
     async def stream_ws(ws: WebSocket) -> None:
         await ws.accept()
