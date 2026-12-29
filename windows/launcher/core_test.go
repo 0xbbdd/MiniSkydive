@@ -67,22 +67,43 @@ func TestExtractZipRejectsZipSlip(t *testing.T) {
 }
 
 func TestWaitForHealthPollsUntilReady(t *testing.T) {
-	var hits atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	var hits, connections atomic.Int32
+	closed := make(chan struct{}, 1)
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		if hits.Add(1) < 3 {
-			w.WriteHeader(http.StatusServiceUnavailable)
+			http.Error(w, "warming up", http.StatusServiceUnavailable)
 			return
 		}
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(`{"state":"idle","active_sessions":1}`))
 	}))
+	srv.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		switch state {
+		case http.StateNew:
+			connections.Add(1)
+		case http.StateClosed:
+			select {
+			case closed <- struct{}{}:
+			default:
+			}
+		}
+	}
+	srv.Start()
 	defer srv.Close()
 
 	if !WaitForHealth(srv.URL+"/health", 2*time.Second, 20*time.Millisecond) {
 		t.Fatal("expected WaitForHealth to succeed once server returns 200")
 	}
-	if hits.Load() < 3 {
-		t.Fatalf("expected at least 3 polls, got %d", hits.Load())
+	if got := hits.Load(); got != 3 {
+		t.Fatalf("expected 3 polls, got %d", got)
+	}
+	if got := connections.Load(); got != 1 {
+		t.Fatalf("expected 1 connection for 3 polls, got %d", got)
+	}
+	select {
+	case <-closed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("idle health connection still open after polling")
 	}
 }
 
