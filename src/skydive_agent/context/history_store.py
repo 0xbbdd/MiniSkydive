@@ -30,6 +30,44 @@ _FRAME_PRUNE_LOW_WATER = 0.85  # after crossing a limit, trim down to 85% so sca
 _FRAME_AGE_SCAN_INTERVAL_S = 60.0  # how often an age-only retention policy rescans `frames/`
 
 
+# Redact recognizable credentials in the archive without changing live command arguments.
+_REDACTED = "[REDACTED]"
+_SECRET_NAME = (
+    r"(?<![a-z0-9])(?:password|passwd|secret|(?:api|private)[ _-]?key|"
+    r"(?:access[ _-]?|refresh[ _-]?)?token|密码|密钥|令牌)"
+)
+_SECRET_FIELD = re.compile(_SECRET_NAME + r"$", re.I)
+_SECRET_ASSIGNMENT = re.compile(
+    rf"""(?P<label>{_SECRET_NAME}["']?[ \t]*(?:[:=：]|是|\bis\b)[ \t]*|--{_SECRET_NAME}[ \t]+)"""
+    r"""(?P<value>\[REDACTED\]|"(?:\\.|[^"\\\r\n])*"?|'(?:\\.|[^'\\\r\n])*'?|[^\s,;&"')}\]]+)""",
+    re.I,
+)
+_AUTH_VALUE = re.compile(r"\b(Bearer|Authorization:[ \t]*Basic)[ \t]+[A-Za-z0-9._~+/=-]+", re.I)
+_PREFIXED_KEY = re.compile(
+    r"\b(?:(?:sk-|gh[pousr]_|github_pat_|glpat-|xox[baprs]-)[\w-]{16,}|(?:AKIA|ASIA)[A-Z0-9]{16}|AIza[\w-]{35})"
+)
+
+
+def _redact_text(text: str) -> str:
+    def mask(m: re.Match[str]) -> str:
+        quote = m["value"][0] if m["value"][0] in "\"'" else ""
+        return m["label"] + quote + _REDACTED + quote
+
+    text = _AUTH_VALUE.sub(r"\1 " + _REDACTED, text)
+    text = _SECRET_ASSIGNMENT.sub(mask, text)
+    return _PREFIXED_KEY.sub(_REDACTED, text)
+
+
+def _redact_fields(value: Any) -> Any:
+    if isinstance(value, str):
+        return _redact_text(value)
+    if isinstance(value, dict):
+        return {k: _REDACTED if _SECRET_FIELD.search(k) else _redact_fields(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_redact_fields(item) for item in value]
+    return value
+
+
 @dataclass(frozen=True)
 class FrameRetentionPolicy:
     """Bounded on-disk retention for archived screenshots in `frames/`.
@@ -493,7 +531,7 @@ class HistoryStore:
 
     def _append_line(self, line: str) -> None:
         with self.history_path.open("a", encoding="utf-8") as fh:
-            fh.write(line.rstrip("\n") + "\n")
+            fh.write(_redact_text(line).rstrip("\n") + "\n")
 
     def _append_event(self, kind: str, *, ts: float | None = None, **fields: Any) -> None:
         self._event_seq += 1
@@ -505,7 +543,7 @@ class HistoryStore:
             "ts": round(t, 3),
             "ts_str": format_ts(t),
             "kind": kind,
-            **fields,
+            **_redact_fields(fields),
         }
         with self.events_path.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
@@ -700,7 +738,7 @@ class HistoryStore:
         elapsed_ms: float,
         reasoning_preview: str = "",
     ) -> None:
-        payload = json.dumps(decision.model_dump(), ensure_ascii=False)
+        payload = json.dumps(_redact_fields(decision.model_dump()), ensure_ascii=False)
         self._append_line(f"[{format_ts()}] [LOW_THINK_REFLECT step={step} {elapsed_ms:.1f}ms] {payload}")
         if reasoning_preview:
             compact = reasoning_preview.replace("\n", " ").strip()[:240]
@@ -744,8 +782,10 @@ class HistoryStore:
     ) -> None:
         status = "BLOCKED" if blocked else f"exit={exit_code}"
         self._append_line(f"[{format_ts()}] [SLOW_BASH {status} {elapsed_ms:.1f}ms] $ {command}")
-        out_preview = (stdout or "").strip().replace("\n", " | ")[:240]
-        err_preview = (stderr or "").strip().replace("\n", " | ")[:240]
+        # Mask before truncation can cut a credential or its delimiters in half.
+        stdout, stderr = _redact_text(stdout or ""), _redact_text(stderr or "")
+        out_preview = stdout.strip().replace("\n", " | ")[:240]
+        err_preview = stderr.strip().replace("\n", " | ")[:240]
         if out_preview:
             self._append_line(f"  - stdout: {out_preview}")
         if err_preview:
@@ -764,7 +804,7 @@ class HistoryStore:
         if not self.history_path.exists():
             return ""
         lines = self.history_path.read_text(encoding="utf-8").splitlines()
-        return "\n".join(lines[-max_lines:])
+        return "\n".join(_redact_text(line) for line in lines[-max_lines:])
 
     def _parse_entries_from_file(self, path: Path, owner_dir: Path) -> list[tuple[datetime, list[str], Path]]:
         """Group `history.txt` lines into timestamped blocks with mtime+size caching."""
@@ -787,6 +827,7 @@ class HistoryStore:
         except OSError:
             return []
         for ln in raw_lines:
+            ln = _redact_text(ln)
             m = _LINE_TS_RE.match(ln)
             if m:
                 dt = _parse_ts_str(m.group(1))
