@@ -23,11 +23,11 @@
 All 13 interactive tasks—including WebGL 2 + MuJoCo 3D physics (`E4 Robot`), embedded Univer Sheets (`E2 Desk`), and pre-synthesized English/Chinese speech—run completely offline in any modern desktop browser without an API key, account, or backend server:
 
 ```bash
-# Open directly in your desktop browser (English track: ?lang=en, Chinese track: ?lang=zh)
-open skydive-arena/index.html?lang=en        # macOS
+# On macOS, open the file from the repository root and select English if needed.
+open skydive-arena/index.html
 # or serve locally over HTTP:
 python3 -m http.server 8765 -d skydive-arena
-# Visit http://127.0.0.1:8765/?lang=en
+# Visit http://127.0.0.1:8765/?lang=en or http://127.0.0.1:8765/?lang=zh
 ```
 
 - Turn **sound ON** before starting audio-visual or spoken-collaboration tasks.
