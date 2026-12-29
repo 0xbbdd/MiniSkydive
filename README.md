@@ -259,10 +259,10 @@ Try “Circle this button on screen” for a temporary overlay, or “Draw a cir
 
 ## Community
 
-Scan the group QR code with WeChat to join the MiniSkydive Discussion Group 4 (valid until January 1, 2027). If that doesn't work, add **MiniSkydive群助手** (group assistant) as a friend, and it will invite you in.
+Scan the group QR code with WeChat to join the MiniSkydive Discussion Group 5 (valid until January 5, 2027). If that doesn't work, add **MiniSkydive群助手** (group assistant) as a friend, and it will invite you in.
 
 <p>
-  <a href="assets/wechat-group-4.png"><img src="assets/wechat-group-4.png" height="280" alt="WeChat QR code for MiniSkydive Discussion Group 4" /></a>
+  <a href="assets/wechat-group-5.png"><img src="assets/wechat-group-5.png" height="280" alt="WeChat QR code for MiniSkydive Discussion Group 5" /></a>
   <a href="assets/wechat-assistant.png"><img src="assets/wechat-assistant.png" height="280" alt="WeChat QR code for the MiniSkydive group assistant" /></a>
 </p>
 
