@@ -2,11 +2,12 @@
 import asyncio
 import wave
 from contextlib import aclosing
+from unittest.mock import AsyncMock, patch
 
 import numpy as np
 import pytest
 
-from skydive_agent.audio.mic import iter_wav_pcm16
+from skydive_agent.audio.mic import iter_wav_pcm16, run_voice_client
 
 
 def _write_wav(path, rate, samples):
@@ -72,3 +73,18 @@ def test_truncated_wav_does_not_extend_the_last_sample(tmp_path):
                 await anext(chunks)
 
     asyncio.run(read())
+
+
+def test_send_failure_closes_wav_before_returning(tmp_path):
+    path = tmp_path / "input.wav"
+    _write_wav(path, 16000, np.zeros((960, 1), dtype="<i2"))
+
+    async def send():
+        with wave.open(str(path), "rb") as reader, patch("websockets.connect") as connect:
+            ws = connect.return_value.__aenter__.return_value
+            ws.send = AsyncMock(side_effect=ConnectionError("disconnected"))
+            with patch("wave.open", return_value=reader), pytest.raises(ConnectionError, match="disconnected"):
+                await run_voice_client(wav_path=str(path), realtime=False)
+            assert reader.getfp() is None
+
+    asyncio.run(send())

@@ -8,13 +8,14 @@ import shutil
 import subprocess
 import sys
 import wave
+from contextlib import aclosing
 from pathlib import Path
-from typing import AsyncIterator
+from typing import AsyncGenerator
 
 import websockets
 
 
-async def iter_wav_pcm16(wav_path: str | Path, *, chunk_ms: int = 30, realtime: bool = True) -> AsyncIterator[bytes]:
+async def iter_wav_pcm16(wav_path: str | Path, *, chunk_ms: int = 30, realtime: bool = True) -> AsyncGenerator[bytes, None]:
     with wave.open(str(wav_path), "rb") as w:
         rate, channels, width = w.getframerate(), w.getnchannels(), w.getsampwidth()
         if width != 2:
@@ -75,7 +76,7 @@ def enqueue_audio_chunk(q: asyncio.Queue[bytes], chunk: bytes) -> None:
         pass
 
 
-async def iter_microphone_pcm16(*, sample_rate: int = 16000, chunk_ms: int = 30, device: int | str | None = None) -> AsyncIterator[bytes]:
+async def iter_microphone_pcm16(*, sample_rate: int = 16000, chunk_ms: int = 30, device: int | str | None = None) -> AsyncGenerator[bytes, None]:
     blocksize = int(sample_rate * chunk_ms / 1000)
     try:
         import sounddevice as sd
@@ -148,8 +149,9 @@ async def run_voice_client(ws_url: str = "ws://127.0.0.1:8790/v1/stream", *, wav
         task = asyncio.create_task(recv())
         try:
             src = iter_wav_pcm16(wav_path, realtime=realtime) if wav_path else iter_microphone_pcm16(device=device)
-            async for chunk in src:
-                await ws.send(chunk)
+            async with aclosing(src):
+                async for chunk in src:
+                    await ws.send(chunk)
             if wav_path:
                 await ws.send(json.dumps({"type": "audio_flush"}))
                 await asyncio.sleep(2.0)
