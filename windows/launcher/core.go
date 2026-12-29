@@ -294,26 +294,42 @@ func ReadLogTail(logPath string, maxBytes int) string {
 	if maxBytes <= 0 {
 		maxBytes = 600
 	}
-	data, err := os.ReadFile(logPath)
-	if err != nil || len(data) == 0 {
+	f, err := os.Open(logPath)
+	if err != nil {
 		return ""
 	}
-	trimmed := bytes.TrimSpace(data)
-	if len(trimmed) > maxBytes {
-		start := len(trimmed) - maxBytes
-		if trimmed[start-1] != '\n' {
-			if idx := bytes.IndexByte(trimmed[start:], '\n'); idx >= 0 {
-				start += idx + 1
-			} else {
-				// A single long line may be cut in the middle of a UTF-8 character.
-				for start < len(trimmed) && !utf8.RuneStart(trimmed[start]) {
-					start++
-				}
-			}
-		}
-		trimmed = trimmed[start:]
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+		return ""
 	}
-	return strings.TrimSpace(string(trimmed))
+	return readLogTail(f, info.Size(), maxBytes)
+}
+
+func readLogTail(r io.ReaderAt, size int64, maxBytes int) string {
+	// Allow for trailing whitespace and the line boundary before the tail,
+	// without scanning arbitrarily far back through a large log.
+	const lookback = 4096
+	tailStart := max(int64(0), size-int64(maxBytes))
+	offset := max(int64(0), tailStart-lookback)
+	data := make([]byte, size-offset)
+	n, err := r.ReadAt(data, offset)
+	// The log may have been truncated since Stat.
+	if err != nil && err != io.EOF {
+		return ""
+	}
+	trimmed := bytes.TrimSpace(data[:n])
+	start := max(0, len(trimmed)-maxBytes)
+	if start > 0 && trimmed[start-1] != '\n' {
+		if idx := bytes.IndexByte(trimmed[start:], '\n'); idx >= 0 {
+			start += idx + 1
+		}
+	}
+	// Either the read window or the output limit may split a UTF-8 rune.
+	for start < len(trimmed) && !utf8.RuneStart(trimmed[start]) {
+		start++
+	}
+	return strings.TrimSpace(string(trimmed[start:]))
 }
 
 // ResolveInstallDir chooses `%LOCALAPPDATA%\Programs\MiniSkydive` on Windows.
