@@ -1321,8 +1321,63 @@ from skydive_agent.api.skydive_session import SkydiveAppSession
 from skydive_agent.config import AgentConfig, AppConfig, VADConfig
 
 
+@pytest.mark.parametrize("allow_slow_bash", [False, True])
+def test_drive_mode_switch_applies_to_the_next_action(tmp_path, monkeypatch, allow_slow_bash):
+    async def check():
+        base = _runtime(tmp_path)
+        base.cfg.agent.allow_slow_bash = allow_slow_bash
+        session = SkydiveAppSession(None, base)
+        session.emit = AsyncMock()
+        cmd = parse_action_line('open_app "TestApp"')
+        local = AsyncMock()
+        local.execute.return_value = ActionResult(command=cmd)
+        monkeypatch.setattr(session._wire_executor, "_local_executor", lambda: local)
+
+        async def send(event, **data):
+            await session.handle_json(json.dumps({"type": event, "data": data}))
+
+        await send("session.create", mode="dry-run")
+        agent = session.runtime.cfg.agent
+        # Consent and the requested mode must arrive in the same update.
+        for update in (
+            {"drive_consent": True},
+            {"mode": "drive"},
+            {"mode": "drive", "drive_consent": "true"},
+        ):
+            await send("client.state", **update)
+            assert session.mode == "dry-run" and agent.dry_run and not agent.allow_slow_bash
+        assert (await session._wire_executor.execute(cmd, None)).simulated
+        local.execute.assert_not_awaited()
+
+        await send("client.state", mode="drive", drive_consent=True)
+        assert session.mode == "drive" and not agent.dry_run
+        assert agent.allow_slow_bash is allow_slow_bash
+        assert not (await session._wire_executor.execute(cmd, None)).simulated
+        local.execute.assert_awaited_once_with(cmd, None)
+
+        await session.handle_binary(MEDIA_HEADER.pack(2, 0.0, 1) + _speech_pcm24k())
+        assert session.runtime.vad.in_speech
+        await send("client.state", drive_consent=False)
+        assert not session.runtime.vad.in_speech
+        session.emit.assert_any_await("live.activity", who="user", active=False)
+        assert session.mode == "dry-run" and agent.dry_run and not agent.allow_slow_bash
+        assert (await session._wire_executor.execute(cmd, None)).simulated
+        local.execute.assert_awaited_once()
+        assert base.cfg.agent.allow_slow_bash is allow_slow_bash
+
+    asyncio.run(check())
+
+
 @pytest.mark.parametrize("asr_has_started", [True, False])
-def test_stop_invalidates_queued_and_inflight_utterances(tmp_path, asr_has_started):
+@pytest.mark.parametrize(
+    ("mode", "event", "data"),
+    [
+        ("dry-run", "computer.input.nack", {"scope": "user"}),
+        ("drive", "client.state", {"mode": "dry-run", "drive_consent": False}),
+        ("dry-run", "client.state", {"mode": "drive", "drive_consent": True}),
+    ],
+)
+def test_stop_invalidates_queued_and_inflight_utterances(tmp_path, asr_has_started, mode, event, data):
     async def check():
         entered = asyncio.Event()
 
@@ -1341,12 +1396,13 @@ def test_stop_invalidates_queued_and_inflight_utterances(tmp_path, asr_has_start
         session = SkydiveAppSession(None, store)
         session._start_task = AsyncMock()
         session.emit = AsyncMock()
+        await session.handle_json(json.dumps({"type": "session.create", "data": {"mode": mode}}))
         session._ptt_audio.extend(b"queued")
         session._spawn_asr_job(b"synthetic pcm")
         task, = session._asr_tasks
         if asr_has_started:
             await entered.wait()
-        await session.handle_json(json.dumps({"type": "computer.input.nack", "data": {"scope": "user"}}))
+        await session.handle_json(json.dumps({"type": event, "data": data}))
         await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), timeout=0.5)
         session._start_task.assert_not_awaited()
         assert not session._ptt_audio
@@ -1369,6 +1425,90 @@ from skydive_agent.agent.runtime import SkyDiveRuntime
 from skydive_agent.api.skydive_session import MEDIA_HEADER, SkydiveAppSession
 from skydive_agent.audio.asr import MockASR
 from skydive_agent.config import AgentConfig, AppConfig, VADConfig
+
+
+@pytest.mark.parametrize("message", ["media.frame.meta", "media.frame.result"])
+def test_late_frame_display_stays_with_its_frame(tmp_path, message):
+    async def check():
+        cfg = AppConfig(vad=VADConfig(backend="energy"), agent=AgentConfig(dry_run=True, device_target="windows"))
+        cfg.context.runs_dir = str(tmp_path)
+        session = SkydiveAppSession(None, SkyDiveRuntime(cfg, llm=object(), asr=MockASR()))
+        session._maybe_trigger_screen_watch = AsyncMock()
+        buffer = BytesIO()
+        Image.new("RGB", (8, 8)).save(buffer, format="JPEG")
+        for seq in (1, 2):
+            await session.handle_binary(MEDIA_HEADER.pack(1, 0.1, seq) + buffer.getvalue())
+
+        async def deliver(seq, display):
+            data = {"seq": seq, "display": display}
+            if message == "media.frame.result":
+                future = asyncio.get_running_loop().create_future()
+                session._fresh_frame_futures[str(seq)] = future
+                data.update(ok=True, request_id=str(seq), display_bounds=[0, 0, 8, 8])
+            await session.handle_json(json.dumps({"type": message, "data": data}))
+            if message == "media.frame.result":
+                return future.result()
+            return session._maybe_trigger_screen_watch.await_args.kwargs["frame_override"]
+
+        current = await deliver(2, 22)
+        assert current.display_id == session.display_id == 22
+        older = await deliver(1, 11)
+        assert (older.seq, older.display_id) == (1, 11)
+        assert session.latest_app_frame is current
+
+        session.emit = AsyncMock()
+        session.request_cmd = AsyncMock(return_value={"ok": True})
+        cmd = ActionCommand("click", {"x": 500, "y": 500, "button": "left"}, "click 500 500")
+        await session.runtime.executor.execute(cmd, current)
+        item = session.request_cmd.await_args.args[1]
+        assert (item["frame_seq"], item["target"]["display"]) == (2, 22)
+
+    asyncio.run(check())
+
+
+def test_unmatched_frame_result_does_not_change_display(tmp_path):
+    async def check():
+        cfg = AppConfig(vad=VADConfig(backend="energy"), agent=AgentConfig(dry_run=True, device_target="windows"))
+        cfg.context.runs_dir = str(tmp_path)
+        session = SkydiveAppSession(None, SkyDiveRuntime(cfg, llm=object(), asr=MockASR()))
+        session.display_id = 22
+        data = {"request_id": "expired", "ok": True, "seq": 1, "display": 11}
+        await session.handle_json(json.dumps({"type": "media.frame.result", "data": data}))
+        assert session.display_id == 22
+
+    asyncio.run(check())
+
+
+def test_expired_frame_result_still_sets_display_of_latest_frame(tmp_path):
+    async def check():
+        cfg = AppConfig(vad=VADConfig(backend="energy"), agent=AgentConfig(dry_run=True, device_target="windows"))
+        cfg.context.runs_dir = str(tmp_path)
+        session = SkydiveAppSession(None, SkyDiveRuntime(cfg, llm=object(), asr=MockASR()))
+        buffer = BytesIO()
+        Image.new("RGB", (8, 8)).save(buffer, format="JPEG")
+        for seq in (1, 2):
+            await session.handle_binary(MEDIA_HEADER.pack(1, 0.1, seq) + buffer.getvalue())
+        session.display_id = 11
+
+        async def expired_result(seq, display):
+            data = {"request_id": "timed_out", "ok": True, "seq": seq, "display": display}
+            await session.handle_json(json.dumps({"type": "media.frame.result", "data": data}))
+
+        # A late reply for an older frame does not move commands to its display.
+        await expired_result(1, 33)
+        assert session.display_id == 11
+        # The newest frame came from display 22 after its request timed out: commands follow it.
+        await expired_result(2, 22)
+        assert session.display_id == 22
+
+        session.emit = AsyncMock()
+        session.request_cmd = AsyncMock(return_value={"ok": True})
+        cmd = ActionCommand("click", {"x": 500, "y": 500, "button": "left"}, "click 500 500")
+        await session.runtime.executor.execute(cmd, session.latest_app_frame)
+        item = session.request_cmd.await_args.args[1]
+        assert (item["frame_seq"], item["target"]["display"]) == (2, 22)
+
+    asyncio.run(check())
 
 
 def test_watch_metadata_resolves_its_frame_not_the_latest_frame(tmp_path):

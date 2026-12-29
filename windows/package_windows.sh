@@ -11,6 +11,18 @@ EXE_NAME="${SKYDIVE_WIN_EXE_NAME:-MiniSkydive-Windows-x64-Setup.exe}"
 EXE_PATH="$OUT_DIR/$EXE_NAME"
 
 mkdir -p "$OUT_DIR"
+
+# Preflight: fail fast instead of silently shipping a zip without MiniSkydive.exe / Setup.exe.
+for tool in rsync zip unzip curl go; do
+  if ! command -v "$tool" >/dev/null 2>&1; then
+    echo "[ERR] '$tool' is required to build the Windows release packages (Go builds MiniSkydive.exe and Setup.exe)." >&2
+    exit 1
+  fi
+done
+if [ ! -x "$ROOT/.venv/bin/python" ]; then
+  echo "[ERR] .venv/bin/python not found; run ./install.sh first." >&2
+  exit 1
+fi
 STAGE="$(mktemp -d "${TMPDIR:-/tmp}/miniskydive-win.XXXXXXXX")"
 trap 'rm -rf "$STAGE"' EXIT
 

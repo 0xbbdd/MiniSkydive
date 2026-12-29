@@ -23,6 +23,7 @@ import threading
 import time
 import urllib.request
 import webbrowser
+from collections import deque
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -38,6 +39,7 @@ from skydive_agent.actions.windows_executor import (
     get_windows_primary_bounds,
     is_windows_admin_or_high_integrity,
     list_windows_displays,
+    map_windows_coords,
     relaunch_windows_as_admin,
     resolve_windows_display,
 )
@@ -440,26 +442,53 @@ def _apply_window_visual_polish(
 
 
 class _FramePublisher:
-    """Assign frame IDs at publication, not across asynchronous capture."""
+    """Pair each published sequence with its mapping for this connection only."""
 
     def __init__(self, ws: Any, t0: float) -> None:
         self._ws = ws
         self._t0 = t0
         self._seq = 0
         self._lock = asyncio.Lock()
-        self.latest: ScreenFrame | None = None
+        self._recent: deque[ScreenFrame] = deque(maxlen=32)
+        self.display_target = "auto"
+        self.generation = 0
 
-    async def publish(self, frame: ScreenFrame, event_type: str, **data: Any) -> None:
+    @property
+    def latest(self) -> ScreenFrame | None:
+        return self._recent[-1] if self._recent else None
+
+    def select_target(self, target: str) -> int:
+        if target != self.display_target:
+            self.display_target = target
+            self.generation += 1
+            self._recent.clear()
+        return self.generation
+
+    def lookup(self, seq: int | str | None) -> ScreenFrame | None:
+        if seq is None:  # Older senders without a frame reference.
+            return self.latest
+        key = str(seq)
+        return next((f for f in reversed(self._recent) if str(f.seq) == key), None)
+
+    async def publish(
+        self, frame: ScreenFrame, event_type: str, *, generation: int | None = None, **data: Any,
+    ) -> bool:
         # Both the video loop and the on-demand response use this path.
         # Keep the JPEG and its reference paired while websocket.send yields.
+        if generation is None:
+            generation = self.generation
         async with self._lock:
+            if generation != self.generation:
+                return False
             self._seq += 1
-            frame = replace(frame, seq=self._seq)
             await self._ws.send(
-                MEDIA_HEADER.pack(1, time.monotonic() - self._t0, frame.seq) + frame.jpeg_bytes
+                MEDIA_HEADER.pack(1, time.monotonic() - self._t0, self._seq) + frame.jpeg_bytes
             )
-            self.latest = frame
-            await self._ws.send(json.dumps({"type": event_type, "data": {**data, "seq": frame.seq}}))
+            if generation == self.generation:
+                # Execution only needs the dimensions and bounds, never the old JPEGs.
+                self._recent.append(replace(frame, seq=self._seq, jpeg_bytes=b""))
+            await self._ws.send(json.dumps({"type": event_type, "data": {**data, "seq": self._seq}}))
+            return True
 
 
 # Desktop verbs carried by computer.commands after normalizing double/right clicks.
@@ -2015,6 +2044,35 @@ class MiniSkydiveWindowsClient(RichWindowsUIMixin):
         except (TypeError, ValueError):
             pass
 
+    async def _execute_frame_action(
+        self, parsed: ActionCommand, target: dict[str, Any] | None,
+        frames: _FramePublisher, frame_seq: int | str | None,
+    ) -> tuple[bool, str | None]:
+        frame = frames.latest
+        if parsed.verb in ("move", "click", "double_click", "right_click", "drag", "scroll", "mouse_down", "mouse_up"):
+            frame = frames.lookup(frame_seq)
+            if frame is None or frame.display_bounds is None or frame.width <= 0 or frame.height <= 0:
+                return False, "stale_frame"
+            if target is not None and not isinstance(target, dict):
+                return False, "display_mismatch"
+            if target and "display" in target and str(target["display"]) != str(frame.display_id):
+                return False, "display_mismatch"
+            if target:
+                # The overlay is display-local. Use the same inclusive pixel mapping as SendInput.
+                x, y = ("x1", "y1") if parsed.verb == "drag" else ("x", "y")
+                bounds = frame.display_bounds
+                px, py = map_windows_coords(parsed.args[x], parsed.args[y], frame=frame, primary_bounds=bounds)
+                rx, ry = px - bounds[0], py - bounds[1]
+                self.ui_queue.put(("display_bounds", bounds))
+                self.ui_queue.put(("cursor", (rx, ry, parsed.verb)))
+                if parsed.verb in ("click", "double_click", "right_click", "drag"):
+                    self.ui_queue.put(("ripple", (rx, ry)))
+
+        result = await self.executor.execute(parsed, frame)
+        if not result.ok and result.error and "Windows UIPI" in str(result.error):
+            self.ui_queue.put(("uipi_warn", tr(resolve_language(self.ui_language_pref), "msg_uipi_toast")))
+        return result.ok, result.error
+
     async def _network_main(self) -> None:
         import websockets
 
@@ -2059,28 +2117,36 @@ class MiniSkydiveWindowsClient(RichWindowsUIMixin):
 
                     frames = _FramePublisher(ws, t0)
 
-                    async def _upload_fresh_baseline() -> None:
+                    async def _upload_fresh_baseline(*, request_id: str | None = None) -> bool:
+                        target = self.display_target
+                        generation = frames.select_target(target)
                         try:
                             frame = await asyncio.to_thread(
                                 capture_windows_screen,
                                 max_edge=self.max_edge,
                                 jpeg_quality=self.jpeg_quality,
                                 seq=0,
-                                display_target=self.display_target,
+                                display_target=target,
                             )
                         except Exception:
-                            return
-                        if frame.display_bounds is not None:
-                            self.ui_queue.put(("display_bounds", frame.display_bounds))
-                        await frames.publish(
-                            frame,
-                            "media.frame.meta",
+                            return False
+                        # The user can change the target while capture is running.
+                        if target != self.display_target:
+                            return False
+                        if request_id is None:
+                            event = "media.frame.meta"
+                            data = {"width": frame.width, "height": frame.height, "change_ratio": 0.0}
+                        else:
+                            event = "media.frame.result"
+                            data = {"request_id": request_id, "ok": True}
+                        sent = await frames.publish(
+                            frame, event, generation=generation, **data,
                             display=int(frame.display_id) if str(frame.display_id or "").isdigit() else 1,
-                            display_bounds=list(frame.display_bounds) if frame.display_bounds else [self.origin_x, self.origin_y, self.screen_w, self.screen_h],
-                            width=frame.width,
-                            height=frame.height,
-                            change_ratio=0.0,
+                            display_bounds=list(frame.display_bounds) if frame.display_bounds else None,
                         )
+                        if sent and generation == frames.generation and frame.display_bounds:
+                            self.ui_queue.put(("display_bounds", frame.display_bounds))
+                        return sent
 
                     async def sender_loop() -> None:
                         while not self.stop_flag.is_set():
@@ -2109,6 +2175,8 @@ class MiniSkydiveWindowsClient(RichWindowsUIMixin):
                                         pass
                                 continue
                             await asyncio.sleep(0.24)
+                            target = self.display_target
+                            generation = frames.select_target(target)
                             try:
                                 if self.live_on:
                                     if stream is None or frames.latest is None:
@@ -2127,11 +2195,14 @@ class MiniSkydiveWindowsClient(RichWindowsUIMixin):
                                     continue
                             except Exception:
                                 continue
+                            if generation != frames.generation or target != self.display_target:
+                                continue
                             if frame.display_bounds is not None:
                                 self.ui_queue.put(("display_bounds", frame.display_bounds))
                             await frames.publish(
                                 frame,
                                 "media.frame.meta",
+                                generation=generation,
                                 display=int(frame.display_id) if str(frame.display_id or "").isdigit() else 1,
                                 display_bounds=list(frame.display_bounds) if frame.display_bounds else [self.origin_x, self.origin_y, self.screen_w, self.screen_h],
                                 width=frame.width,
@@ -2286,15 +2357,22 @@ class MiniSkydiveWindowsClient(RichWindowsUIMixin):
                                 dt_val = str(d.get("display_target") or "auto").strip() or "auto"
                                 self.display_target = dt_val
                                 self.executor.display_target = dt_val
-                                frames.latest = None
+                                frames.select_target(dt_val)
                                 if self._live_state_event is not None:
                                     self._live_state_event.set()
                             elif etype == "cursor.move":
+                                ref = frames.latest
+                                if d.get("display") and (ref is None or str(d["display"]) != str(ref.display_id)):
+                                    continue
                                 nx_val = d.get("nx")
                                 ny_val = d.get("ny")
                                 if isinstance(nx_val, (int, float)) and isinstance(ny_val, (int, float)):
-                                    cx = int(float(nx_val) * self.screen_w)
-                                    cy = int(float(ny_val) * self.screen_h)
+                                    width, height = self.screen_w, self.screen_h
+                                    if ref and ref.display_bounds:
+                                        self.ui_queue.put(("display_bounds", ref.display_bounds))
+                                        width, height = ref.display_bounds[2:]
+                                    cx = int(float(nx_val) * width)
+                                    cy = int(float(ny_val) * height)
                                     self.ui_queue.put(("cursor", (cx, cy, str(d.get("verb") or "move"))))
                             elif etype == "error":
                                 err_msg = str(d.get("message") or "").strip()
@@ -2302,31 +2380,14 @@ class MiniSkydiveWindowsClient(RichWindowsUIMixin):
                                     self.ui_queue.put(("say", err_msg[:180]))
                             elif etype == "media.frame.request":
                                 req_id = d.get("request_id", "")
-                                try:
-                                    fresh = await asyncio.to_thread(
-                                        capture_windows_screen,
-                                        max_edge=self.max_edge,
-                                        jpeg_quality=self.jpeg_quality,
-                                        seq=0,
-                                        display_target=self.display_target,
-                                    )
-                                    if fresh.display_bounds is not None:
-                                        self.ui_queue.put(("display_bounds", fresh.display_bounds))
-                                    await frames.publish(
-                                        fresh,
-                                        "media.frame.result",
-                                        request_id=req_id,
-                                        ok=True,
-                                        display=int(fresh.display_id) if str(fresh.display_id or "").isdigit() else 1,
-                                        display_bounds=list(fresh.display_bounds) if fresh.display_bounds else None,
-                                    )
-                                except Exception:
+                                if not await _upload_fresh_baseline(request_id=req_id):
                                     await ws.send(json.dumps({
                                         "type": "media.frame.result",
                                         "data": {"request_id": req_id, "ok": False},
                                     }))
                             elif etype == "computer.commands":
                                 results = []
+                                refresh = False
                                 for item in d.get("cmds") or []:
                                     if not isinstance(item, dict):
                                         item = {}
@@ -2344,21 +2405,18 @@ class MiniSkydiveWindowsClient(RichWindowsUIMixin):
                                     err = None if ok else "unsupported_command"
                                     t_exec0 = time.perf_counter()
                                     if parsed is not None:
-                                        tgt = item.get("target")
-                                        f_ref = frames.latest
-                                        if tgt and f_ref and f_ref.width > 0:
-                                            rx = int(float(tgt.get("x", 0)) / f_ref.width * self.screen_w)
-                                            ry = int(float(tgt.get("y", 0)) / f_ref.height * self.screen_h)
-                                            self.ui_queue.put(("cursor", (rx, ry, parsed.verb)))
-                                            if parsed.verb in ("click", "double_click", "right_click", "drag"):
-                                                self.ui_queue.put(("ripple", (rx, ry)))
-                                        res = await self.executor.execute(parsed, frames.latest)
-                                        ok, err = res.ok, res.error
-                                        if not ok and err and "Windows UIPI" in str(err):
-                                            self.ui_queue.put(("uipi_warn", tr(resolve_language(self.ui_language_pref), "msg_uipi_toast")))
+                                        frames.select_target(self.display_target)
+                                        frame_seq = item.get("frame_seq", d.get("frame_seq", item.get("seq")))
+                                        ok, err = await self._execute_frame_action(
+                                            parsed, item.get("target"), frames, frame_seq,
+                                        )
+                                        if err in ("stale_frame", "display_mismatch"):
+                                            refresh = True
                                     exec_ms = round((time.perf_counter() - t_exec0) * 1000.0, 1)
                                     results.append({"cmd_id": cid, "ok": ok, "error": err, "exec_ms": exec_ms, "at": time.time()})
                                 await ws.send(json.dumps({"type": "computer.command.results", "data": {"results": results}}))
+                                if refresh:
+                                    await _upload_fresh_baseline()
                     finally:
                         self.out_queue = None
                         for t in tasks:

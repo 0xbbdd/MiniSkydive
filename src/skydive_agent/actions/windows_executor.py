@@ -1211,6 +1211,15 @@ class WindowsExecutor:
         enable_windows_dpi_awareness()
         verb = cmd.verb.lower()
         pbounds = self._resolve_target_bounds(frame)
+        if verb not in ("type", "press", "hotkey") and frame and frame.display_id and frame.display_bounds:
+            # A monitor may have moved or disappeared since the referenced image was sent.
+            # Check once per action on this worker, including for a multi-point drag.
+            if not any(
+                str(m["id"]) == str(frame.display_id)
+                and (m["left"], m["top"], m["width"], m["height"]) == pbounds
+                for m in list_windows_displays()
+            ):
+                raise RuntimeError("display_mismatch")
         vbounds = get_windows_virtual_bounds()
 
         def _pt(rx: Any, ry: Any) -> tuple[int, int]:

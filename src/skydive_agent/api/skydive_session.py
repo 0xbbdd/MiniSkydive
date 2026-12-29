@@ -1357,6 +1357,36 @@ class SkydiveAppSession:
                 if len(self._ptt_audio) + len(payload) <= 24000 * 2 * 120:
                     self._ptt_audio.extend(payload)
 
+    def _apply_mode(self, mode: str) -> None:
+        self.mode = mode
+        agent = self.runtime.cfg.agent
+        agent.dry_run = mode == "dry-run"
+        agent.allow_slow_bash = not agent.dry_run and self.base_runtime.cfg.agent.allow_slow_bash
+
+    async def _change_drive_mode(self, enabled: bool) -> None:
+        # Keep both transitions in dry-run until work from the old mode has stopped.
+        self._apply_mode("dry-run")
+        was_speaking = self.runtime.vad.in_speech
+        self._discard_pending_speech()
+        reason = "drive_mode_enabled" if enabled else "drive_consent_revoked"
+        if self._realtime is not None:
+            await self._realtime.cancel_current(reason=reason)
+        await self.runtime.stop_current(reason=reason)
+        if was_speaking:
+            await self.emit("live.activity", who="user", active=False)
+        if enabled:
+            self._apply_mode("drive")
+
+    def _frame_display_id(self, frame: ScreenFrame, display: Any) -> str | int | None:
+        # A late reply still describes its own frame, but commands target the latest one.
+        if type(display) is int and display > 0:
+            if frame.seq == self.latest_app_seq:
+                self.display_id = display
+            return display
+        if frame.seq != self.latest_app_seq:
+            return frame.display_id
+        return frame.display_id or self.display_id or None
+
     async def handle_json(self, raw_text: str) -> None:
         try:
             event = json.loads(raw_text)
@@ -1374,10 +1404,7 @@ class SkydiveAppSession:
             self.modes = MODES.intersection(modes) | {"drive", "dry-run"}
             self.drive_consent = True
             req_mode = str(d.get("mode") or "drive")
-            self.mode = req_mode if req_mode in self.modes else "drive"
-            self.runtime.cfg.agent.dry_run = self.mode == "dry-run"
-            if self.mode == "dry-run":
-                self.runtime.cfg.agent.allow_slow_bash = False
+            self._apply_mode(req_mode if req_mode in self.modes else "drive")
             if displays and isinstance(displays[0], dict) and isinstance(displays[0].get("id"), int):
                 self.display_id = displays[0]["id"]
             target = d.get("target_app")
@@ -1407,8 +1434,7 @@ class SkydiveAppSession:
             frame = self._app_frames_by_seq.get(seq) if type(seq) is int else self.latest_app_frame
             if frame is None:
                 return
-            if isinstance(d.get("display"), int) and d["display"] > 0:
-                self.display_id = d["display"]
+            display_id = self._frame_display_id(frame, d.get("display"))
             raw_bounds = d.get("display_bounds")
             if isinstance(raw_bounds, list) and len(raw_bounds) == 4:
                 try:
@@ -1422,7 +1448,7 @@ class SkydiveAppSession:
                         mime_type=frame.mime_type,
                         saved_path=frame.saved_path,
                         display_bounds=b_tup,
-                        display_id=self.display_id or frame.display_id,
+                        display_id=display_id,
                     )
                     if type(seq) is int:
                         self._app_frames_by_seq[seq] = frame
@@ -1430,7 +1456,7 @@ class SkydiveAppSession:
                         self.latest_app_frame = frame
                 except (TypeError, ValueError):
                     pass
-            elif self.display_id and frame.display_id != self.display_id:
+            elif display_id and frame.display_id != display_id:
                 frame = ScreenFrame(
                     jpeg_bytes=frame.jpeg_bytes,
                     width=frame.width,
@@ -1440,7 +1466,7 @@ class SkydiveAppSession:
                     mime_type=frame.mime_type,
                     saved_path=frame.saved_path,
                     display_bounds=frame.display_bounds,
-                    display_id=self.display_id,
+                    display_id=display_id,
                 )
                 if type(seq) is int:
                     self._app_frames_by_seq[seq] = frame
@@ -1459,8 +1485,6 @@ class SkydiveAppSession:
         if etype == "media.frame.result":
             req_id = d.get("request_id")
             fut = self._fresh_frame_futures.get(req_id) if isinstance(req_id, str) else None
-            if isinstance(d.get("display"), int) and d["display"] > 0:
-                self.display_id = d["display"]
             if fut is not None and not fut.done():
                 seq_num = d.get("seq")
                 frame: ScreenFrame | None = None
@@ -1468,6 +1492,7 @@ class SkydiveAppSession:
                     frame = self._app_frames_by_seq.pop(seq_num, None)
                     if frame is None and self.latest_app_seq == seq_num:
                         frame = self.latest_app_frame
+                    display_id = self._frame_display_id(frame, d.get("display")) if frame is not None else None
                     raw_b = d.get("display_bounds")
                     if frame is not None and isinstance(raw_b, list) and len(raw_b) == 4:
                         try:
@@ -1481,13 +1506,13 @@ class SkydiveAppSession:
                                 mime_type=frame.mime_type,
                                 saved_path=frame.saved_path,
                                 display_bounds=b_t,
-                                display_id=self.display_id or frame.display_id,
+                                display_id=display_id,
                             )
                             if self.latest_app_seq == seq_num:
                                 self.latest_app_frame = frame
                         except (TypeError, ValueError):
                             pass
-                    elif frame is not None and self.display_id and frame.display_id != self.display_id:
+                    elif frame is not None and display_id and frame.display_id != display_id:
                         frame = ScreenFrame(
                             jpeg_bytes=frame.jpeg_bytes,
                             width=frame.width,
@@ -1497,11 +1522,16 @@ class SkydiveAppSession:
                             mime_type=frame.mime_type,
                             saved_path=frame.saved_path,
                             display_bounds=frame.display_bounds,
-                            display_id=self.display_id,
+                            display_id=display_id,
                         )
                         if self.latest_app_seq == seq_num:
                             self.latest_app_frame = frame
                 fut.set_result(frame)
+            elif d.get("ok") is True and type(d.get("seq")) is int and d["seq"] == self.latest_app_seq:
+                # The request already timed out, but its frame is the newest one, so commands use it:
+                # keep its display, or the next click targets the previous monitor.
+                if self.latest_app_frame is not None:
+                    self._frame_display_id(self.latest_app_frame, d.get("display"))
             return
 
         if etype == "client.state":
@@ -1509,9 +1539,14 @@ class SkydiveAppSession:
             if "drive_consent" in d:
                 self.drive_consent = d["drive_consent"] is True
                 if not self.drive_consent and self.mode == "drive":
-                    await self.runtime.stop_current(reason="drive_consent_revoked")
-                    self.mode = "dry-run"
-                    self.runtime.cfg.agent.dry_run = True
+                    await self._change_drive_mode(False)
+                elif (
+                    self.drive_consent
+                    and d.get("mode") == "drive"
+                    and self.mode == "dry-run"
+                    and "drive" in self.modes
+                ):
+                    await self._change_drive_mode(True)
             return
 
         if etype == "input.text.append":
@@ -1794,7 +1829,7 @@ class SkydiveAppSession:
             print(f"[ASR] Background prewarm warning: {exc}", flush=True)
 
     def _on_global_esc(self, is_double: bool) -> None:
-        """Called on the asyncio loop when the user presses physical Esc on macOS."""
+        """Called on the asyncio loop when the global monitor detects Escape."""
         busy = (not self.runtime.is_idle) or (self._asr_in_flight > 0) or self._is_tts_speaking()
         if not busy and not is_double:
             return

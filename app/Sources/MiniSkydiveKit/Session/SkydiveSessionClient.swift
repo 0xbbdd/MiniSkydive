@@ -24,6 +24,29 @@ public extension SkydiveSessionDelegate {
     func sessionDidChangeActiveDisplay(_ displayId: CGDirectDisplayID) {}
 }
 
+/// A batch may outlive an off/on cycle, so the current toggle alone isn't enough.
+struct SessionDriveMode {
+    private(set) var enabled = true
+    private(set) var revision = 0
+    var wireValue: String { enabled ? "drive" : "dry-run" }
+
+    // Explicit, because a memberwise initializer takes the private access of the setters.
+    init(enabled: Bool = true) {
+        self.enabled = enabled
+    }
+
+    mutating func update(_ enabled: Bool) -> [String: Any]? {
+        guard self.enabled != enabled else { return nil }
+        self.enabled = enabled
+        revision += 1
+        return ["mode": wireValue, "drive_consent": enabled]
+    }
+
+    func allows(_ mode: String, receivedAt revision: Int) -> Bool {
+        mode == "dry-run" || (enabled && self.revision == revision)
+    }
+}
+
 /// Clean-room WebSocket + HTTP client connecting MiniSkydive macOS UI, ScreenCaptureEngine,
 /// MicCaptureEngine, SpeechOutputEngine, and QuartzActionExecutor to the Python `skydive-agent` backend.
 public final class SkydiveSessionClient: NSObject, URLSessionWebSocketDelegate {
@@ -37,7 +60,9 @@ public final class SkydiveSessionClient: NSObject, URLSessionWebSocketDelegate {
     private var urlSession: URLSession!
     private var webSocket: URLSessionWebSocketTask?
     private var wsURL: URL
-    private var driveMode: Bool = true
+    private let driveLock = NSLock()
+    private var driveMode = SessionDriveMode()
+    private var handshakeSent = false
     private var wantLive: Bool = true
     private var includeOwnWindows: Bool = false
     private var isStopped: Bool = true
@@ -63,7 +88,10 @@ public final class SkydiveSessionClient: NSObject, URLSessionWebSocketDelegate {
     }
 
     public func setDriveMode(_ enabled: Bool) {
-        driveMode = enabled
+        driveLock.withLock {
+            guard let change = driveMode.update(enabled), handshakeSent else { return }
+            sendJSON(type: "client.state", data: change)
+        }
     }
 
     public func setIncludeOwnWindows(_ include: Bool) {
@@ -76,7 +104,7 @@ public final class SkydiveSessionClient: NSObject, URLSessionWebSocketDelegate {
 
     public func connect(liveOn: Bool, driveMode: Bool, includeOwnWindows: Bool) {
         self.wantLive = liveOn
-        self.driveMode = driveMode
+        driveLock.withLock { self.driveMode = SessionDriveMode(enabled: driveMode) }
         self.includeOwnWindows = includeOwnWindows
         self.isStopped = false
         self.reconnectAttempt = 0
@@ -329,7 +357,10 @@ public final class SkydiveSessionClient: NSObject, URLSessionWebSocketDelegate {
         audioSeq = 0
         let task = urlSession.webSocketTask(with: wsURL)
         task.maximumMessageSize = 32 * 1024 * 1024
-        self.webSocket = task
+        driveLock.withLock {
+            handshakeSent = false
+            self.webSocket = task
+        }
         task.resume()
     }
 
@@ -369,13 +400,16 @@ public final class SkydiveSessionClient: NSObject, URLSessionWebSocketDelegate {
         if micCapture.echoCancellation {
             caps.append("hardware_aec")
         }
-        sendJSON(type: "session.create", data: [
-            "client": MiniSkydiveConstants.clientName,
-            "mode": driveMode ? "drive" : "dry-run",
-            "modes": ["drive", "dry-run"],
-            "displays": displays,
-            "capabilities": caps,
-        ])
+        driveLock.withLock {
+            sendJSON(type: "session.create", data: [
+                "client": MiniSkydiveConstants.clientName,
+                "mode": driveMode.wireValue,
+                "modes": ["drive", "dry-run"],
+                "displays": displays,
+                "capabilities": caps,
+            ])
+            handshakeSent = true
+        }
     }
 
     private func startReceiving(on task: URLSessionWebSocketTask) {
@@ -688,12 +722,13 @@ public final class SkydiveSessionClient: NSObject, URLSessionWebSocketDelegate {
             }
 
         case "computer.commands":
+            let receivedMode = driveLock.withLock { driveMode }
             let cmdsRaw = d["cmds"] as? [[String: Any]] ?? []
             let cmds: [IncomingCommand] = cmdsRaw.compactMap { item in
                 guard let cmdId = item["cmd_id"] as? String,
                       let line = item["line"] as? String else { return nil }
                 let seq = UInt32((item["frame_seq"] as? NSNumber)?.intValue ?? 0)
-                let mode = (item["mode"] as? String) ?? (driveMode ? "drive" : "dry-run")
+                let mode = (item["mode"] as? String) ?? receivedMode.wireValue
                 let target = item["target"] as? [String: Any]
                 let disp = (target?["display"] as? NSNumber)?.intValue
                 return IncomingCommand(cmdId: cmdId, line: line, frameSeq: seq, mode: mode, displayId: disp)
@@ -703,6 +738,11 @@ public final class SkydiveSessionClient: NSObject, URLSessionWebSocketDelegate {
                 guard let self else { return }
                 var results: [[String: Any]] = []
                 for cmd in cmds {
+                    let current = self.driveLock.withLock { self.driveMode }
+                    guard current.allows(cmd.mode, receivedAt: receivedMode.revision) else {
+                        results.append(["cmd_id": cmd.cmdId, "ok": false, "error": "drive_mode_changed"])
+                        continue
+                    }
                     let frameSz = self.screenCapture.latestFrameSize
                     let dispId = self.screenCapture.activeDisplayId
                     if let parsed = QuartzActionExecutor.parse(line: cmd.line) {
