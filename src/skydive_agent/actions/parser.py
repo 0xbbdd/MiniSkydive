@@ -10,7 +10,7 @@ import sys
 from ..types import ActionCommand
 
 _STRING_VERBS = {"say", "reply", "answer", "popup", "speak", "type", "open_app", "open_url", "done", "escalate", "plan"}
-_PREFIX_RE = re.compile(r"^(?:[-*•>]+\s*|\d+[.)]\s+|`+)")
+_LIST_PREFIX_RE = re.compile(r"^(?:[-*•>]+\s*|\d+[.)]\s+)")
 # Match protocol markers only. Literal pipes in typed text must survive unchanged.
 _DSML = r"(?:｜｜DSML｜｜|\|\|DSML\|\||[｜|]DSML[｜|])"
 _DSML_INVOKE = rf'<{_DSML}\s*invoke\s+name=["\']([A-Za-z_]+)["\']'
@@ -101,9 +101,20 @@ def _clean_line(raw: str) -> str:
             s = f"{inline[1]} {_DSML_INLINE_END_RE.sub('', inline[2])}".strip()
     for a, b in (("“", '"'), ("”", '"'), ("„", '"'), ("‘", "'"), ("’", "'")):
         s = s.replace(a, b)
-    s = _PREFIX_RE.sub("", s).strip()
-    while s.endswith("`"):
-        s = s[:-1].strip()
+    s = _LIST_PREFIX_RE.sub("", s).strip()
+    leading_ticks = 0
+    while s.startswith("`"):
+        s = s[1:]
+        leading_ticks += 1
+    if leading_ticks:
+        s = s.strip()
+        # Only strip matching Markdown inline-code closing backticks so literal backtick keys
+        # such as `hotkey ctrl+shift+`` or `hotkey ctrl+`` are preserved.
+        for _ in range(leading_ticks):
+            if s.endswith("`"):
+                s = s[:-1].rstrip()
+            else:
+                break
     return s
 
 

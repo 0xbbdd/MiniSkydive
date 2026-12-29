@@ -650,6 +650,17 @@ def test_parser_robustness_and_fresh_frame_per_task(tmp_path):
     assert c4 is not None and c4.verb == "click" and c4.args == {"x": 166, "y": 547}
     c5 = parse_action_line("click 0.52 0.38")
     assert c5 is not None and c5.verb == "click" and c5.args == {"x": 520, "y": 380}
+    # Literal backtick keys in hotkeys must survive while Markdown inline-code wrappers are stripped
+    c6 = parse_action_line("hotkey ctrl+shift+`")
+    assert c6 is not None and c6.verb == "hotkey" and c6.args["keys"] == ["ctrl", "shift", "`"]
+    c7 = parse_action_line("hotkey ctrl+`")
+    assert c7 is not None and c7.verb == "hotkey" and c7.args["keys"] == ["ctrl", "`"]
+    c8 = parse_action_line("`hotkey ctrl+shift+``")
+    assert c8 is not None and c8.verb == "hotkey" and c8.args["keys"] == ["ctrl", "shift", "`"]
+    c9 = parse_action_line('- `click 100 200`')
+    assert c9 is not None and c9.verb == "click" and c9.args == {"x": 100, "y": 200}
+    c10 = parse_action_line("press `")
+    assert c10 is not None and c10.verb == "press" and c10.args["keys"] == ["`"]
 
     # Bug regression: Task #2 must fetch a FRESH screenshot from frame_provider (never stale Task #1 frame)
     seen_seqs = []
