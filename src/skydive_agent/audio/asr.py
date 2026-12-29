@@ -513,15 +513,29 @@ class HttpFastASR:
             headers=headers,
             data=data,
             files={"file": ("utterance.wav", pcm_to_wav(pcm, rate), "audio/wav")},
+            follow_redirects=False,
         )
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
-        if resp.status_code >= 400:
-            raise RuntimeError(f"ASR HTTP {resp.status_code}: {resp.text[:200]}")
-        try:
-            payload = resp.json()
-            text = str(payload.get("text") or "").strip() if isinstance(payload, dict) else str(payload).strip()
-        except Exception:
-            text = resp.text.strip()
+        # A final transcript can start a task. Never fall back to arbitrary gateway text.
+        if resp.status_code != 200:
+            raise RuntimeError(f"ASR HTTP {resp.status_code}: expected a completed transcription")
+        content_type = resp.headers.get("content-type", "").partition(";")[0].strip().lower()
+        if content_type == "text/plain":
+            text = resp.text
+            if re.match(r"[\s\ufeff]*<(?:!doctype\s+html|html)\b", text, re.IGNORECASE):
+                raise RuntimeError("ASR returned an HTML page instead of a transcript")
+        elif content_type == "application/problem+json":
+            raise RuntimeError("ASR returned a problem report instead of a transcript")
+        elif content_type == "application/json" or content_type.endswith("+json"):
+            try:
+                payload = resp.json()
+            except ValueError:
+                raise RuntimeError("ASR returned invalid JSON") from None
+            if not isinstance(payload, dict) or not isinstance(payload.get("text"), str):
+                raise RuntimeError("ASR JSON response must contain a string 'text' field")
+            text = payload["text"]
+        else:
+            raise RuntimeError("ASR expected a JSON or text/plain response")
         return ASREvent(text=clean_asr_transcript(text), is_final=True, elapsed_ms=elapsed_ms)
 
     async def aclose(self) -> None:
