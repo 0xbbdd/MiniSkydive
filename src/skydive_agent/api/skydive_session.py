@@ -1178,10 +1178,11 @@ class SkydiveAppSession:
             return
 
         cancel_gen = self._speech_cancel_gen
+        rate = self.runtime.cfg.vad.sample_rate
 
         async def _run_partial() -> None:
             try:
-                asr_ev = await self.runtime.asr.transcribe(pcm16k, 16000)
+                asr_ev = await self.runtime.asr.transcribe(pcm16k, rate)
                 if gen != self._utterance_gen or not self.runtime.vad.in_speech:
                     return
                 partial = asr_ev.text.strip()
@@ -1240,10 +1241,11 @@ class SkydiveAppSession:
     def _spawn_asr_job(self, pcm16k: bytes) -> None:
         self._asr_in_flight += 1
         cancel_gen = self._speech_cancel_gen
+        rate = self.runtime.cfg.vad.sample_rate
 
         async def _run() -> None:
             try:
-                asr_ev = await self.runtime.asr.transcribe(pcm16k, 16000)
+                asr_ev = await self.runtime.asr.transcribe(pcm16k, rate)
                 if cancel_gen != self._speech_cancel_gen:
                     return
                 transcript = asr_ev.text.strip()
