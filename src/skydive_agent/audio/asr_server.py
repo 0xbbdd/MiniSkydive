@@ -37,6 +37,21 @@ def _wav_to_pcm16(wav_bytes: bytes) -> tuple[bytes, int]:
     return np.frombuffer(raw, dtype=np.int16).reshape(-1, channels).mean(axis=1).astype(np.int16).tobytes(), rate
 
 
+def _pcm_to_f32_16k(pcm16: bytes, sample_rate: int) -> Any:
+    """Convert mono PCM16 to the 16 kHz float waveform expected by Qwen and Whisper."""
+    import numpy as np
+
+    if sample_rate <= 0:
+        raise ValueError("sample_rate must be positive")
+    if len(pcm16) < 2:
+        return np.zeros(0, dtype=np.float32)
+    audio = np.frombuffer(pcm16, dtype=np.int16, count=len(pcm16) // 2).astype(np.float32) / 32768.0
+    if sample_rate != 16000:
+        new_len = max(1, round(len(audio) * 16000 / sample_rate))
+        audio = np.interp(np.linspace(0, len(audio) - 1, new_len), np.arange(len(audio)), audio).astype(np.float32)
+    return audio
+
+
 class Qwen3ASRBackend:
     """Native Qwen3-ASR-1.7B backend (qwen-asr vLLM streaming or transformers fallback)."""
 
@@ -93,18 +108,6 @@ class Qwen3ASRBackend:
         )
 
     @staticmethod
-    def _pcm_to_f32_16k(pcm16: bytes, sample_rate: int) -> Any:
-        import numpy as np
-
-        if len(pcm16) < 2:
-            return np.zeros(0, dtype=np.float32)
-        audio = np.frombuffer(pcm16[: len(pcm16) - (len(pcm16) % 2)], dtype=np.int16).astype(np.float32) / 32768.0
-        if sample_rate != 16000 and len(audio) > 0:
-            new_len = max(1, int(round(len(audio) * 16000.0 / float(sample_rate))))
-            audio = np.interp(np.linspace(0, len(audio) - 1, new_len), np.arange(len(audio)), audio).astype(np.float32)
-        return audio
-
-    @staticmethod
     def _extract_text(res: Any) -> str:
         if res is None:
             return ""
@@ -115,13 +118,13 @@ class Qwen3ASRBackend:
         return str(getattr(res, "text", res)).strip()
 
     def stream_step(self, state: Any, pcm16: bytes, sample_rate: int) -> str:
-        return self._extract_text(self._model.streaming_step(state, self._pcm_to_f32_16k(pcm16, sample_rate)))
+        return self._extract_text(self._model.streaming_step(state, _pcm_to_f32_16k(pcm16, sample_rate)))
 
     def stream_finish(self, state: Any) -> str:
         return self._extract_text(self._model.finish_streaming(state))
 
     def transcribe_pcm(self, pcm16: bytes, sample_rate: int, language: str | None = None) -> str:
-        audio = self._pcm_to_f32_16k(pcm16, sample_rate)
+        audio = _pcm_to_f32_16k(pcm16, sample_rate)
         if len(audio) == 0:
             return ""
         lang = self._normalize_lang(language) or self.default_language
@@ -167,7 +170,6 @@ def create_asr_backend(cfg: ASRServerConfig) -> ASRBackend:
         return Qwen3ASRBackend(cfg.model, device=cfg.device, language=cfg.language)
     if b == "faster-whisper":
         from faster_whisper import WhisperModel
-        import numpy as np
 
         class _FW:
             name = f"faster-whisper:{cfg.model}"
@@ -176,7 +178,10 @@ def create_asr_backend(cfg: ASRServerConfig) -> ASRBackend:
                 self._m = WhisperModel(cfg.model, device="cpu" if cfg.device == "auto" else cfg.device, compute_type="int8")
 
             def transcribe_pcm(self, pcm16: bytes, sample_rate: int, language: str | None = None) -> str:
-                audio = np.frombuffer(pcm16[: len(pcm16) - (len(pcm16) % 2)], dtype=np.int16).astype(np.float32) / 32768.0
+                # faster-whisper only decodes and resamples file inputs, not NumPy arrays.
+                audio = _pcm_to_f32_16k(pcm16, sample_rate)
+                if not len(audio):
+                    return ""
                 segs, _ = self._m.transcribe(audio, language=language or cfg.language, beam_size=1)
                 return "".join(s.text for s in segs).strip()
 
@@ -228,7 +233,13 @@ def create_asr_app(cfg: ASRServerConfig | None = None, *, backend: ASRBackend | 
 
     async def stream_ws(ws: WebSocket) -> None:
         await ws.accept()
-        rate = int(ws.query_params.get("sample_rate", "16000"))
+        try:
+            rate = int(ws.query_params.get("sample_rate", "16000"))
+        except ValueError:
+            rate = 0
+        if rate <= 0:
+            await ws.close(code=1008, reason="sample_rate must be a positive integer")
+            return
         lang = ws.query_params.get("language") or c.language or None
         buf = bytearray()
         last_pos = 0
