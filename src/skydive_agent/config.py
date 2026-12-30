@@ -26,6 +26,21 @@ def sanitize_api_token(raw: str | None) -> str:
     return sanitize_ascii_field(raw)
 
 
+def ensure_loopback_no_proxy() -> None:
+    """Keep local tunnels direct and make IPv6 loopback parseable by httpx."""
+    # Creating a lower-case variable can shadow an existing NO_PROXY on Unix.
+    keys = [key for key in ("NO_PROXY", "no_proxy") if key in os.environ]
+    for key in keys or ["NO_PROXY"]:
+        current = os.environ.get(key, "")
+        hosts = [host.strip() for host in current.split(",") if host.strip()]
+        # httpx adds brackets to bare IPv6 literals itself. Only rewrite the
+        # exact loopback entry, leaving URL patterns and other hosts alone.
+        hosts = ["::1" if host == "[::1]" else host for host in hosts]
+        value = ",".join(dict.fromkeys([*hosts, "127.0.0.1", "localhost", "::1"]))
+        if value != current:
+            os.environ[key] = value
+
+
 def _safe_cwd() -> Path | None:
     """Return `Path.cwd()` or `None` if the process working directory was deleted/unmounted."""
     try:

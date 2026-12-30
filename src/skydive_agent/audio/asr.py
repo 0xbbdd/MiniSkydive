@@ -19,7 +19,7 @@ from urllib.parse import urlencode, urlparse
 import httpx
 import numpy as np
 
-from ..config import ASRConfig
+from ..config import ASRConfig, ensure_loopback_no_proxy
 
 _SENSEVOICE_FILES = ("tokens.txt", "model.int8.onnx")
 _SENSEVOICE_MIRRORS = (
@@ -484,6 +484,8 @@ class HttpFastASR:
         self.cfg = cfg
         self.name = f"http:{cfg.model}"
         self._owns = http_client is None
+        if self._owns:
+            ensure_loopback_no_proxy()
         self._client = http_client or httpx.AsyncClient(timeout=httpx.Timeout(cfg.timeout_s, connect=5.0))
         self._loopback_client: httpx.AsyncClient | None = None
 
