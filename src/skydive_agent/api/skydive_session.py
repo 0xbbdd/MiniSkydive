@@ -670,16 +670,18 @@ class SkydiveAppSession:
     def _is_tts_speaking(self) -> bool:
         return self._tts_client_speaking or (time.monotonic() < self._tts_speaking_until)
 
+    def _has_active_tts(self) -> bool:
+        return self._is_tts_speaking() or (self._tts_synth_task is not None and not self._tts_synth_task.done())
+
     async def interrupt_tts(self, reason: str = "barge_in") -> None:
-        had_task = self._tts_synth_task is not None and not self._tts_synth_task.done()
+        was_active = self._has_active_tts()
         if self._tts_synth_task is not None:
             self._tts_synth_task.cancel()
             self._tts_synth_task = None
-        was_speaking = self._is_tts_speaking() or had_task
         self._tts_speaking_until = 0.0
         self._tts_client_speaking = False
         self._tts_utterance_id += 1
-        if was_speaking:
+        if was_active:
             await self.emit("tts.stop", reason=reason)
 
     async def maybe_speak_reply(self, text: str) -> None:
@@ -696,7 +698,21 @@ class SkydiveAppSession:
         self._tts_utterance_id += 1
         uid = self._tts_utterance_id
         est_dur = min(14.0, max(1.5, len(cleaned) * 0.22 / max(0.5, float(cfg_tts.rate or 1.0))))
-        self._tts_speaking_until = time.monotonic() + est_dur
+
+        async def _emit_speech(mode: str, **audio: str) -> None:
+            if uid != self._tts_utterance_id:
+                return
+            # Pending synthesis produces no echo. Start the estimate at playback dispatch.
+            self._tts_speaking_until = time.monotonic() + est_dur
+            await self.emit(
+                "tts.speak",
+                utterance_id=uid,
+                mode=mode,
+                text=cleaned,
+                rate=float(cfg_tts.rate),
+                voice=cfg_tts.voice,
+                **audio,
+            )
 
         if cfg_tts.mode.strip().lower() == "http":
             async def _run_http_tts() -> None:
@@ -706,41 +722,21 @@ class SkydiveAppSession:
                         return
                     import base64 as _b64
 
-                    await self.emit(
-                        "tts.speak",
-                        utterance_id=uid,
-                        mode="http",
-                        text=cleaned,
+                    await _emit_speech(
+                        "http",
                         audio_base64=_b64.b64encode(audio_bytes).decode("ascii"),
                         mime_type=mime,
-                        rate=float(cfg_tts.rate),
-                        voice=cfg_tts.voice,
                     )
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:
                     print(f"[TTS] HTTP synthesis failed ({exc}); falling back to native OS TTS", flush=True)
-                    if uid == self._tts_utterance_id:
-                        await self.emit(
-                            "tts.speak",
-                            utterance_id=uid,
-                            mode="native",
-                            text=cleaned,
-                            rate=float(cfg_tts.rate),
-                            voice=cfg_tts.voice,
-                        )
+                    await _emit_speech("native")
 
             self._tts_synth_task = asyncio.create_task(_run_http_tts())
             return
 
-        await self.emit(
-            "tts.speak",
-            utterance_id=uid,
-            mode="native",
-            text=cleaned,
-            rate=float(cfg_tts.rate),
-            voice=cfg_tts.voice,
-        )
+        await _emit_speech("native")
 
     def _ensure_realtime_bridge(self) -> RealtimeSessionBridge:
         if self._realtime is None:
@@ -1832,7 +1828,7 @@ class SkydiveAppSession:
 
     def _on_global_esc(self, is_double: bool) -> None:
         """Called on the asyncio loop when the global monitor detects Escape."""
-        busy = (not self.runtime.is_idle) or (self._asr_in_flight > 0) or self._is_tts_speaking()
+        busy = (not self.runtime.is_idle) or (self._asr_in_flight > 0) or self._has_active_tts()
         if not busy and not is_double:
             return
         print(f"[ESC] Physical {'double-' if is_double else ''}Esc detected -> stopping immediately", flush=True)
