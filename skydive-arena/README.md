@@ -33,6 +33,12 @@ python3 -m http.server 8765 -d skydive-arena
 - Turn **sound ON** before starting audio-visual or spoken-collaboration tasks.
 - Click any task card to inspect step-by-step controls, toggle **Ladder / Single-Level / Survival** modes under **Level Settings**, copy the standardized **Agent Prompt** (`Copy & switch to Agent`) for evaluating any desktop agent through the black-box browser UI, and export structured programmatic score reports on completion.
 
+#### Compare runs for one task
+
+Open **Records** in a task and select **Export summaries** to download the displayed runs as JSON, newest first. The browser keeps the latest 150 completed runs across tasks. A1 has its own records and export.
+
+Each summary includes the player name, role, score, date, and settings. Older records use `null` for missing fields such as the seed and starting level. For detailed events, select **Save log** on the result screen after each run.
+
 ### 2. Build & Integrity Checks
 
 ```bash
