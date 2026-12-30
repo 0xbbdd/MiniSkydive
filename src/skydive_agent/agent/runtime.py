@@ -111,6 +111,11 @@ class SkyDiveRuntime:
         self._cancel_event = asyncio.Event()
         self._resume_event = asyncio.Event()
         self._resume_event.set()  # set = running; cleared = soft-paused while user is speaking
+        # A soft pause is only auto-released after this many seconds when no user input is still pending.
+        self._soft_pause_timeout_s: float = 6.0
+        # Optional hook that reports whether user input is still pending (speech or a final transcript).
+        # The session sets it; without it only the local VAD state is checked.
+        self.soft_pause_hold: Callable[[], bool] | None = None
         self._last_reflection: ReflectionDecision | None = None
         self._started_at = time.time()
         self._tasks_processed = 0
@@ -589,6 +594,13 @@ class SkyDiveRuntime:
             self._resume_event.clear()
         else:
             self._resume_event.set()
+
+    def _user_input_pending(self) -> bool:
+        """Whether the user is still speaking or their utterance is still being transcribed."""
+        hold = self.soft_pause_hold
+        if hold is not None:
+            return bool(hold())
+        return bool(getattr(self.vad, "in_speech", False))
 
     def _drop_queued_partial(self) -> None:
         """Forget a queued partial and cancel its re-submission if that has not started a run yet."""
@@ -1252,11 +1264,14 @@ class SkyDiveRuntime:
                         cmd = await cmd_queue.get()
                         if cmd is None:
                             return
-                        if not self._resume_event.is_set():
+                        while not self._resume_event.is_set():
                             try:
-                                await asyncio.wait_for(self._resume_event.wait(), timeout=6.0)
+                                await asyncio.wait_for(self._resume_event.wait(), timeout=self._soft_pause_timeout_s)
                             except TimeoutError:
-                                self._resume_event.set()
+                                # Only fall back to resuming when nothing from the user is still pending,
+                                # otherwise a long utterance or a slow final transcript would replay the queue.
+                                if self._cancel_event.is_set() or not self._user_input_pending():
+                                    self._resume_event.set()
                         if self._cancel_event.is_set():
                             continue
                         if early_partial and cmd.verb.lower() not in _EARLY_PARTIAL_SAFE_VERBS:
