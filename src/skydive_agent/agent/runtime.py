@@ -85,7 +85,7 @@ class SkyDiveRuntime:
         self.executor: ActionExecutor = executor or self._build_default_executor()
         self.vad: StreamingVAD = make_vad(self.cfg.vad)
         self.memory = SharedKVCacheMemory32K(build_system_prompt(self._resolved_target(), coord_space=self.cfg.agent.coord_space), self.cfg.context)
-        self.reflector = PostActionReflector(self.llm)
+        self.reflector = PostActionReflector(self.llm, self._verification_frame)
         self._frame_provider = frame_provider
         self._fresh_frame_provider = fresh_frame_provider
 
@@ -475,6 +475,15 @@ class SkyDiveRuntime:
         self._latest_frame = saved
         self._notify_frame_sync(saved, label)
         return saved
+
+    async def _verification_frame(self) -> ScreenFrame | None:
+        requested = time.time()
+        frame, fresh = await self._capture_post_action_frame("reflection_verify", fresh_after=requested)
+        if self._cancel_event.is_set():
+            raise asyncio.CancelledError
+        if not fresh or frame is None or frame.ts <= requested or not frame.jpeg_bytes:
+            return None
+        return frame
 
     async def _capture_post_action_frame(
         self,
@@ -1006,6 +1015,7 @@ class SkyDiveRuntime:
         from_reflect = False
         post_think_frames: list[ScreenFrame] = []
         final_status = "max_steps"
+        pause_message = ""
         acted_any = (not proactive_watch) and (not early_partial)
 
         def _detect_cycle(sigs: list[str]) -> int:
@@ -1672,7 +1682,7 @@ class SkyDiveRuntime:
                     # AND controlled local bash execution (`run_bash ...`), strictly Append-Only for 100% KV hit.
                     tool_rounds = 0
                     max_tool_rounds = max(1, int(self.cfg.agent.slow_max_tool_rounds))
-                    while decision.should_continue and tool_rounds < max_tool_rounds:
+                    while decision.should_continue and not report.verification and tool_rounds < max_tool_rounds:
                         recall_req = parse_recall_directive(decision.next_action_plan)
                         bash_cmd = (
                             parse_bash_directive(decision.next_action_plan)
@@ -1780,6 +1790,12 @@ class SkyDiveRuntime:
                             saved_end = self._ingest_live_frame(end_cand, label="during_think")
                             if saved_end.seq != prev_seq:
                                 think_captured_frames.append(saved_end)
+                if report.verified_frame is not None:
+                    # Never act on an older frame after re-verifying the screen.
+                    think_captured_frames = [report.verified_frame] + [
+                        f for f in think_captured_frames if f.ts > report.verified_frame.ts
+                    ]
+                    post_action_stale_note = ""
                 post_think_frames = think_captured_frames
 
                 ctx_stats = self.memory.stats()
@@ -1790,6 +1806,7 @@ class SkyDiveRuntime:
                     elapsed_ms=round(report.elapsed_ms, 1),
                     usage=report.usage,
                     has_reasoning=bool(report.reasoning_content),
+                    verification=report.verification,
                 )
                 await self._emit("context.stats", **ctx_stats)
 
@@ -1801,6 +1818,7 @@ class SkyDiveRuntime:
                     "reflection": decision.model_dump(),
                     "reflection_elapsed_ms": round(report.elapsed_ms, 1),
                     "reflection_usage": report.usage,
+                    "verification": report.verification,
                 })
 
                 if decision.task_completed:
@@ -1820,6 +1838,9 @@ class SkyDiveRuntime:
                     final_status = "completed"
                     break
                 if not decision.should_continue:
+                    pause_message = report.pause_message
+                    if pause_message:
+                        await self._emit("assistant.reply", step=step, source="verification", text=pause_message)
                     final_status = "paused"
                     break
                 active_plan = decision.next_action_plan
@@ -1851,8 +1872,13 @@ class SkyDiveRuntime:
                 "last_reflection": self._last_reflection.model_dump() if self._last_reflection else None,
                 "context": self.memory.stats(),
             }
-            if acted_any:
-                await self._emit("task.completed", status=final_status, goal=goal, total_steps=step)
+            if pause_message:
+                result["message"] = pause_message
+            if acted_any or pause_message:
+                await self._emit(
+                    "task.completed", status=final_status, goal=goal, total_steps=step,
+                    **({"message": pause_message} if pause_message else {}),
+                )
             return result
         except asyncio.CancelledError:
             raise

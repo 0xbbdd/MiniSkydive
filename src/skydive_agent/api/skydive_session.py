@@ -1018,6 +1018,8 @@ class SkydiveAppSession:
                         self._consecutive_watch_noops = 0
                 if verb != "noop":
                     await self.set_label("Working", detail="Action")
+            elif ev.type == "assistant.reply" and ev.data.get("source") == "verification":
+                await self.emit("say", text=ev.data["text"])
             elif ev.type == "reflection.started":
                 await self.set_label("Working", detail="Planning")
             elif ev.type == "history.recalling":

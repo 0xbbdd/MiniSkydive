@@ -362,7 +362,14 @@ class UnifiedDualModeLLM:
                     continue
                 raise
 
+    async def verify_reflection(self, messages: list[dict[str, Any]]) -> LLMCallResult:
+        """One read-only verification. Never modify the shared configuration."""
+        return await self._reflect(messages, verifying=True)
+
     async def reflect_low_thinking(self, messages: list[dict[str, Any]]) -> LLMCallResult:
+        return await self._reflect(messages, verifying=False)
+
+    async def _reflect(self, messages: list[dict[str, Any]], *, verifying: bool) -> LLMCallResult:
         await self._ensure_dedup_probe()
         t0 = time.perf_counter()
         force_keys: set[str] | None = None
@@ -371,6 +378,14 @@ class UnifiedDualModeLLM:
         for attempt in range(3):
             wire_msgs, newly_sent = self._compress_images(messages, force_upload_keys=force_keys)
             payload = self.build_low_reflect_payload(wire_msgs)
+            if verifying and (self.cfg.reflect_reasoning_effort or "").strip().lower() not in ("none", "disabled"):
+                if self._is_deepseek_official():
+                    payload["reasoning_effort"] = "max"
+                elif (
+                    "deepseek" in self.cfg.model.lower() and self.cfg.dialect.lower() == "deepseek"
+                    and "chat_template_kwargs" in payload
+                ):
+                    payload["chat_template_kwargs"]["reasoning_effort"] = "max"
             try:
                 resp = await self._client.post(self._endpoint(), headers=self._headers(), json=payload)
             except (httpx.ConnectError, httpx.ConnectTimeout, httpx.RemoteProtocolError, httpx.ReadTimeout) as exc:
@@ -407,7 +422,7 @@ class UnifiedDualModeLLM:
         msg = choices[0].get("message") if choices else {}
         content = (msg.get("content") or "").strip() if isinstance(msg, dict) else ""
         reasoning = (msg.get("reasoning_content") or msg.get("reasoning") or "").strip() if isinstance(msg, dict) else ""
-        if not content:
+        if not content and not verifying:
             # Reasoning hit reflect_max_tokens inside <think>; rescue strict JSON immediately with thinking disabled.
             rescue_instruction = (
                 f"[Completed reasoning excerpt]\n{reasoning[-2000:]}\n\n"
