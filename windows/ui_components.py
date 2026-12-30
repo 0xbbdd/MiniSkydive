@@ -1075,17 +1075,19 @@ class RichWindowsUIMixin:
                 self._reachable = True
                 if self._settings_win:
                     self._update_connection()
-                if any(f[k].get() != val for k, val in initial.items()):
-                    return
                 # TTS is an immediate switch, separate from the editable StringVars.
                 if self.tts_enabled == initial_tts and isinstance(tts_enabled, bool):
                     self.tts_enabled = tts_enabled
+                # Keep edits made during the fetch, but sync untouched fields before saving.
+                edited = {key for key, value in initial.items() if f[key].get() != value}
                 for key, value in live.items():
-                    if value is not None:
+                    if value is not None and key not in edited:
                         f[key].set(value)
                 self._has_secret.update(token=bool(cfg.get("has_token") or llm.get("has_api_key")),
                                         asr_api_key=bool(cfg.get("asr_has_token") or asr.get("has_api_key")))
-                self._refresh_form()
+                # Redrawing would destroy the entry the user is typing in.
+                if not edited:
+                    self._refresh_form()
 
             self.ui_queue.put(("ui_callback", populate))
 
