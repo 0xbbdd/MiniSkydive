@@ -1585,6 +1585,9 @@ class SkydiveAppSession:
 
         if etype == "tts.state":
             speaking = bool(d.get("speaking", False))
+            utterance_id = d.get("utterance_id")
+            if utterance_id is not None and utterance_id != self._tts_utterance_id:
+                return
             self._tts_client_speaking = speaking
             if not speaking:
                 self._tts_speaking_until = 0.0
