@@ -560,6 +560,9 @@ class SkydiveAppSession:
         self.session_id = "s_" + uuid.uuid4().hex[:16]
         self._t0 = time.monotonic()
         self._send_lock = asyncio.Lock()
+        self._pending_progress: str | None = None
+        self._progress_task: asyncio.Task[None] | None = None
+        self._closing = False
 
         self.mode: str = "dry-run"
         self.modes: set[str] = {"dry-run"}
@@ -924,7 +927,28 @@ class SkydiveAppSession:
         async with self._send_lock:
             await self.ws.send_text(payload)
 
+    def _queue_progress(self, detail: str) -> None:
+        # Only transient Working labels are replaceable. Keep at most one
+        # in-flight send and one pending update, even if the peer is slow.
+        if self.status_label == "Working" and self.status_detail == detail:
+            self._pending_progress = None
+            return
+        self._pending_progress = detail
+        if self._progress_task is None or self._progress_task.done():
+            self._progress_task = asyncio.create_task(self._send_progress())
+
+    async def _send_progress(self) -> None:
+        while self._pending_progress is not None:
+            detail, self._pending_progress = self._pending_progress, None
+            try:
+                await self.set_label("Working", detail=detail)
+            except (WebSocketDisconnect, OSError, RuntimeError):
+                # The connection closed while this best-effort update was pending.
+                return
+
     async def set_label(self, label: str, detail: str | None = None) -> None:
+        # A direct label such as Pause supersedes any unsent progress.
+        self._pending_progress = None
         if label != self.status_label or detail != self.status_detail:
             self.status_label = label
             self.status_detail = detail
@@ -997,7 +1021,12 @@ class SkydiveAppSession:
         self._active_task_id = None
 
     async def _on_runtime_event(self, ev: EngineEvent) -> None:
+        if self._closing:
+            return
         try:
+            if ev.type in ("task.completed", "task.stopped", "error"):
+                # Drop stale progress before publishing a terminal update.
+                self._pending_progress = None
             if ev.type == "task.started":
                 self._step_fast_said = False
                 if ev.data.get("source") == "screen_watch":
@@ -1007,7 +1036,7 @@ class SkydiveAppSession:
                     rec = {"task_id": tid, "title": str(ev.data.get("goal") or "Proactive assist"), "state": "active", "notes": []}
                     self._tasks[tid] = rec
                     await self.emit("task.updated", **rec)
-                await self.set_label("Working", detail="Action")
+                self._queue_progress("Action")
             elif ev.type == "action.emit":
                 verb = str(ev.data.get("verb") or "").lower()
                 print(f"[FAST step={ev.data.get('step')}] {ev.data.get('raw')}", flush=True)
@@ -1017,11 +1046,11 @@ class SkydiveAppSession:
                     else:
                         self._consecutive_watch_noops = 0
                 if verb != "noop":
-                    await self.set_label("Working", detail="Action")
+                    self._queue_progress("Action")
             elif ev.type == "reflection.started":
-                await self.set_label("Working", detail="Planning")
+                self._queue_progress("Planning")
             elif ev.type == "history.recalling":
-                await self.set_label("Working", detail="Search")
+                self._queue_progress("Search")
             elif ev.type == "history.recalled":
                 print(
                     f"[RECALL step={ev.data.get('step')}] range={ev.data.get('range')} "
@@ -1029,9 +1058,9 @@ class SkydiveAppSession:
                     flush=True,
                 )
                 self.append_task_note(f"Memory recall ({ev.data.get('range')}, {ev.data.get('attached_frames')} frames)")
-                await self.set_label("Working", detail="Planning")
+                self._queue_progress("Planning")
             elif ev.type == "bash.started":
-                await self.set_label("Working", detail="Tool")
+                self._queue_progress("Tool")
             elif ev.type == "bash.result":
                 cmd_head = str(ev.data.get("command") or "").strip().splitlines()[0][:60]
                 print(
@@ -1040,7 +1069,7 @@ class SkydiveAppSession:
                     flush=True,
                 )
                 self.append_task_note(f"Bash (rc={ev.data.get('exit_code')}): {cmd_head}")
-                await self.set_label("Working", detail="Planning")
+                self._queue_progress("Planning")
             elif ev.type == "reflection.json":
                 dec = ev.data.get("decision") or {}
                 plan = str(dec.get("next_action_plan") or "").strip()
@@ -1054,7 +1083,7 @@ class SkydiveAppSession:
                     self.append_task_note(plan)
                 self._step_fast_said = False
                 if dec.get("should_continue") and not dec.get("task_completed"):
-                    await self.set_label("Working", detail="Action")
+                    self._queue_progress("Action")
             elif ev.type == "task.completed":
                 status = str(ev.data.get("status", "completed"))
                 if status in ("early_acted", "early_noop"):
@@ -1875,6 +1904,12 @@ class SkydiveAppSession:
         except WebSocketDisconnect:
             pass
         finally:
+            self._closing = True
+            self._pending_progress = None
+            if self._progress_task is not None and not self._progress_task.done():
+                self._progress_task.cancel()
+                await asyncio.gather(self._progress_task, return_exceptions=True)
+            self._progress_task = None
             if self._local_watch_task is not None:
                 self._local_watch_task.cancel()
                 await asyncio.gather(self._local_watch_task, return_exceptions=True)
