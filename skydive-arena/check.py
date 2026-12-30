@@ -41,6 +41,10 @@ def check_records(page):
     page.click('[href="#stop"]')
     page.click('#btnRecords')
     assert page.locator('#exportSummaries').count() == 0
+    assert page.get_by_role('dialog', name='Local records').is_visible()
+    page.click('#close')
+    page.click('#guide')
+    assert page.get_by_role('dialog', name='Rules & scoring').is_visible()
     page.click('#close')
     legacy = dict(id='stop', name='Previous', role='human', plan='Single · L1',
                   date='2026-01-01T00:00:00Z', score=640)

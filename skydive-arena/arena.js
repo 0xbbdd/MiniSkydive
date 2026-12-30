@@ -228,7 +228,9 @@ function showGuide(agent){
  const d=$('#settings'),id=selected;
  d.className='sheet';
  const headings=t(['过关条件','分数计算'],['To pass','Scoring']);
- d.innerHTML='<div class="set-head"><h3>'+ (agent?t('Skydive 提示词','Skydive prompt'):t('规则与计分','Rules & scoring'))+'</h3><button id="close">'+t('完成','Done')+'</button></div><div class="guideBody">'+
+ const heading=agent?t('Skydive 提示词','Skydive prompt'):t('规则与计分','Rules & scoring');
+ d.setAttribute('aria-label',heading);
+ d.innerHTML='<div class="set-head"><h3>'+heading+'</h3><button id="close">'+t('完成','Done')+'</button></div><div class="guideBody">'+
   (agent?'<p class="hint">'+t('复制后会切换到模型记分。请自行启动 Skydive，并确保声音能传入。','Copying sets the player to Agent. Start Skydive separately and share the game audio.')+'</p><textarea id="prompt" readonly></textarea>'+btn('copy',t('复制并切换为模型','Copy & select Agent'),'primary')+'<div class="hint" id="copyState" role="status"></div>':
   '<div class="guide">'+scoring(id).map((s,i)=>(i<2?'<h3>'+headings[i]+'</h3>':'')+'<p>'+s+'</p>').join('')+'<h3>'+formatPlan()+'</h3><p>'+flowText()+'</p></div>')+'</div>';
  $('#close').onclick=()=>d.close();
