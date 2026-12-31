@@ -243,6 +243,18 @@ def test_displays_http_endpoints_and_ws_broadcast(tmp_path, monkeypatch):
 # ---------------------------------------------------------------------------
 
 
+def test_tts_truncation_preserves_long_chinese_text_after_a_short_prefix():
+    body = "中" * 430
+    assert clean_tts_text("1. " + body) == "1. " + body[:417]
+    assert clean_tts_text("请看 https://example.com " + body) == "请看 " + body[:417]
+    assert clean_tts_text(body) == body[:420]
+
+
+def test_tts_truncation_respects_nearby_word_boundaries():
+    assert clean_tts_text("hello world again", max_chars=9) == "hello"
+    assert clean_tts_text("hello world again", max_chars=11) == "hello world"
+
+
 def test_tts_text_cleaning_and_http_synthesis():
     """Verify markdown/URL cleaning and OpenAI-compatible POST /v1/audio/speech synthesis."""
     raw = "这是 **副屏** 上的 `README.md` 链接 [文档](https://example.com/docs) ```python\nprint(1)\n```！"

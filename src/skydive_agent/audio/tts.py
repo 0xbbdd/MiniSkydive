@@ -57,7 +57,10 @@ def clean_tts_text(raw: str, *, max_chars: int = 420) -> str:
     s = s.replace("**", "").replace("__", "").replace("#", " ")
     s = _MULTI_SPACE_RE.sub(" ", s).strip()
     if len(s) > max_chars:
-        s = s[:max_chars].rsplit(" ", 1)[0] if " " in s[:max_chars] else s[:max_chars]
+        # Prefer a nearby word boundary without dropping a whole unspaced passage.
+        lookback = min(32, max_chars // 2)
+        space = s.rfind(" ", max_chars - lookback, max_chars + 1)
+        s = s[:space if space >= 0 else max_chars]
     return s
 
 
