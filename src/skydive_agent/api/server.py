@@ -578,14 +578,19 @@ def create_app(cfg: AppConfig | None = None, *, runtime: SkyDiveRuntime | None =
     async def get_device(req: Request) -> JSONResponse:
         cfg_a = rt.cfg.agent
         resolved = normalize_device_target(cfg_a.device_target)
-        want_adb = (resolved == "android") or (req.query_params.get("scan_adb") in ("1", "true", "yes"))
-        adb_devs = await asyncio.to_thread(list_android_devices, cfg_a.adb_path) if want_adb else []
         perms = await asyncio.to_thread(
             check_platform_permissions,
             target=resolved,
             adb_serial=cfg_a.adb_serial,
             adb_path=cfg_a.adb_path,
         )
+        if resolved == "android":
+            # Report the same device snapshot that determined readiness.
+            adb_devs = perms["devices"]
+        elif req.query_params.get("scan_adb") in ("1", "true", "yes"):
+            adb_devs = await asyncio.to_thread(list_android_devices, cfg_a.adb_path)
+        else:
+            adb_devs = []
         return JSONResponse({
             "configured_target": cfg_a.device_target,
             "resolved_target": resolved,
