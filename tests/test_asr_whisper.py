@@ -50,7 +50,7 @@ def test_whisper_receives_one_second_at_16khz(whisper, rate, transport):
                 assert ws.receive_json()["partial"] == "hello"
                 ws.send_json({"type": "eof"})
                 assert ws.receive_json()["text"] == "hello"
-            assert whisper.transcribe.call_count == 2
+            assert whisper.transcribe.call_count == 1
 
     for call in whisper.transcribe.call_args_list:
         audio = call.args[0]
