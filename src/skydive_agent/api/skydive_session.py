@@ -1661,26 +1661,7 @@ class SkydiveAppSession:
             return
 
         if etype == "computer.input.nack":
-            if self._tts_synth_task is not None and not self._tts_synth_task.done():
-                self._tts_synth_task.cancel()
-                await asyncio.gather(self._tts_synth_task, return_exceptions=True)
-            self._tts_synth_task = None
-            self._discard_pending_speech()
-            scope = str(d.get("scope", "user"))
-            await self.interrupt_tts(f"nack:{scope}")
-            self._watch_paused_by_escape = True
-            if self._realtime is not None:
-                await self._realtime.cancel_current(reason=f"nack:{scope}")
-            await self.runtime.stop_current(reason=f"nack:{scope}")
-            await self._close_active_tasks("stopped", outcome="cancelled", reason=f"nack:{scope}")
-            if scope == "escape":
-                if self.live_on:
-                    self.live_on = False
-                    self.runtime.vad.reset()
-                    await self.emit("live.state", on=False)
-                await self.set_label("Paused")
-            else:
-                await self.set_label("Listening" if self.live_on else "Idle")
+            await self.stop_from_client(str(d.get("scope", "user")))
             return
 
         if etype in ("task.activate", "task.dismiss", "task.finish"):
@@ -1695,6 +1676,27 @@ class SkydiveAppSession:
                 rec["state"] = "stopped" if etype == "task.dismiss" else "done"
                 await self.emit("task.updated", **rec)
             return
+
+    async def stop_from_client(self, scope: str = "user") -> None:
+        if self._tts_synth_task is not None and not self._tts_synth_task.done():
+            self._tts_synth_task.cancel()
+            await asyncio.gather(self._tts_synth_task, return_exceptions=True)
+        self._tts_synth_task = None
+        self._discard_pending_speech()
+        await self.interrupt_tts(f"nack:{scope}")
+        self._watch_paused_by_escape = True
+        if self._realtime is not None:
+            await self._realtime.cancel_current(reason=f"nack:{scope}")
+        await self.runtime.stop_current(reason=f"nack:{scope}")
+        await self._close_active_tasks("stopped", outcome="cancelled", reason=f"nack:{scope}")
+        if scope == "escape":
+            if self.live_on:
+                self.live_on = False
+                self.runtime.vad.reset()
+                await self.emit("live.state", on=False)
+            await self.set_label("Paused")
+        else:
+            await self.set_label("Listening" if self.live_on else "Idle")
 
     async def _maybe_trigger_screen_watch(
         self,
