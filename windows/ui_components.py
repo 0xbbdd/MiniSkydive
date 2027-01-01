@@ -76,6 +76,9 @@ class _Spring:
 
 
 class RichWindowsUIMixin:
+    safe_ui = False
+    _plain_bar = False
+
     def _palette(self) -> dict[str, str]:
         self._appearance = theme.resolve_theme(self.theme_pref)
         # Keep a white center over dark desktops, with refraction at the perimeter.
@@ -86,7 +89,7 @@ class RichWindowsUIMixin:
 
     @property
     def _clear_glass(self):
-        return self.theme_pref == "glass"
+        return not self.safe_ui and self.theme_pref == "glass"
 
     def _lang(self) -> str:
         return resolve_language(self.ui_language_pref)
@@ -305,18 +308,26 @@ class RichWindowsUIMixin:
         return text, p["cyan_text" if busy else "emerald"], busy, self.live_on
 
     def _hwnd_of(self, win):
-        wid = win.winfo_id()
-        if sys.platform == "win32":
-            return ctypes.windll.user32.GetParent(wid) or wid
-        return wid
+        return ui_glass.hwnd_of(win) if sys.platform == "win32" else win.winfo_id()
 
     def _work_area(self):
         if sys.platform == "win32":
             from ctypes.wintypes import RECT
             rect = RECT()
-            if ctypes.windll.user32.SystemParametersInfoW(48, 0, ctypes.byref(rect), 0):
+            if ui_glass.user32().SystemParametersInfoW(48, 0, ctypes.byref(rect), 0):
                 return rect.left, rect.top, rect.right, rect.bottom
         return 0, 0, self.screen_w, self.screen_h
+
+    def _use_plain_bar(self):
+        self._plain_bar = True
+        self.root.attributes("-alpha", 1.0)
+        if sys.platform == "win32" and not self.safe_ui:
+            self.root.wm_attributes("-transparentcolor", "")
+        self.root.configure(bg=self.p["bar_bg"])
+        self.bar_canvas.configure(bg=self.p["bar_bg"])
+        if self._last_bar is not None:
+            self._last_bar = None
+            self.root.after_idle(self._redraw_rich_bar)
 
     def _build_rich_floating_bar(self):
         from tkinter import font
@@ -336,13 +347,15 @@ class RichWindowsUIMixin:
         left, top, right, bottom = self._area
         self._bar_w, self._bar_h = min(sp(560), right - left - sp(16)), sp(52)
         self._bar_xy = ((right + left - self._bar_w) // 2, bottom - self._bar_h - sp(24))
-        root.configure(bg=KEY_COLOR)
-        if sys.platform == "win32":
+        background = self.p["bar_bg"] if self.safe_ui else KEY_COLOR
+        root.configure(bg=background)
+        if sys.platform == "win32" and not self.safe_ui:
             root.wm_attributes("-transparentcolor", KEY_COLOR)
         root.geometry(f"{self._bar_w}x{self._bar_h}+{self._bar_xy[0]}+{self._bar_xy[1]}")
+        self.bar_canvas = tk.Canvas(root, highlightthickness=0, bd=0, bg=background)
         ui_glass.attach(root, self._bar_h / 2, sp(24), self._bar_opacity,
-                        exclude=True, fill=self.p["bar_bg"], clear=self._clear_glass)
-        self.bar_canvas = tk.Canvas(root, highlightthickness=0, bd=0, bg=KEY_COLOR)
+                        exclude=True, fill=self.p["bar_bg"], clear=self._clear_glass,
+                        native=not self.safe_ui, on_fallback=self._use_plain_bar)
         self.bar_canvas.pack(fill="both", expand=True)
         self.bar_canvas.bind("<ButtonPress-1>", self._on_drag_start)
         self.bar_canvas.bind("<B1-Motion>", self._on_drag_move)
@@ -357,7 +370,7 @@ class RichWindowsUIMixin:
         self.entry.bind("<FocusOut>", lambda _e: self._redraw_rich_bar())
         self._draft.trace_add("write", lambda *_: self._redraw_rich_bar())
         self._glint_timer = None
-        self._motion = ui_glass.motion_enabled()
+        self._motion = not self.safe_ui and ui_glass.motion_enabled()
         self._glint_x, self._glint_y, self._glint_power = _Spring(.5), _Spring(), _Spring()
         self._tool_x, self._tool_size = _Spring(), _Spring()
         self._hover_tool = None
@@ -472,17 +485,23 @@ class RichWindowsUIMixin:
         self._last_bar = key
         mic_focused = self.root.focus_get() == self._mic
         hot = focused or self.status_label.lower() == "hearing"
-        ui_glass.tint(self.root, p["bar_bg"], clear=self._clear_glass, opacity=self._bar_opacity)
-        strength = (1.36 if hot else 1.1) * (.42 if self._clear_glass else 1.)
-        bar = theme.glass(w, h, h / 2, p["bar_bg"], scale=self.dpi_scale,
-                          strength=strength, tint=p["sky"] if hot else None)
         canvas = self.bar_canvas
+        if not self._plain_bar:
+            ui_glass.tint(self.root, p["bar_bg"], clear=self._clear_glass, opacity=self._bar_opacity)
+        if self._plain_bar:
+            self.root.configure(bg=p["bar_bg"])
+            canvas.configure(bg=p["bar_bg"])
+            bar = Image.new("RGBA", (w, h), p["bar_bg"])
+        else:
+            strength = (1.36 if hot else 1.1) * (.42 if self._clear_glass else 1.)
+            bar = theme.glass(w, h, h / 2, p["bar_bg"], scale=self.dpi_scale,
+                              strength=strength, tint=p["sky"] if hot else None)
         canvas.delete("all")
         self._bar_material = bar
-        if self._glint_power.value > 0:
+        if not self._plain_bar and self._glint_power.value > 0:
             bar = theme.reflection(bar, self._glint_x.value * w, self.dpi_scale,
                                    self._glint_power.value, self._glint_y.value)
-        canvas.photo = _photo(bar, keyed=True)
+        canvas.photo = _photo(bar, keyed=not self._plain_bar)
         self._bar_image_id = canvas.create_image(0, 0, anchor="nw", image=canvas.photo)
         divider = w - sp(146)
         canvas.create_line(divider, sp(16), divider, h - sp(16), fill=theme.blend_hex(p["fg"], p["bar_bg"], .14))
@@ -585,7 +604,7 @@ class RichWindowsUIMixin:
         tools = [s.advance(dt) for s in (self._tool_x, self._tool_size)]
         if any(tools):
             self._paint_tools()
-        if any(light):
+        if any(light) and not self._plain_bar:
             bar = self._bar_material
             power = max(0., self._glint_power.value)
             x, y = self._glint_x.value, self._glint_y.value
@@ -648,8 +667,8 @@ class RichWindowsUIMixin:
         win.withdraw()
         win.overrideredirect(True)
         win.attributes("-topmost", True)
-        win.configure(bg=KEY_COLOR)
-        if sys.platform == "win32":
+        win.configure(bg=self.p["bar_bg"] if self.safe_ui else KEY_COLOR)
+        if sys.platform == "win32" and not self.safe_ui:
             win.wm_attributes("-transparentcolor", KEY_COLOR)
         return win
 
@@ -815,7 +834,7 @@ class RichWindowsUIMixin:
             # layer sets its alpha, never on subsequent subtitle updates.
             if sys.platform == "win32":
                 win.bind("<Map>", lambda e: self._set_click_through(self._hwnd_of(win))
-                         if e.widget is win else None)
+                         if e.widget is win else None, add="+")
             inner = self._panel(win, radius=22, surface="caption_bg", inset=16, top=11)
             waveform = self._label(inner)
             waveform.pack(side="left", padx=(0, sp(10)))
@@ -918,11 +937,13 @@ class RichWindowsUIMixin:
         win.title(title)
         win.configure(bg=self.p["win_bg"])
         win.attributes("-topmost", True)
-        ui_glass.attach(win, sp(8), sp(18), self._window_opacity, framed=True, clear=self._clear_glass)
+        if not self.safe_ui:
+            ui_glass.attach(win, sp(8), sp(18), self._window_opacity, framed=True, clear=self._clear_glass)
         win.logo = _photo(theme.load_brand_logo(sp(32)))
         win.iconphoto(False, win.logo)
         win.update_idletasks()
-        theme.apply_win32_window_chrome(self._hwnd_of(win), dark=theme.resolve_theme(self.theme_pref) != "light")
+        if not self.safe_ui:
+            theme.apply_win32_window_chrome(self._hwnd_of(win), dark=theme.resolve_theme(self.theme_pref) != "light")
         return win
 
     def _scroll_body(self, parent):
@@ -1180,7 +1201,7 @@ class RichWindowsUIMixin:
         self.p = self._palette()
         self._redraw_rich_bar()
         for win in (self._settings_win, self._history_win):
-            if win:
+            if win and not self.safe_ui:
                 theme.apply_win32_window_chrome(self._hwnd_of(win), dark=theme.resolve_theme(self.theme_pref) != "light")
                 ui_glass.tint(win, None, clear=self._clear_glass, opacity=self._window_opacity)
         if self._settings_win:
@@ -1525,9 +1546,12 @@ class RichWindowsUIMixin:
         sp, t = self._sp, self._t
         group = self._group(body, "perm_group")
         elevated = sys.platform == "win32" and is_windows_admin_or_high_integrity()
-        affinity = ctypes.c_uint()
-        if sys.platform == "win32":
-            ctypes.windll.user32.GetWindowDisplayAffinity(self._hwnd_of(self.overlay_win), ctypes.byref(affinity))
+        affinity = ctypes.wintypes.DWORD()
+        protected = False
+        if sys.platform == "win32" and self.overlay_win is not None:
+            hwnd = self._hwnd_of(self.overlay_win)
+            protected = (hwnd and ui_glass.user32().GetWindowDisplayAffinity(hwnd, ctypes.byref(affinity))
+                         and affinity.value == 0x11)
 
         def row(key, detail):
             holder = self._row(group, height=88)
@@ -1541,7 +1565,6 @@ class RichWindowsUIMixin:
         mic = row("perm_mic", "perm_mic_desc")
         self._button(mic, t("btn_open_privacy"), lambda: webbrowser.open("ms-settings:privacy-microphone")).pack(side="right")
         screen = row("perm_screen", "perm_screen_desc")
-        protected = affinity.value == 0x11
         self._label(screen, t("st_enabled" if protected else "st_unknown"), 12,
                     color="emerald" if protected else "secondary").pack(side="right")
         admin = row("perm_uipi", "perm_uipi_elev" if elevated else "perm_uipi_std")

@@ -93,28 +93,46 @@ def main(argv: list[str] | None = None) -> None:
         cfg = load_config(cfg_arg)
         if args.host:
             cfg.server.host = args.host
+            cfg.env_overrides.pop("server.host", None)
         if args.port:
             cfg.server.port = args.port
+            cfg.env_overrides.pop("server.port", None)
         if args.dialect:
             cfg.llm.dialect = args.dialect
+            cfg.env_overrides.pop("llm.dialect", None)
         if args.llm_base_url:
             cfg.llm.base_url = args.llm_base_url.rstrip("/")
+            cfg.env_overrides.pop("llm.base_url", None)
         if args.model:
             cfg.llm.model = args.model
+            cfg.env_overrides.pop("llm.model", None)
         if args.vad_backend:
             cfg.vad.backend = args.vad_backend
+            cfg.env_overrides.pop("vad.backend", None)
         if args.asr_mode:
             cfg.asr.mode = args.asr_mode
+            cfg.env_overrides.pop("asr.mode", None)
         if args.asr_endpoint:
             cfg.asr.endpoint = args.asr_endpoint
+            cfg.env_overrides.pop("asr.endpoint", None)
         if args.dry_run:
             cfg.agent.dry_run = True
+            cfg.env_overrides.pop("agent.dry_run", None)
         elif args.live:
             cfg.agent.dry_run = False
+            cfg.env_overrides.pop("agent.dry_run", None)
         if args.target:
             cfg.agent.device_target = "android" if args.target == "phone" else args.target
+            cfg.env_overrides.pop("agent.device_target", None)
         if args.adb_serial:
             cfg.agent.adb_serial = args.adb_serial
+            cfg.env_overrides.pop("agent.adb_serial", None)
+        if cfg.env_overrides:
+            summary = ", ".join(
+                f"{field} <- {key} ({source})"
+                for field, (key, source) in cfg.env_overrides.items()
+            )
+            print(f"[CONFIG] Environment overrides active: {summary}", flush=True)
         if cfg.vad.backend.strip().lower() == "silero":
             try:
                 import onnxruntime as _ort  # noqa: F401

@@ -1594,6 +1594,11 @@ class SkydiveAppSession:
 
         if etype == "client.state":
             self.client_state.update(d)
+            active = d.get("hardware_aec")
+            if active is True:
+                self.client_capabilities.add("hardware_aec")
+            elif active is False:
+                self.client_capabilities.discard("hardware_aec")
             if "drive_consent" in d:
                 self.drive_consent = d["drive_consent"] is True
                 if not self.drive_consent and self.mode == "drive":

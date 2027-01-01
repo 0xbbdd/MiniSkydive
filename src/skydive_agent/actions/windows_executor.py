@@ -635,23 +635,31 @@ def enable_windows_dpi_awareness() -> None:
     global _DPI_INITIALIZED
     if _DPI_INITIALIZED or sys.platform != "win32":
         return
-    _DPI_INITIALIZED = True
     try:
-        user32 = ctypes.windll.user32  # type: ignore[attr-defined]
-        # DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = (DPI_AWARENESS_CONTEXT)-4
-        if hasattr(user32, "SetProcessDpiAwarenessContext"):
-            if user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4 & ((1 << (ctypes.sizeof(ctypes.c_void_p) * 8)) - 1))):
-                return
-    except Exception:
-        pass
-    try:
-        ctypes.windll.shcore.SetProcessDpiAwareness(2)  # type: ignore[attr-defined]
+        user32 = ctypes.windll.user32
+    except (AttributeError, OSError):
         return
-    except Exception:
+    try:
+        if user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4)):  # PMv2
+            _DPI_INITIALIZED = True
+            return
+        # A manifest or the host may already have set per-monitor awareness.
+        context = user32.GetThreadDpiAwarenessContext
+        context.restype = ctypes.c_void_p
+        if user32.GetAwarenessFromDpiAwarenessContext(ctypes.c_void_p(context())) == 2:
+            _DPI_INITIALIZED = True
+            return
+    except (AttributeError, OSError, TypeError):
         pass
     try:
-        ctypes.windll.user32.SetProcessDPIAware()  # type: ignore[attr-defined]
-    except Exception:
+        if ctypes.windll.shcore.SetProcessDpiAwareness(2) == 0:  # S_OK
+            _DPI_INITIALIZED = True
+            return
+    except (AttributeError, OSError):
+        pass
+    try:
+        _DPI_INITIALIZED = bool(user32.SetProcessDPIAware())
+    except (AttributeError, OSError):
         pass
 
 

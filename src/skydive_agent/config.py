@@ -246,6 +246,8 @@ class AppConfig:
     asr: ASRConfig = field(default_factory=ASRConfig)
     tts: TTSConfig = field(default_factory=TTSConfig)
     agent: AgentConfig = field(default_factory=AgentConfig)
+    # Only names and origins, never the contents of environment variables.
+    env_overrides: dict[str, tuple[str, str]] = field(default_factory=dict, compare=False)
 
 
 def _apply_section(target: Any, data: dict[str, Any]) -> None:
@@ -254,7 +256,12 @@ def _apply_section(target: Any, data: dict[str, Any]) -> None:
             setattr(target, k, v)
 
 
-def _load_local_env(env_path: Path) -> None:
+# A second load sees previously imported keys in os.environ. Remember the
+# source path only, and compare against the file on reload without caching values.
+_local_env_origins: dict[str, Path] = {}
+
+
+def _load_local_env(env_path: Path, local_keys: set[str]) -> None:
     """Populate missing env vars from a local gitignored `.env.local` file."""
     if not env_path.is_file():
         return
@@ -274,18 +281,22 @@ def _load_local_env(env_path: Path) -> None:
                 val = val[1:-1]
             if key and key not in os.environ:
                 os.environ[key] = val
+                _local_env_origins[key] = env_path
+            if _local_env_origins.get(key) == env_path and os.environ.get(key) == val:
+                local_keys.add(key.upper() if os.name == "nt" else key)
     except OSError:
         pass
 
 
 def load_config(path: str | Path | None = None) -> AppConfig:
     cfg = AppConfig()
+    local_keys: set[str] = set()
     if path is not None:
         p = Path(path).expanduser().resolve()
         in_app_bundle = ".app/Contents/" in p.as_posix()
         if in_app_bundle:
-            _load_local_env(_default_user_data_dir() / ".env.local")
-        _load_local_env(p.parent / ".env.local")
+            _load_local_env(_default_user_data_dir() / ".env.local", local_keys)
+        _load_local_env(p.parent / ".env.local", local_keys)
         with p.open("rb") as fh:
             raw = tomllib.load(fh)
         for sec in ("server", "llm", "context", "vad", "asr", "tts", "agent"):
@@ -303,71 +314,73 @@ def load_config(path: str | Path | None = None) -> AppConfig:
             if cwd is None or not os.access(cwd, os.W_OK):
                 cfg.context.runs_dir = str((_default_user_data_dir() / runs_p).resolve())
 
-    if v := os.environ.get("SKYDIVE_DS_HOST"):
+    def record(field_name: str, key: str) -> None:
+        cfg.env_overrides[field_name] = (key, ".env.local" if key in local_keys else "env")
+
+    def override(field_name: str, *keys: str) -> str | None:
+        for key in keys:
+            if value := os.environ.get(key):
+                record(field_name, key)
+                return value
+        return None
+
+    if v := override("server.host", "SKYDIVE_DS_HOST"):
         cfg.server.host = v
-    if v := os.environ.get("SKYDIVE_DS_PORT"):
+    if v := override("server.port", "SKYDIVE_DS_PORT"):
         cfg.server.port = int(v)
-    if v := os.environ.get("SKYDIVE_DS_DIALECT"):
+    if v := override("llm.dialect", "SKYDIVE_DS_DIALECT"):
         cfg.llm.dialect = v
-    if v := (os.environ.get("SKYDIVE_API_BASE_URL") or os.environ.get("SKYDIVE_DS_LLM_BASE_URL") or os.environ.get("OPENAI_BASE_URL")):
+    if v := override("llm.base_url", "SKYDIVE_API_BASE_URL", "SKYDIVE_DS_LLM_BASE_URL", "OPENAI_BASE_URL"):
         cfg.llm.base_url = v.rstrip("/")
-    if v := (os.environ.get("SKYDIVE_MODEL") or os.environ.get("SKYDIVE_DS_LLM_MODEL")):
+    if v := override("llm.model", "SKYDIVE_MODEL", "SKYDIVE_DS_LLM_MODEL"):
         cfg.llm.model = v
-    if v := (
-        os.environ.get("SKYDIVE_LLM_API_KEY")
-        or os.environ.get("SKYDIVE_API_TOKEN")
-        or os.environ.get("SKYDIVE_DS_LLM_API_KEY")
-        or os.environ.get("OPENAI_API_KEY")
-    ):
+    if v := override("llm.api_key_value", "SKYDIVE_LLM_API_KEY", "SKYDIVE_API_TOKEN", "SKYDIVE_DS_LLM_API_KEY", "OPENAI_API_KEY"):
         cfg.llm.api_key_value = v
-    if v := (os.environ.get("SKYDIVE_FALLBACK_API_BASE_URL") or os.environ.get("SKYDIVE_FALLBACK_LLM_BASE_URL")):
+    if v := override("llm.fallback_base_url", "SKYDIVE_FALLBACK_API_BASE_URL", "SKYDIVE_FALLBACK_LLM_BASE_URL"):
         cfg.llm.fallback_base_url = v.rstrip("/")
-    if v := (os.environ.get("SKYDIVE_FALLBACK_MODEL") or os.environ.get("SKYDIVE_FALLBACK_LLM_MODEL")):
+    if v := override("llm.fallback_model", "SKYDIVE_FALLBACK_MODEL", "SKYDIVE_FALLBACK_LLM_MODEL"):
         cfg.llm.fallback_model = v
-    if v := (os.environ.get("SKYDIVE_FALLBACK_API_TOKEN") or os.environ.get("SKYDIVE_FALLBACK_API_KEY")):
+    if v := override("llm.fallback_api_key_value", "SKYDIVE_FALLBACK_API_TOKEN", "SKYDIVE_FALLBACK_API_KEY"):
         cfg.llm.fallback_api_key_value = v
     for env_key, attr in (("SKYDIVE_ACTION_TEMPERATURE", "action_temperature"), ("SKYDIVE_REFLECT_TEMPERATURE", "reflect_temperature")):
         raw_temp = os.environ.get(env_key)
         if raw_temp is not None and raw_temp.strip():
+            record(f"llm.{attr}", env_key)
             setattr(cfg.llm, attr, None if raw_temp.strip().lower() in ("none", "off", "omit") else float(raw_temp))
-    if v := os.environ.get("SKYDIVE_FAST_REASONING_EFFORT"):
+    if v := override("llm.fast_reasoning_effort", "SKYDIVE_FAST_REASONING_EFFORT"):
         cfg.llm.fast_reasoning_effort = v
-    if v := (os.environ.get("SKYDIVE_ASR_MODE") or os.environ.get("SKYDIVE_DS_ASR_MODE")):
+    if v := override("asr.mode", "SKYDIVE_ASR_MODE", "SKYDIVE_DS_ASR_MODE"):
         cfg.asr.mode = v
-    if v := os.environ.get("SKYDIVE_ASR_PROFILE"):
+    if v := override("asr.local_profile", "SKYDIVE_ASR_PROFILE"):
         cfg.asr.local_profile = v.strip().lower()
-    if v := os.environ.get("SKYDIVE_LOCAL_ASR_DIR"):
+    if v := override("asr.local_model_dir", "SKYDIVE_LOCAL_ASR_DIR"):
         cfg.asr.local_model_dir = v
-    if v := (os.environ.get("SKYDIVE_ASR_URL") or os.environ.get("SKYDIVE_DS_ASR_ENDPOINT")):
+    if v := override("asr.endpoint", "SKYDIVE_ASR_URL", "SKYDIVE_DS_ASR_ENDPOINT"):
         cfg.asr.endpoint = v
-    if v := (os.environ.get("SKYDIVE_ASR_MODEL") or os.environ.get("SKYDIVE_DS_ASR_MODEL")):
+    if v := override("asr.model", "SKYDIVE_ASR_MODEL", "SKYDIVE_DS_ASR_MODEL"):
         cfg.asr.model = v
-    if v := (
-        os.environ.get("SKYDIVE_ASR_API_KEY")
-        or os.environ.get("SKYDIVE_ASR_TOKEN")
-        or os.environ.get("SKYDIVE_DS_ASR_API_KEY")
-    ):
+    if v := override("asr.api_key_value", "SKYDIVE_ASR_API_KEY", "SKYDIVE_ASR_TOKEN", "SKYDIVE_DS_ASR_API_KEY"):
         cfg.asr.api_key_value = v
-    if v := os.environ.get("SKYDIVE_TTS_ENABLED"):
+    if v := override("tts.enabled", "SKYDIVE_TTS_ENABLED"):
         cfg.tts.enabled = v.strip().lower() in {"1", "true", "yes", "on"}
-    if v := os.environ.get("SKYDIVE_TTS_MODE"):
+    if v := override("tts.mode", "SKYDIVE_TTS_MODE"):
         cfg.tts.mode = v.strip().lower()
-    if v := os.environ.get("SKYDIVE_TTS_URL"):
+    if v := override("tts.endpoint", "SKYDIVE_TTS_URL"):
         cfg.tts.endpoint = v.strip()
-    if v := os.environ.get("SKYDIVE_TTS_MODEL"):
+    if v := override("tts.model", "SKYDIVE_TTS_MODEL"):
         cfg.tts.model = v.strip()
-    if v := os.environ.get("SKYDIVE_TTS_VOICE"):
+    if v := override("tts.voice", "SKYDIVE_TTS_VOICE"):
         cfg.tts.voice = v.strip()
-    if v := (os.environ.get("SKYDIVE_TTS_TOKEN") or os.environ.get("SKYDIVE_TTS_API_KEY")):
+    if v := override("tts.api_key_value", "SKYDIVE_TTS_TOKEN", "SKYDIVE_TTS_API_KEY"):
         cfg.tts.api_key_value = v.strip()
-    if v := os.environ.get("SKYDIVE_DS_DRY_RUN"):
+    if v := override("agent.dry_run", "SKYDIVE_DS_DRY_RUN"):
         cfg.agent.dry_run = v.lower() in {"1", "true", "yes", "on"}
-    if v := (os.environ.get("SKYDIVE_TARGET") or os.environ.get("SKYDIVE_DEVICE_TARGET")):
+    if v := override("agent.device_target", "SKYDIVE_TARGET", "SKYDIVE_DEVICE_TARGET"):
         cfg.agent.device_target = v.strip().lower()
-    if v := os.environ.get("SKYDIVE_DISPLAY_TARGET"):
+    if v := override("agent.display_target", "SKYDIVE_DISPLAY_TARGET"):
         cfg.agent.display_target = v.strip()
-    if v := (os.environ.get("SKYDIVE_ADB_SERIAL") or os.environ.get("ANDROID_SERIAL")):
+    if v := override("agent.adb_serial", "SKYDIVE_ADB_SERIAL", "ANDROID_SERIAL"):
         cfg.agent.adb_serial = v.strip()
-    if v := os.environ.get("SKYDIVE_ADB_PATH"):
+    if v := override("agent.adb_path", "SKYDIVE_ADB_PATH"):
         cfg.agent.adb_path = v.strip()
     return cfg

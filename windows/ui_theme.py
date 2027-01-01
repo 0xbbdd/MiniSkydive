@@ -106,7 +106,11 @@ def apply_win32_window_chrome(hwnd: int, *, dark: bool = True, round_corners: bo
     if sys.platform != "win32" or not hwnd:
         return
     try:
-        dwm = ctypes.windll.dwmapi  # type: ignore[attr-defined]
+        if __package__:
+            from . import ui_glass
+        else:
+            import ui_glass
+        dwm = ui_glass._native("dwmapi")
         val = ctypes.c_int(1 if dark else 0)
         for attr in (20, 19):  # DWMWA_USE_IMMERSIVE_DARK_MODE
             dwm.DwmSetWindowAttribute(ctypes.c_void_p(hwnd), attr, ctypes.byref(val), ctypes.sizeof(val))

@@ -1,3 +1,5 @@
+import AVFoundation
+import CoreAudio
 import CoreGraphics
 import Foundation
 import Testing
@@ -226,6 +228,249 @@ struct MiniSkydiveKitTests {
         #expect(abs(hex.redComponent - (0x12 / 255.0)) < 0.01)
         #expect(abs(hex.greenComponent - (0x34 / 255.0)) < 0.01)
         #expect(abs(hex.blueComponent - (0x56 / 255.0)) < 0.01)
+    }
+
+    private static func device(_ transport: UInt32 = kAudioDeviceTransportTypeBuiltIn,
+                               rate: Double = 48_000, channels: Int = 1, id: UInt32 = 1) -> MicDevice {
+        MicDevice(id: id, uid: "device-\(id)", transport: transport, alive: true, channels: channels, rate: rate)
+    }
+
+    @Test("VoiceProcessingIO requires a usable built-in pair with matching sample rates and AEC requested")
+    func microphoneTopology() {
+        let mic = Self.device()
+        let speaker = Self.device(channels: 2, id: 2)
+        let pair = RouteKey(input: mic, output: speaker)
+        #expect(pair.backend(echoCancellation: true, failedVoiceRoute: nil) == .voiceIO)
+        #expect(pair.backend(echoCancellation: false, failedVoiceRoute: nil) == .captureSession)
+        #expect(pair.backend(echoCancellation: true, failedVoiceRoute: pair) == .captureSession)
+        for transport in [kAudioDeviceTransportTypeBluetooth, kAudioDeviceTransportTypeBluetoothLE,
+                          kAudioDeviceTransportTypeUSB, kAudioDeviceTransportTypeVirtual,
+                          kAudioDeviceTransportTypeAggregate] {
+            let external = Self.device(transport)
+            for route in [RouteKey(input: external, output: speaker), RouteKey(input: mic, output: external)] {
+                #expect(route.backend(echoCancellation: true, failedVoiceRoute: nil) == .captureSession)
+            }
+        }
+        for playback in [nil, Self.device(rate: 44_100), Self.device(rate: .nan), Self.device(channels: 0)] {
+            let route = RouteKey(input: mic, output: playback)
+            #expect(route.backend(echoCancellation: true, failedVoiceRoute: nil) == .captureSession)
+        }
+        for input in [Self.device(channels: 0), Self.device(rate: 0), Self.device(id: 0)] {
+            let route = RouteKey(input: input, output: speaker)
+            #expect(route.backend(echoCancellation: true, failedVoiceRoute: nil) == .waiting)
+        }
+    }
+
+    private final class FakeMic: MicSource {
+        let control = DispatchQueue(label: "mock.mic.control")
+        var permission: AVAuthorizationStatus = .authorized
+        var permissionReply: ((Bool) -> Void)?
+        var route: RouteKey? = RouteKey(input: device(), output: device(id: 2))
+        var running = false
+        var failVoice = false
+        var attempts: [RouteKey.Backend] = []
+        var samples: MicSamples?
+        var notification: ((Bool) -> Void)?
+        var routeChanged: (() -> Void)?
+        var started: (() -> Void)?
+        var time = ProcessInfo.processInfo.systemUptime
+
+        func requestPermission(_ completion: @escaping (Bool) -> Void) { permissionReply = completion }
+        func monitor(_ route: RouteKey?, queue: DispatchQueue, changed: @escaping () -> Void) {
+            routeChanged = changed
+        }
+        func start(_ route: RouteKey, backend: RouteKey.Backend, samples: MicSamples,
+                   changed: @escaping (Bool) -> Void) throws {
+            attempts.append(backend)
+            if failVoice && backend == .voiceIO { throw TestFailure.voice }
+            self.samples = samples
+            notification = changed
+            running = true
+            started?()
+        }
+        func stop() { running = false }
+        enum TestFailure: Error { case voice }
+        func drain() { control.sync {} }
+    }
+
+    @Test("16 kHz Bluetooth mic and 48 kHz AirPods only start direct capture")
+    func bluetoothMic() {
+        let source = FakeMic()
+        source.route = RouteKey(input: Self.device(kAudioDeviceTransportTypeBluetooth, rate: 16_000),
+                                output: Self.device(kAudioDeviceTransportTypeBluetoothLE, channels: 2, id: 2))
+        let engine = MicCaptureEngine(source: source, control: source.control)
+        engine.start()
+        source.drain()
+        #expect(source.attempts == [.captureSession])
+        #expect(!engine.voiceProcessingActive)
+        #expect(!engine.isRunning) // startRunning without delivery is not verified capture
+        engine.stop()
+        engine.stop()
+    }
+
+    @Test("Output changes coalesce and clear the failure when returning to a built-in route")
+    func microphoneOutputChange() {
+        let source = FakeMic()
+        source.failVoice = true
+        let engine = MicCaptureEngine(source: source, control: source.control)
+        engine.start()
+        source.drain()
+        #expect(source.attempts == [.voiceIO, .captureSession])
+        let restarted = DispatchSemaphore(value: 0)
+        source.control.sync {
+            source.started = { restarted.signal() }
+            source.failVoice = false
+            source.route = RouteKey(input: Self.device(), output: Self.device(kAudioDeviceTransportTypeBluetooth))
+            source.routeChanged?()
+        }
+        source.drain()
+        source.control.sync {
+            source.route = RouteKey(input: Self.device(), output: Self.device(id: 2))
+            source.routeChanged?()
+        }
+        let result = restarted.wait(timeout: .now() + 3)
+        #expect(result == .success)
+        engine.stop()
+        #expect(source.attempts == [.voiceIO, .captureSession, .voiceIO])
+    }
+
+    @Test("Retry clears a failed voice route, AEC changes precede PCM, and old buffers are discarded")
+    func microphoneRetry() throws {
+        let source = FakeMic()
+        source.failVoice = true
+        let engine = MicCaptureEngine(source: source, control: source.control)
+        var events: [String] = []
+        engine.onVoiceProcessingChanged = { events.append("aec=\($0)") }
+        engine.onPCMChunk = { data, _ in events.append("pcm=\(data.count)") }
+        #expect(engine.echoCancellation)
+        engine.start()
+        source.drain()
+        #expect(source.attempts == [.voiceIO, .captureSession])
+        let old = try #require(source.samples)
+        source.control.sync { source.failVoice = false }
+        engine.retry()
+        source.drain()
+        #expect(source.attempts == [.voiceIO, .captureSession, .voiceIO])
+        #expect(!engine.voiceProcessingActive)
+        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1))
+        let audio = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4800))
+        audio.frameLength = 4800
+        memset(audio.floatChannelData![0], 0, 4800 * MemoryLayout<Float>.size)
+        func send(_ samples: MicSamples) {
+            samples.voice(audio)
+            samples.queue.sync {}
+            source.drain()
+        }
+        send(old)
+        #expect(events.isEmpty)
+        let current = try #require(source.samples)
+        send(current)
+        #expect(engine.isRunning && engine.voiceProcessingActive)
+        #expect(events == ["aec=true", "pcm=1920", "pcm=1920"])
+        engine.stop()
+        send(current)
+        #expect(events == ["aec=true", "pcm=1920", "pcm=1920", "aec=false"])
+        #expect(!engine.isRunning && !engine.voiceProcessingActive)
+    }
+
+    @Test("No PCM triggers fallback, including when the native graph says running")
+    func micWatchdog() {
+        let source = FakeMic()
+        let engine = MicCaptureEngine(source: source, control: source.control, clock: { source.time })
+        engine.start()
+        source.control.sync { source.time += 2.1 }
+        engine.ensureHealthy()
+        source.drain()
+        #expect(source.attempts == [.voiceIO, .captureSession])
+        engine.stop()
+        var health = MicHealth(started: 0)
+        let invalid = health.received(nil, at: 1.9)
+        #expect(!invalid)
+        #expect(health.stalled(at: 2))
+        for i in 1...1000 {
+            let time = Double(i) * 0.04
+            let valid = health.received(Data(count: 1920), at: time)
+            #expect(valid)
+            #expect(!health.stalled(at: time))
+        }
+        #expect(health.stalled(at: 42))
+    }
+
+    @Test("An early configuration change is handled and stale permission grants cannot restart capture")
+    func micStopInvalidatesPendingWork() throws {
+        let source = FakeMic()
+        let engine = MicCaptureEngine(source: source, control: source.control)
+        source.permission = .notDetermined
+        engine.start()
+        source.drain()
+        let reply = try #require(source.permissionReply)
+        engine.stop()
+        reply(true)
+        source.drain()
+        #expect(source.attempts.isEmpty)
+        source.permission = .authorized
+        engine.start()
+        source.control.sync {
+            source.running = false
+            source.notification?(false)
+        }
+        source.drain()
+        #expect(source.attempts == [.voiceIO, .captureSession])
+        #expect(engine.isRestarting)
+        #expect(!engine.isRunning)
+        engine.stop()
+        #expect(!engine.isRestarting)
+    }
+
+    @Test("Direct capture accepts signed LE PCM16 and converts 48 kHz Float32 in memory")
+    func directMicSamples() throws {
+        func sample(_ format: AVAudioFormat, frames: Int) throws -> CMSampleBuffer {
+            let size = frames * Int(format.streamDescription.pointee.mBytesPerFrame)
+            var block: CMBlockBuffer?
+            let allocated = CMBlockBufferCreateWithMemoryBlock(
+                allocator: kCFAllocatorDefault, memoryBlock: nil, blockLength: size,
+                blockAllocator: kCFAllocatorDefault, customBlockSource: nil, offsetToData: 0,
+                dataLength: size, flags: 0, blockBufferOut: &block)
+            #expect(allocated == noErr)
+            let data = try #require(block)
+            let filled = CMBlockBufferFillDataBytes(with: 0, blockBuffer: data, offsetIntoDestination: 0,
+                                                    dataLength: size)
+            #expect(filled == noErr)
+            var result: CMSampleBuffer?
+            let status = CMAudioSampleBufferCreateReadyWithPacketDescriptions(
+                allocator: kCFAllocatorDefault, dataBuffer: data, formatDescription: format.formatDescription,
+                sampleCount: frames, presentationTimeStamp: .zero, packetDescriptions: nil, sampleBufferOut: &result)
+            #expect(status == noErr)
+            return try #require(result)
+        }
+        let converter = MicPCM()
+        let mono = try #require(AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 24_000,
+                                              channels: 1, interleaved: true))
+        let wire = try sample(mono, frames: 960)
+        #expect(converter.convert(wire) == Data(count: 1920))
+        let float = try #require(AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48_000,
+                                               channels: 1, interleaved: true))
+        let other = try sample(float, frames: 4800)
+        let pcm = try #require(converter.convert(other))
+        // Look at a full second of input so resampler priming is counted only once.
+        var total = pcm.count
+        for _ in 1..<10 {
+            let next = try #require(converter.convert(other))
+            #expect(next.count.isMultiple(of: 2))
+            total += next.count
+        }
+        #expect((46_080...48_000).contains(total))
+        CMSampleBufferInvalidate(other)
+        #expect(converter.convert(other) == nil)
+    }
+
+    @Test("PCM packets preserve partial buffers and silent samples")
+    func micPackets() {
+        var packets = MicPackets()
+        #expect(packets.append(Data(count: 500)).isEmpty)
+        let frames = packets.append(Data(count: 3340))
+        #expect(frames.count == 2)
+        #expect(frames.allSatisfy { $0.0.count == 1920 && $0.1 == 0 })
     }
 
     @Test("MicCaptureEngine skips AVAudioEngine cleanly without crashing when no default input device exists (Issue #27)")
