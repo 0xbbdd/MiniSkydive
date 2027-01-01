@@ -608,13 +608,16 @@ class WebSocketStreamingASR:
 
         finals: list[str] = []
         last_partial = ""
-        async for ev in self.stream_utterance(one_shot(), rate):
-            if ev.is_final:
-                last_partial = ""
-                if ev.text:
-                    finals.append(ev.text)
-            else:
-                last_partial = ev.text
+        # A final ends one segment, not necessarily the utterance. Bound the
+        # entire exchange even if the peer stays open after sending a final.
+        async with asyncio.timeout(self.cfg.timeout_s):
+            async for ev in self.stream_utterance(one_shot(), rate):
+                if ev.is_final:
+                    last_partial = ""
+                    if ev.text:
+                        finals.append(ev.text)
+                else:
+                    last_partial = ev.text
         text = " ".join([*finals, *([last_partial] if last_partial else [])]).strip()
         return ASREvent(text=text, is_final=True, elapsed_ms=(time.perf_counter() - t0) * 1000.0)
 
