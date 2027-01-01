@@ -646,6 +646,8 @@ class SkydiveAppSession:
             fresh_frame_provider=self._capture_fresh_frame,
         )
         self.runtime.on_event(self._on_runtime_event)
+        # Keep a soft-paused task paused while the user is still talking or their final transcript is pending.
+        self.runtime.soft_pause_hold = lambda: bool(self.runtime.vad.in_speech) or self._asr_in_flight > 0
 
     def _now(self) -> float:
         return round(time.monotonic() - self._t0, 6)
