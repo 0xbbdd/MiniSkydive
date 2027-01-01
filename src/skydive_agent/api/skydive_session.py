@@ -334,6 +334,15 @@ class _SkydiveWireExecutor:
             self._alt_executors[key] = ex
         return ex
 
+    def _display_changed(self, model_frame: ScreenFrame | None) -> bool:
+        current = self._session.latest_app_frame
+        if model_frame is None or current is None or self._session._resolved_target() == "android":
+            return False
+        # A new JPEG can arrive before its metadata. Never borrow the previous display for it.
+        if model_frame.display_id is not None and str(model_frame.display_id) != str(current.display_id):
+            return True
+        return model_frame.display_bounds is not None and model_frame.display_bounds != current.display_bounds
+
     async def execute(self, cmd: ActionCommand, frame: ScreenFrame | None) -> ActionResult:
         t0 = time.perf_counter()
         verb = cmd.verb.lower()
@@ -383,6 +392,8 @@ class _SkydiveWireExecutor:
 
         if verb in ("stroke", "circle", "ellipse", "mouse_down", "mouse_up"):
             is_android = self._session._resolved_target() == "android"
+            if verb != "mouse_up" and self._display_changed(frame):
+                return ActionResult(command=cmd, ok=False, error="display_mismatch")
             use_frame = frame if is_android else (self._session.latest_app_frame or frame)
             if verb in ("stroke", "circle", "ellipse") and not is_android:
                 pts, color, fw, fh = _build_ink_stroke(
@@ -446,6 +457,7 @@ class _SkydiveWireExecutor:
             return await self._local_executor().execute(cmd, frame)
 
         use_frame = self._session.latest_app_frame or frame
+        frame_seq = self._session.latest_app_seq
         wire_line, target = translate_command_to_skydive(
             cmd,
             use_frame,
@@ -455,6 +467,9 @@ class _SkydiveWireExecutor:
         )
         if wire_line is None:
             return ActionResult(command=cmd, ok=True, elapsed_ms=(time.perf_counter() - t0) * 1000.0)
+
+        if target is not None and self._display_changed(frame):
+            return ActionResult(command=cmd, ok=False, error="display_mismatch")
 
         cmd_id = self._session.next_cmd_id()
         await self._session.emit("computer.safety.started", cmd_id=cmd_id)
@@ -470,8 +485,8 @@ class _SkydiveWireExecutor:
         item: dict[str, Any] = {
             "cmd_id": cmd_id,
             "line": wire_line,
-            "seq": self._session.latest_app_seq,
-            "frame_seq": self._session.latest_app_seq,
+            "seq": frame_seq,
+            "frame_seq": frame_seq,
             "mode": self._session.mode,
         }
         if target is not None:
@@ -491,9 +506,12 @@ class _SkydiveWireExecutor:
                     nx=round(min(1.0, max(0.0, float(tx) / max(1.0, float(fw)))), 4),
                     ny=round(min(1.0, max(0.0, float(ty) / max(1.0, float(fh)))), 4),
                     verb=verb,
-                    display=self._session.display_id,
+                    display=target["display"],
                 )
 
+        # Safety/cursor events above can yield while the user switches screens.
+        if target is not None and self._display_changed(frame):
+            return ActionResult(command=cmd, ok=False, error="display_mismatch")
         t_dispatch = time.perf_counter()
         reply = await self._session.request_cmd(cmd_id, item, timeout=30.0)
         ack_ms = round((time.perf_counter() - t_dispatch) * 1000.0, 1)
@@ -509,6 +527,8 @@ class _SkydiveWireExecutor:
         local_fb_ms: float | None = None
 
         if not ok and err in ("no_frame_mapping", "accessibility_not_granted") and self._session.mode != "dry-run":
+            if target is not None and self._display_changed(frame):
+                return ActionResult(command=cmd, ok=False, error="display_mismatch")
             # App ScreenCaptureKit / Accessibility TCC not granted on ad-hoc bundle -> fall back seamlessly to local executor.
             print(f"[EXEC] App returned {err} for `{cmd.raw}`; falling back to local executor", flush=True)
             t_fb0 = time.perf_counter()
