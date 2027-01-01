@@ -1042,16 +1042,21 @@ class HistoryStore:
             end_dt = in_window[-1][0] if in_window else entries[-1][0]
             range_desc = f"entries #{lo}..#{hi} ({start_dt.strftime('%H:%M:%S')}..{end_dt.strftime('%H:%M:%S')})"
         elif range_kind == "seq" and range_start is not None and range_end is not None:
-            # Find time span covering screenshot seq in [range_start, range_end]
+            # Keep nearby actions, but sample images only from the requested sequence range.
             seq_dts: list[datetime] = []
-            for dt, blk, _o in entries:
-                m = _SCREENSHOT_RE.search(blk[0])
-                if m and range_start <= int(m.group(2)) <= range_end:
+            candidates = []
+            for entry in entries:
+                dt, block, _ = entry
+                m = _SCREENSHOT_RE.search(block[0])
+                if m:
+                    if not range_start <= int(m.group(2)) <= range_end:
+                        continue
                     seq_dts.append(dt)
+                candidates.append(entry)
             if seq_dts:
                 start_dt = seq_dts[0] - timedelta(seconds=1)
                 end_dt = seq_dts[-1] + timedelta(seconds=1)
-                in_window = [(dt, blk, o) for dt, blk, o in entries if start_dt <= dt <= end_dt]
+                in_window = [entry for entry in candidates if start_dt <= entry[0] <= end_dt]
             else:
                 start_dt, end_dt = entries[0][0], entries[-1][0]
                 in_window = []
