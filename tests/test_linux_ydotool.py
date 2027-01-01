@@ -120,3 +120,32 @@ def test_ydotool_mousemove_arguments_parse_to_two_values(monkeypatch: pytest.Mon
     wheel = [_ydotool_mousemove_values(argv) for argv in moves if "-w" in argv]
     # Model dy > 0 scrolls down (negative REL_WHEEL); dx > 0 scrolls right (positive REL_HWHEEL).
     assert wheel == [[0, -3], [0, 2], [4, 0]]
+
+
+@pytest.mark.parametrize(
+    ("coord_space", "line", "x_span", "y_span"),
+    [
+        ("pixel", "ellipse 50 50 25 2 90", (48, 52), (25, 75)),  # centre
+        ("pixel", "ellipse 96 50 25 2 90", (94, 98), (25, 75)),  # near the right edge
+        ("pixel", "ellipse 50 96 2 25 90", (25, 75), (94, 98)),  # near the bottom edge
+        ("pixel", "ellipse 90 50 25 10", (65, 99), (40, 60)),  # really leaves the screen
+        ("pixel", "circle 96 50 20", (76, 99), (30, 70)),
+        ("normalized", "ellipse 960 500 250 20 90", (94, 98), (25, 75)),
+    ],
+)
+def test_linux_shape_radii_are_not_clamped_before_rotation(
+    coord_space: str, line: str, x_span: tuple[int, int], y_span: tuple[int, int]
+) -> None:
+    # A 101px screen makes the normalized 0..1000 scale exactly 10:1.
+    size = 101 if coord_space == "normalized" else 100
+    ex = linux_executor.LinuxExecutor(coord_space=coord_space, bounds_provider=lambda: (0, 0, size, size))
+    ops: list[tuple[str, int, int]] = []
+    ex._pointer_sync = ops.extend  # type: ignore[method-assign]
+
+    res = asyncio.run(ex.execute(parse_action_line(line), None))  # type: ignore[arg-type]
+
+    assert res.ok, res.error
+    xs = [x for kind, x, _ in ops if kind.startswith("move")]
+    ys = [y for kind, _, y in ops if kind.startswith("move")]
+    assert (min(xs), max(xs)) == x_span
+    assert (min(ys), max(ys)) == y_span

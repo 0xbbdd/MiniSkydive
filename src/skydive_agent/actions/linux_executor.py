@@ -843,7 +843,7 @@ class LinuxExecutor:
             return bool(shutil.which("ydotool")) and _ydotool_socket_available()
         return bool(shutil.which(name))
 
-    def _map_xy(self, x: float, y: float, frame: ScreenFrame | None) -> tuple[int, int]:
+    def _display_bounds(self, frame: ScreenFrame | None) -> tuple[int, int, int, int]:
         if frame is not None and frame.display_bounds is not None:
             bounds = frame.display_bounds
         elif self._custom_bounds_provider:
@@ -851,13 +851,31 @@ class LinuxExecutor:
         else:
             mon = resolve_linux_display(self.display_target)
             bounds = (int(mon["left"]), int(mon["top"]), max(1, int(mon["width"])), max(1, int(mon["height"])))
+        return bounds
+
+    def _map_xy(self, x: float, y: float, frame: ScreenFrame | None) -> tuple[int, int]:
         return coords_to_linux_screen(
             x,
             y,
             frame=frame,
-            bounds=bounds,
+            bounds=self._display_bounds(frame),
             coord_space=self.coord_space,
         )
+
+    def _radius_scale(self, frame: ScreenFrame | None) -> tuple[float, float]:
+        """Screen pixels per input unit, unclamped (same scale as `coords_to_linux_screen`)."""
+        _, _, sw, sh = self._display_bounds(frame)
+        sw, sh = max(1, int(sw)), max(1, int(sh))
+        if self.coord_space != "pixel":
+            return (sw - 1) / 1000.0, (sh - 1) / 1000.0
+        if frame is not None and frame.width > 0 and frame.height > 0:
+            return sw / frame.width, sh / frame.height
+        return 1.0, 1.0
+
+    def _clamp_to_screen(self, pts: list[tuple[int, int]], frame: ScreenFrame | None) -> list[tuple[int, int]]:
+        ox, oy, sw, sh = self._display_bounds(frame)
+        right, bottom = ox + max(1, int(sw)) - 1, oy + max(1, int(sh)) - 1
+        return [(max(ox, min(right, x)), max(oy, min(bottom, y))) for x, y in pts]
 
     @staticmethod
     def _btn_num(btn_name: str) -> int:
@@ -1138,8 +1156,8 @@ class LinuxExecutor:
                     curve = _catmull_rom_points([(float(px), float(py)) for px, py in raw_pts], samples_per_seg=8)
                 elif v == "circle":
                     cx, cy = self._map_xy(a["cx"], a["cy"], frame)
-                    rx_pt, _ = self._map_xy(float(a["cx"]) + float(a["r"]), a["cy"], frame)
-                    r = max(2.0, abs(float(rx_pt - cx)))
+                    sx, _ = self._radius_scale(frame)
+                    r = max(2.0, abs(float(a["r"]) * sx))
                     segs = max(20, min(64, int(a.get("segments", 36))))
                     curve = [
                         (int(round(cx + r * math.cos(2 * math.pi * i / segs))), int(round(cy + r * math.sin(2 * math.pi * i / segs))))
@@ -1147,9 +1165,8 @@ class LinuxExecutor:
                     ]
                 else:
                     cx, cy = self._map_xy(a["cx"], a["cy"], frame)
-                    rx_pt, _ = self._map_xy(float(a["cx"]) + float(a["rx"]), a["cy"], frame)
-                    _, ry_pt = self._map_xy(a["cx"], float(a["cy"]) + float(a["ry"]), frame)
-                    rx, ry = max(2.0, abs(float(rx_pt - cx))), max(2.0, abs(float(ry_pt - cy)))
+                    sx, sy = self._radius_scale(frame)
+                    rx, ry = max(2.0, abs(float(a["rx"]) * sx)), max(2.0, abs(float(a["ry"]) * sy))
                     rad = math.radians(float(a.get("angle", 0.0)))
                     ca, sa = math.cos(rad), math.sin(rad)
                     segs = max(20, min(64, int(a.get("segments", 36))))
@@ -1158,6 +1175,8 @@ class LinuxExecutor:
                         th = 2 * math.pi * i / segs
                         lx, ly = rx * math.cos(th), ry * math.sin(th)
                         curve.append((int(round(cx + lx * ca - ly * sa)), int(round(cy + lx * sa + ly * ca))))
+                if v != "stroke":
+                    curve = self._clamp_to_screen(curve, frame)
                 if len(curve) >= 2:
                     ops = [("move", curve[0][0], curve[0][1]), ("down", 1, 0)]
                     for pt in curve[1:]:
