@@ -42,6 +42,21 @@ def test_package_windows_sh_preflights_toolchain():
     assert ".venv/bin/python" in preflight
 
 
+def test_start_windows_bat_waits_for_brain_and_reuses_running_instance():
+    bat = _text("windows/start_windows.bat")
+    # No fixed sleep: poll /health like the Go launcher and linux/start_linux.sh.
+    assert "timeout /t 2" not in bat
+    assert "windows\\brain_health.py --port %PORT_BRAIN%" in bat
+    assert "--wait %SKYDIVE_STARTUP_TIMEOUT%" in bat
+    # A brain that never becomes ready must abort with the log tail, not launch
+    # the companion against a dead websocket.
+    assert "brain failed to start" in bat
+    assert "exit /b 1" in bat
+    # An already-running brain is reused; only a self-started one is owned.
+    assert "Reusing the MiniSkydive Brain already running" in bat
+    assert "--owns-backend" in bat
+
+
 def test_install_plugin_ps1_writes_bomless_utf8_json():
     ps1 = _text("plugin/install_plugin.ps1")
     assert "UTF8Encoding($false)" in ps1
