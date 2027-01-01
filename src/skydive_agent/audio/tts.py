@@ -25,7 +25,7 @@ from urllib.parse import urlparse
 
 import httpx
 
-from ..config import TTSConfig
+from ..config import TTSConfig, ensure_loopback_no_proxy
 
 _CODE_FENCE_RE = re.compile(r"```[\s\S]*?```")
 _INLINE_CODE_RE = re.compile(r"`([^`]+)`")
@@ -92,6 +92,8 @@ async def synthesize_http_speech(
     owns = http_client is None
     host = (urlparse(cfg.endpoint).hostname or "").lower()
     is_loopback = host in ("127.0.0.1", "localhost", "::1")
+    if owns and not is_loopback:
+        ensure_loopback_no_proxy()
     client = http_client or httpx.AsyncClient(
         timeout=httpx.Timeout(cfg.timeout_s, connect=5.0),
         trust_env=not is_loopback,
