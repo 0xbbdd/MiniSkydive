@@ -803,7 +803,7 @@ class HistoryStore:
     def read_tail(self, max_lines: int = 40) -> str:
         if not self.history_path.exists():
             return ""
-        lines = self.history_path.read_text(encoding="utf-8").splitlines()
+        lines = self.history_path.read_text(encoding="utf-8", errors="replace").splitlines()
         return "\n".join(_redact_text(line) for line in lines[-max_lines:])
 
     def _parse_entries_from_file(self, path: Path, owner_dir: Path) -> list[tuple[datetime, list[str], Path]]:
