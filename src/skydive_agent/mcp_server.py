@@ -262,8 +262,8 @@ class SkydiveMCPServer:
                 if not lines:
                     return {"content": [{"type": "text", "text": "No commands provided."}], "isError": True}
 
-                parsed = [c for ln in lines if (c := parse_action_line(ln)) is not None]
-                if not parsed:
+                parsed = [(ln, parse_action_line(ln)) for ln in lines if not ln.lstrip().startswith("#")]
+                if not any(cmd is not None for _, cmd in parsed):
                     return {
                         "content": [{"type": "text", "text": f"Could not parse any valid command from: {lines!r}"}],
                         "isError": True,
@@ -279,7 +279,11 @@ class SkydiveMCPServer:
 
                 results_summary: list[str] = []
                 all_ok = True
-                for cmd in parsed:
+                for line, cmd in parsed:
+                    if cmd is None:
+                        results_summary.append(f"{line} -> ERR(invalid command)")
+                        all_ok = False
+                        continue
                     res = await exe.execute(cmd, self._latest_frame)
                     if not res.ok:
                         all_ok = False
