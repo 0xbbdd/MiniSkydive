@@ -4,6 +4,7 @@ from __future__ import annotations
 # === test_llm_dual_mode.py ===
 import asyncio
 import json
+import os
 
 import httpx
 import pytest
@@ -269,6 +270,21 @@ from skydive_agent.audio.asr import (
     resolve_sensevoice_dir,
 )
 from skydive_agent.config import ASRConfig
+
+
+@pytest.mark.parametrize("client_cls,cfg_cls", [(UnifiedDualModeLLM, LLMConfig), (HttpFastASR, ASRConfig)])
+@pytest.mark.parametrize("key", ["NO_PROXY", "no_proxy"])
+def test_bracketed_ipv6_loopback_does_not_break_client_startup(monkeypatch, client_cls, cfg_cls, key):
+    # Either client can be constructed first. Use the real httpx proxy parser, without a network request.
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    monkeypatch.delenv("no_proxy", raising=False)
+    monkeypatch.setenv(key, "example.org, [::1],localhost,127.0.0.1,::1")
+    client = client_cls(cfg_cls())
+    try:
+        entries = os.environ[key].split(",")
+        assert sorted(entries) == sorted(["example.org", "::1", "localhost", "127.0.0.1"])
+    finally:
+        asyncio.run(client.aclose())
 
 
 class _StubLocalASR(LocalSenseVoiceASR):
