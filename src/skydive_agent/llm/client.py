@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -21,7 +20,7 @@ from urllib.parse import urlparse
 
 import httpx
 
-from ..config import LLMConfig, sanitize_api_token, sanitize_ascii_field
+from ..config import LLMConfig, ensure_loopback_no_proxy, sanitize_api_token, sanitize_ascii_field
 
 
 def _is_temperature_rejection(status_code: int, body: str) -> bool:
@@ -33,20 +32,6 @@ def _is_temperature_rejection(status_code: int, body: str) -> bool:
 
 def _valid_temperature(value: float | None) -> bool:
     return value is not None and value >= 0
-
-
-def _ensure_loopback_no_proxy() -> None:
-    """Prevent macOS system proxies (e.g. ClashX/Surge) from intercepting local 127.0.0.1/localhost LLM tunnels."""
-    for key in ("NO_PROXY", "no_proxy"):
-        cur = os.environ.get(key, "")
-        items = [x.strip() for x in cur.split(",") if x.strip()]
-        changed = False
-        for host in ("127.0.0.1", "localhost", "::1"):
-            if host not in items:
-                items.append(host)
-                changed = True
-        if changed:
-            os.environ[key] = ",".join(items)
 
 
 def _with_rescue_instruction(messages: list[dict[str, Any]], instruction: str) -> list[dict[str, Any]]:
@@ -99,8 +84,9 @@ class UnifiedDualModeLLM:
     ):
         self.cfg = cfg
         self.session_id: str = session_id or f"s_{uuid.uuid4().hex[:16]}"
-        _ensure_loopback_no_proxy()
         self._owns_client = http_client is None
+        if self._owns_client:
+            ensure_loopback_no_proxy()
         self._client = http_client or httpx.AsyncClient(
             timeout=httpx.Timeout(cfg.timeout_s, connect=10.0),
         )
@@ -240,13 +226,22 @@ class UnifiedDualModeLLM:
         except ValueError:
             return False
 
+    def _token_limit_key(self) -> str:
+        """OpenAI rejects max_tokens on newer models. Compatible servers may still require it."""
+        try:
+            if urlparse((self.cfg.base_url or "").strip()).hostname == "api.openai.com":
+                return "max_completion_tokens"
+        except ValueError:
+            pass
+        return "max_tokens"
+
     def build_fast_action_payload(self, messages: list[dict[str, Any]]) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "model": self.cfg.model,
             "messages": messages,
             "stream": True,
             "stream_options": {"include_usage": True},
-            "max_tokens": self.cfg.action_max_tokens,
+            self._token_limit_key(): self.cfg.action_max_tokens,
         }
         if self._is_kimi_endpoint():
             payload["reasoning_effort"] = self.cfg.fast_reasoning_effort
@@ -267,7 +262,7 @@ class UnifiedDualModeLLM:
             "model": self.cfg.model,
             "messages": messages,
             "stream": False,
-            "max_tokens": self.cfg.reflect_max_tokens,
+            self._token_limit_key(): self.cfg.reflect_max_tokens,
             "response_format": {"type": "json_object"},
         }
         if self._is_kimi_endpoint():
@@ -362,7 +357,14 @@ class UnifiedDualModeLLM:
                     continue
                 raise
 
+    async def verify_reflection(self, messages: list[dict[str, Any]]) -> LLMCallResult:
+        """One read-only verification. Never modify the shared configuration."""
+        return await self._reflect(messages, verifying=True)
+
     async def reflect_low_thinking(self, messages: list[dict[str, Any]]) -> LLMCallResult:
+        return await self._reflect(messages, verifying=False)
+
+    async def _reflect(self, messages: list[dict[str, Any]], *, verifying: bool) -> LLMCallResult:
         await self._ensure_dedup_probe()
         t0 = time.perf_counter()
         force_keys: set[str] | None = None
@@ -371,6 +373,14 @@ class UnifiedDualModeLLM:
         for attempt in range(3):
             wire_msgs, newly_sent = self._compress_images(messages, force_upload_keys=force_keys)
             payload = self.build_low_reflect_payload(wire_msgs)
+            if verifying and (self.cfg.reflect_reasoning_effort or "").strip().lower() not in ("none", "disabled"):
+                if self._is_deepseek_official():
+                    payload["reasoning_effort"] = "max"
+                elif (
+                    "deepseek" in self.cfg.model.lower() and self.cfg.dialect.lower() == "deepseek"
+                    and "chat_template_kwargs" in payload
+                ):
+                    payload["chat_template_kwargs"]["reasoning_effort"] = "max"
             try:
                 resp = await self._client.post(self._endpoint(), headers=self._headers(), json=payload)
             except (httpx.ConnectError, httpx.ConnectTimeout, httpx.RemoteProtocolError, httpx.ReadTimeout) as exc:
@@ -407,7 +417,7 @@ class UnifiedDualModeLLM:
         msg = choices[0].get("message") if choices else {}
         content = (msg.get("content") or "").strip() if isinstance(msg, dict) else ""
         reasoning = (msg.get("reasoning_content") or msg.get("reasoning") or "").strip() if isinstance(msg, dict) else ""
-        if not content:
+        if not content and not verifying:
             # Reasoning hit reflect_max_tokens inside <think>; rescue strict JSON immediately with thinking disabled.
             rescue_instruction = (
                 f"[Completed reasoning excerpt]\n{reasoning[-2000:]}\n\n"
@@ -418,7 +428,7 @@ class UnifiedDualModeLLM:
             rescue_payload = self.build_fast_action_payload(rescue_msgs)
             rescue_payload["stream"] = False
             rescue_payload.pop("stream_options", None)
-            rescue_payload["max_tokens"] = 512
+            rescue_payload[self._token_limit_key()] = 512
             rescue_payload["response_format"] = {"type": "json_object"}
             r2 = await self._client.post(self._endpoint(), headers=self._headers(), json=rescue_payload)
             if r2.status_code < 400:
@@ -434,7 +444,7 @@ class UnifiedDualModeLLM:
         )
 
     async def prefill_cache(self, messages: list[dict[str, Any]]) -> float:
-        """Warm-up prefill request (max_tokens=1) to populate GPU KV cache after a window rollover.
+        """Warm-up prefill request (one output token) to populate GPU KV cache after a window rollover.
 
         For dual-template endpoints where `chat` and `thinking` templates use distinct prefix headers,
         warms BOTH the fast (`chat`) and slow (`thinking/low`) prefix trees so the next fast AND
@@ -458,13 +468,13 @@ class UnifiedDualModeLLM:
         fast_payload = self.build_fast_action_payload(req_msgs)
         fast_payload["stream"] = False
         fast_payload.pop("stream_options", None)
-        fast_payload["max_tokens"] = 1
+        fast_payload[self._token_limit_key()] = 1
 
         t0 = time.perf_counter()
         if self.cfg.dialect.lower() == "deepseek":
             slow_payload = self.build_low_reflect_payload(req_msgs)
             slow_payload.pop("response_format", None)
-            slow_payload["max_tokens"] = 1
+            slow_payload[self._token_limit_key()] = 1
             await asyncio.gather(_send(fast_payload), _send(slow_payload))
         else:
             await _send(fast_payload)

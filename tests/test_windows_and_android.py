@@ -598,6 +598,17 @@ class _FakeWin32Env:
                         return 0x8000
                 return 0
 
+            def GetAncestor(self, hwnd: int, flags: int) -> int:
+                assert flags == 2
+                return hwnd
+
+            def IsWindow(self, hwnd: int) -> bool:
+                return bool(hwnd)
+
+            def SetWindowPos(self, *args): return True
+            def SetWindowDisplayAffinity(self, *args): return True
+            def SetLayeredWindowAttributes(self, *args): return True
+
             def GetParent(self, hwnd: int) -> int:
                 return hwnd
 
@@ -819,7 +830,7 @@ class _RecordingTk:
             def pack_forget(self) -> None:
                 self.packed = False
 
-            def bind(self, seq: str, fn: Any) -> None:
+            def bind(self, seq: str, fn: Any, add=None) -> None:
                 self.bindings[seq] = fn
 
             def configure(self, **kw: Any) -> None:
@@ -893,6 +904,7 @@ class _RecordingTk:
                 self._v = v
 
         class TkRoot(Widget):
+            def winfo_id(self) -> int: return 100  # distinct from the overlay
             def after(self, _ms: int, _fn: Any) -> None:
                 pass
 

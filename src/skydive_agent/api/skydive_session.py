@@ -334,6 +334,15 @@ class _SkydiveWireExecutor:
             self._alt_executors[key] = ex
         return ex
 
+    def _display_changed(self, model_frame: ScreenFrame | None) -> bool:
+        current = self._session.latest_app_frame
+        if model_frame is None or current is None or self._session._resolved_target() == "android":
+            return False
+        # A new JPEG can arrive before its metadata. Never borrow the previous display for it.
+        if model_frame.display_id is not None and str(model_frame.display_id) != str(current.display_id):
+            return True
+        return model_frame.display_bounds is not None and model_frame.display_bounds != current.display_bounds
+
     async def execute(self, cmd: ActionCommand, frame: ScreenFrame | None) -> ActionResult:
         t0 = time.perf_counter()
         verb = cmd.verb.lower()
@@ -383,6 +392,8 @@ class _SkydiveWireExecutor:
 
         if verb in ("stroke", "circle", "ellipse", "mouse_down", "mouse_up"):
             is_android = self._session._resolved_target() == "android"
+            if verb != "mouse_up" and self._display_changed(frame):
+                return ActionResult(command=cmd, ok=False, error="display_mismatch")
             use_frame = frame if is_android else (self._session.latest_app_frame or frame)
             if verb in ("stroke", "circle", "ellipse") and not is_android:
                 pts, color, fw, fh = _build_ink_stroke(
@@ -446,6 +457,7 @@ class _SkydiveWireExecutor:
             return await self._local_executor().execute(cmd, frame)
 
         use_frame = self._session.latest_app_frame or frame
+        frame_seq = self._session.latest_app_seq
         wire_line, target = translate_command_to_skydive(
             cmd,
             use_frame,
@@ -455,6 +467,9 @@ class _SkydiveWireExecutor:
         )
         if wire_line is None:
             return ActionResult(command=cmd, ok=True, elapsed_ms=(time.perf_counter() - t0) * 1000.0)
+
+        if target is not None and self._display_changed(frame):
+            return ActionResult(command=cmd, ok=False, error="display_mismatch")
 
         cmd_id = self._session.next_cmd_id()
         await self._session.emit("computer.safety.started", cmd_id=cmd_id)
@@ -470,8 +485,8 @@ class _SkydiveWireExecutor:
         item: dict[str, Any] = {
             "cmd_id": cmd_id,
             "line": wire_line,
-            "seq": self._session.latest_app_seq,
-            "frame_seq": self._session.latest_app_seq,
+            "seq": frame_seq,
+            "frame_seq": frame_seq,
             "mode": self._session.mode,
         }
         if target is not None:
@@ -491,9 +506,12 @@ class _SkydiveWireExecutor:
                     nx=round(min(1.0, max(0.0, float(tx) / max(1.0, float(fw)))), 4),
                     ny=round(min(1.0, max(0.0, float(ty) / max(1.0, float(fh)))), 4),
                     verb=verb,
-                    display=self._session.display_id,
+                    display=target["display"],
                 )
 
+        # Safety/cursor events above can yield while the user switches screens.
+        if target is not None and self._display_changed(frame):
+            return ActionResult(command=cmd, ok=False, error="display_mismatch")
         t_dispatch = time.perf_counter()
         reply = await self._session.request_cmd(cmd_id, item, timeout=30.0)
         ack_ms = round((time.perf_counter() - t_dispatch) * 1000.0, 1)
@@ -509,6 +527,8 @@ class _SkydiveWireExecutor:
         local_fb_ms: float | None = None
 
         if not ok and err in ("no_frame_mapping", "accessibility_not_granted") and self._session.mode != "dry-run":
+            if target is not None and self._display_changed(frame):
+                return ActionResult(command=cmd, ok=False, error="display_mismatch")
             # App ScreenCaptureKit / Accessibility TCC not granted on ad-hoc bundle -> fall back seamlessly to local executor.
             print(f"[EXEC] App returned {err} for `{cmd.raw}`; falling back to local executor", flush=True)
             t_fb0 = time.perf_counter()
@@ -580,6 +600,9 @@ class SkydiveAppSession:
         self._asr_in_flight: int = 0
         self._utterance_gen: int = 0
         self._speech_cancel_gen: int = 0
+        self._input_seq = 0
+        self._accepted_input_seq = 0
+        self._input_lock = asyncio.Lock()
         self._early_dispatch_tasks: set[asyncio.Task[Any]] = set()
         self._partial_asr_task: asyncio.Task[Any] | None = None
         self._last_partial_text: str = ""
@@ -597,6 +620,7 @@ class SkydiveAppSession:
         self.latest_app_frame: ScreenFrame | None = None
         self.latest_app_seq: int = 0
         self._last_app_frame_at: float = 0.0
+        self._session_created: bool = False
         self.client_capabilities: set[str] = set()
         self._app_frames_by_seq: dict[int, ScreenFrame] = {}
         self._fresh_frame_futures: dict[str, asyncio.Future[ScreenFrame | None]] = {}
@@ -615,6 +639,7 @@ class SkydiveAppSession:
         self._esc_monitor: GlobalEscMonitor | None = None
         self._realtime: RealtimeSessionBridge | None = None
         self._tts_utterance_id: int = 0
+        self._tts_dispatched_utterance_id: int = 0
         self._tts_speaking_until: float = 0.0
         self._tts_client_speaking: bool = False
         self._tts_synth_task: asyncio.Task[Any] | None = None
@@ -649,6 +674,8 @@ class SkydiveAppSession:
             fresh_frame_provider=self._capture_fresh_frame,
         )
         self.runtime.on_event(self._on_runtime_event)
+        # Keep a soft-paused task paused while the user is still talking or their final transcript is pending.
+        self.runtime.soft_pause_hold = lambda: bool(self.runtime.vad.in_speech) or self._asr_in_flight > 0
 
     def _now(self) -> float:
         return round(time.monotonic() - self._t0, 6)
@@ -673,16 +700,19 @@ class SkydiveAppSession:
     def _is_tts_speaking(self) -> bool:
         return self._tts_client_speaking or (time.monotonic() < self._tts_speaking_until)
 
+    def _has_active_tts(self) -> bool:
+        return self._is_tts_speaking() or (self._tts_synth_task is not None and not self._tts_synth_task.done())
+
     async def interrupt_tts(self, reason: str = "barge_in") -> None:
-        had_task = self._tts_synth_task is not None and not self._tts_synth_task.done()
+        was_active = self._has_active_tts()
         if self._tts_synth_task is not None:
             self._tts_synth_task.cancel()
             self._tts_synth_task = None
-        was_speaking = self._is_tts_speaking() or had_task
         self._tts_speaking_until = 0.0
         self._tts_client_speaking = False
         self._tts_utterance_id += 1
-        if was_speaking:
+        self._tts_dispatched_utterance_id = self._tts_utterance_id
+        if was_active:
             await self.emit("tts.stop", reason=reason)
 
     async def maybe_speak_reply(self, text: str) -> None:
@@ -699,7 +729,23 @@ class SkydiveAppSession:
         self._tts_utterance_id += 1
         uid = self._tts_utterance_id
         est_dur = min(14.0, max(1.5, len(cleaned) * 0.22 / max(0.5, float(cfg_tts.rate or 1.0))))
-        self._tts_speaking_until = time.monotonic() + est_dur
+
+        async def _emit_speech(mode: str, **audio: str) -> None:
+            if uid != self._tts_utterance_id:
+                return
+            # Pending synthesis produces no echo. Start the estimate at playback dispatch.
+            self._tts_dispatched_utterance_id = uid
+            self._tts_client_speaking = False
+            self._tts_speaking_until = time.monotonic() + est_dur
+            await self.emit(
+                "tts.speak",
+                utterance_id=uid,
+                mode=mode,
+                text=cleaned,
+                rate=float(cfg_tts.rate),
+                voice=cfg_tts.voice,
+                **audio,
+            )
 
         if cfg_tts.mode.strip().lower() == "http":
             async def _run_http_tts() -> None:
@@ -709,41 +755,21 @@ class SkydiveAppSession:
                         return
                     import base64 as _b64
 
-                    await self.emit(
-                        "tts.speak",
-                        utterance_id=uid,
-                        mode="http",
-                        text=cleaned,
+                    await _emit_speech(
+                        "http",
                         audio_base64=_b64.b64encode(audio_bytes).decode("ascii"),
                         mime_type=mime,
-                        rate=float(cfg_tts.rate),
-                        voice=cfg_tts.voice,
                     )
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:
                     print(f"[TTS] HTTP synthesis failed ({exc}); falling back to native OS TTS", flush=True)
-                    if uid == self._tts_utterance_id:
-                        await self.emit(
-                            "tts.speak",
-                            utterance_id=uid,
-                            mode="native",
-                            text=cleaned,
-                            rate=float(cfg_tts.rate),
-                            voice=cfg_tts.voice,
-                        )
+                    await _emit_speech("native")
 
             self._tts_synth_task = asyncio.create_task(_run_http_tts())
             return
 
-        await self.emit(
-            "tts.speak",
-            utterance_id=uid,
-            mode="native",
-            text=cleaned,
-            rate=float(cfg_tts.rate),
-            voice=cfg_tts.voice,
-        )
+        await _emit_speech("native")
 
     def _ensure_realtime_bridge(self) -> RealtimeSessionBridge:
         if self._realtime is None:
@@ -801,6 +827,12 @@ class SkydiveAppSession:
             display_target=cfg_a.display_target,
         )
 
+    def _client_owns_linux_capture(self) -> bool:
+        """True when the connected native Linux companion owns screen capture."""
+        return self._resolved_target() == "linux" and (
+            not self._session_created or "fresh_frame" in self.client_capabilities
+        )
+
     def _provide_latest_frame(self, seq: int) -> ScreenFrame:
         max_edge = max(640, self.runtime.cfg.agent.watch_max_edge)
         quality = getattr(self.runtime.cfg.agent, "jpeg_quality", 48)
@@ -822,7 +854,11 @@ class SkydiveAppSession:
             (target == "android")
             or (target == "macos" and sys.platform == "darwin")
             or (target == "windows" and sys.platform == "win32")
-            or (target == "linux" and sys.platform.startswith("linux"))
+            or (
+                target == "linux"
+                and sys.platform.startswith("linux")
+                and not self._client_owns_linux_capture()
+            )
         )
         if can_local and not self.runtime.cfg.agent.dry_run:
             try:
@@ -1047,6 +1083,8 @@ class SkydiveAppSession:
                         self._consecutive_watch_noops = 0
                 if verb != "noop":
                     self._queue_progress("Action")
+            elif ev.type == "assistant.reply" and ev.data.get("source") == "verification":
+                await self.emit("say", text=ev.data["text"])
             elif ev.type == "reflection.started":
                 self._queue_progress("Planning")
             elif ev.type == "history.recalling":
@@ -1125,10 +1163,29 @@ class SkydiveAppSession:
         except Exception:
             pass
 
-    async def _start_task(self, text: str, *, source: str) -> None:
+    async def _start_task(
+        self, text: str, *, source: str, asr_seq: int | None = None, elapsed_ms: float | None = None,
+    ) -> None:
         goal = text.strip()
         if not goal:
             return
+        # Keep recognition concurrent. Only an accepted input can supersede earlier utterances.
+        if asr_seq is None:
+            self._input_seq += 1
+        seq = self._input_seq if asr_seq is None else asr_seq
+        async with self._input_lock:
+            if seq <= self._accepted_input_seq:
+                return
+            self._accepted_input_seq = seq
+            self._pending_asr_elapsed_ms = elapsed_ms
+            if asr_seq is not None:
+                cancel_gen = self._speech_cancel_gen
+                await self.emit("live.transcript", role="user", text=goal, final=True)
+                if cancel_gen != self._speech_cancel_gen:
+                    return
+            await self._start_accepted_task(goal, source=source)
+
+    async def _start_accepted_task(self, goal: str, *, source: str) -> None:
         await self.interrupt_tts("new_input")
         self._watch_paused_by_escape = False
         self._consecutive_watch_noops = 0
@@ -1146,8 +1203,6 @@ class SkydiveAppSession:
                     raise
             except Exception:
                 pass
-        if source != "voice":
-            self._pending_asr_elapsed_ms = None
         # Stop any previous active task/watch FIRST so its `task.stopped` closes the OLD task_id, not the new one!
         if not self.runtime.is_idle:
             await self.runtime.stop_current(reason="superseded_by_new_input")
@@ -1162,9 +1217,12 @@ class SkydiveAppSession:
         if (
             self.latest_app_frame is None
             and (
-                self._resolved_target() not in ("android",)
-                and sys.platform not in ("darwin", "win32")
-                and not sys.platform.startswith("linux")
+                (
+                    self._resolved_target() not in ("android",)
+                    and sys.platform not in ("darwin", "win32")
+                    and not sys.platform.startswith("linux")
+                )
+                or self._client_owns_linux_capture()
                 or self.runtime.cfg.agent.dry_run
             )
             and not match_instant_clear(goal)
@@ -1199,16 +1257,18 @@ class SkydiveAppSession:
         self.runtime.vad.reset()
         for task in self._asr_tasks | self._early_dispatch_tasks:
             task.cancel()
+        self.runtime.set_soft_pause(False)
 
     def _spawn_partial_asr_job(self, pcm16k: bytes, gen: int) -> None:
         if self._partial_asr_task is not None and not self._partial_asr_task.done():
             return
 
         cancel_gen = self._speech_cancel_gen
+        rate = self.runtime.cfg.vad.sample_rate
 
         async def _run_partial() -> None:
             try:
-                asr_ev = await self.runtime.asr.transcribe(pcm16k, 16000)
+                asr_ev = await self.runtime.asr.transcribe(pcm16k, rate)
                 if gen != self._utterance_gen or not self.runtime.vad.in_speech:
                     return
                 partial = asr_ev.text.strip()
@@ -1266,36 +1326,42 @@ class SkydiveAppSession:
 
     def _spawn_asr_job(self, pcm16k: bytes) -> None:
         self._asr_in_flight += 1
+        self._input_seq += 1
+        seq = self._input_seq
         cancel_gen = self._speech_cancel_gen
+        rate = self.runtime.cfg.vad.sample_rate
 
         async def _run() -> None:
             try:
-                asr_ev = await self.runtime.asr.transcribe(pcm16k, 16000)
-                if cancel_gen != self._speech_cancel_gen:
+                asr_ev = await self.runtime.asr.transcribe(pcm16k, rate)
+                if cancel_gen != self._speech_cancel_gen or seq <= self._accepted_input_seq:
                     return
                 transcript = asr_ev.text.strip()
                 print(f"[ASR] {asr_ev.elapsed_ms:.0f}ms -> {transcript!r}", flush=True)
                 if transcript and not _is_voice_filler(transcript):
-                    self._pending_asr_elapsed_ms = float(asr_ev.elapsed_ms)
-                    await self.emit("live.transcript", role="user", text=transcript, final=True)
-                    if cancel_gen == self._speech_cancel_gen:
-                        await self._start_task(transcript, source="voice")
+                    await self._start_task(
+                        transcript, source="voice", asr_seq=seq, elapsed_ms=float(asr_ev.elapsed_ms),
+                    )
                 else:
                     if transcript:
                         print(f"[ASR] Ignored filler noise: {transcript!r}", flush=True)
-                    self.runtime.set_soft_pause(False)
-                    await self.set_label("Listening" if self.live_on else "Idle")
+                    if not self.runtime.vad.in_speech and self._asr_in_flight <= 1:
+                        self.runtime.set_soft_pause(False)
+                        if self.runtime.is_idle:
+                            await self.set_label("Listening" if self.live_on else "Idle")
             except Exception as exc:
-                if cancel_gen != self._speech_cancel_gen:
+                if cancel_gen != self._speech_cancel_gen or seq < self._accepted_input_seq:
                     return
-                self.runtime.set_soft_pause(False)
+                if not self.runtime.vad.in_speech and self._asr_in_flight <= 1:
+                    self.runtime.set_soft_pause(False)
                 print(f"[ASR ERROR] {exc}", flush=True)
                 await self.emit(
                     "error",
                     code="audio",
                     message=f"Voice transcription unavailable: {str(exc)[:100]}",
                 )
-                await self.set_label("Listening" if self.live_on else "Idle")
+                if not self.runtime.vad.in_speech and self._asr_in_flight <= 1 and self.runtime.is_idle:
+                    await self.set_label("Listening" if self.live_on else "Idle")
 
         def done(task: asyncio.Task[Any]) -> None:
             self._asr_tasks.discard(task)
@@ -1428,6 +1494,7 @@ class SkydiveAppSession:
             return
 
         if etype == "session.create":
+            self._session_created = True
             modes = d.get("modes") or []
             displays = d.get("displays") or []
             self.modes = MODES.intersection(modes) | {"drive", "dry-run"}
@@ -1565,6 +1632,11 @@ class SkydiveAppSession:
 
         if etype == "client.state":
             self.client_state.update(d)
+            active = d.get("hardware_aec")
+            if active is True:
+                self.client_capabilities.add("hardware_aec")
+            elif active is False:
+                self.client_capabilities.discard("hardware_aec")
             if "drive_consent" in d:
                 self.drive_consent = d["drive_consent"] is True
                 if not self.drive_consent and self.mode == "drive":
@@ -1612,6 +1684,11 @@ class SkydiveAppSession:
 
         if etype == "tts.state":
             speaking = bool(d.get("speaking", False))
+            utterance_id = d.get("utterance_id")
+            if utterance_id is not None and (
+                type(utterance_id) is not int or utterance_id != self._tts_dispatched_utterance_id
+            ):
+                return
             self._tts_client_speaking = speaking
             if not speaking:
                 self._tts_speaking_until = 0.0
@@ -1650,26 +1727,7 @@ class SkydiveAppSession:
             return
 
         if etype == "computer.input.nack":
-            if self._tts_synth_task is not None and not self._tts_synth_task.done():
-                self._tts_synth_task.cancel()
-                await asyncio.gather(self._tts_synth_task, return_exceptions=True)
-            self._tts_synth_task = None
-            self._discard_pending_speech()
-            scope = str(d.get("scope", "user"))
-            await self.interrupt_tts(f"nack:{scope}")
-            self._watch_paused_by_escape = True
-            if self._realtime is not None:
-                await self._realtime.cancel_current(reason=f"nack:{scope}")
-            await self.runtime.stop_current(reason=f"nack:{scope}")
-            await self._close_active_tasks("stopped", outcome="cancelled", reason=f"nack:{scope}")
-            if scope == "escape":
-                if self.live_on:
-                    self.live_on = False
-                    self.runtime.vad.reset()
-                    await self.emit("live.state", on=False)
-                await self.set_label("Paused")
-            else:
-                await self.set_label("Listening" if self.live_on else "Idle")
+            await self.stop_from_client(str(d.get("scope", "user")))
             return
 
         if etype in ("task.activate", "task.dismiss", "task.finish"):
@@ -1684,6 +1742,27 @@ class SkydiveAppSession:
                 rec["state"] = "stopped" if etype == "task.dismiss" else "done"
                 await self.emit("task.updated", **rec)
             return
+
+    async def stop_from_client(self, scope: str = "user") -> None:
+        if self._tts_synth_task is not None and not self._tts_synth_task.done():
+            self._tts_synth_task.cancel()
+            await asyncio.gather(self._tts_synth_task, return_exceptions=True)
+        self._tts_synth_task = None
+        self._discard_pending_speech()
+        await self.interrupt_tts(f"nack:{scope}")
+        self._watch_paused_by_escape = True
+        if self._realtime is not None:
+            await self._realtime.cancel_current(reason=f"nack:{scope}")
+        await self.runtime.stop_current(reason=f"nack:{scope}")
+        await self._close_active_tasks("stopped", outcome="cancelled", reason=f"nack:{scope}")
+        if scope == "escape":
+            if self.live_on:
+                self.live_on = False
+                self.runtime.vad.reset()
+                await self.emit("live.state", on=False)
+            await self.set_label("Paused")
+        else:
+            await self.set_label("Listening" if self.live_on else "Idle")
 
     async def _maybe_trigger_screen_watch(
         self,
@@ -1809,6 +1888,12 @@ class SkydiveAppSession:
         rh = min(fh - ry, max(1, int(math.ceil((int(ys.max()) - int(ys.min()) + 1) * sy))))
         return small, [rx, ry, rw, rh], fw, fh, true_ratio
 
+    def _should_skip_local_watch(self) -> bool:
+        """Avoid opening a competing local capture session when a native Linux client owns streaming."""
+        if self._client_owns_linux_capture():
+            return True
+        return self._last_app_frame_at > 0 and (time.monotonic() - self._last_app_frame_at) < 2.2
+
     async def _local_screen_watch_loop(self) -> None:
         """Fallback macOS Quartz screen-change watcher when the Swift App's ScreenCaptureKit stream
         is inactive (e.g. ad-hoc rebuild TCC reset), keeping live video/screen narration 100% active.
@@ -1822,8 +1907,8 @@ class SkydiveAppSession:
             # Do not compete with slow-thinking frame recorder; only poll when idle or waiting in fast stream
             if not self.runtime.is_idle and not getattr(self.runtime, "_waiting_for_stream", False):
                 continue
-            # Sleep silently at 0% CPU whenever Swift ScreenCaptureKit is actively streaming frames
-            if self._last_app_frame_at > 0 and (time.monotonic() - self._last_app_frame_at) < 2.2:
+            # Sleep silently at 0% CPU whenever the App client owns or is actively streaming frames
+            if self._should_skip_local_watch():
                 self._local_watch_prev_gray = None
                 continue
             try:
@@ -1859,7 +1944,7 @@ class SkydiveAppSession:
 
     def _on_global_esc(self, is_double: bool) -> None:
         """Called on the asyncio loop when the global monitor detects Escape."""
-        busy = (not self.runtime.is_idle) or (self._asr_in_flight > 0) or self._is_tts_speaking()
+        busy = (not self.runtime.is_idle) or (self._asr_in_flight > 0) or self._has_active_tts()
         if not busy and not is_double:
             return
         print(f"[ESC] Physical {'double-' if is_double else ''}Esc detected -> stopping immediately", flush=True)

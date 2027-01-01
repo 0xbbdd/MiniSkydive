@@ -46,9 +46,11 @@ from skydive_agent.actions.windows_executor import (
 from skydive_agent.audio.tts import LocalDesktopTTSPlayer
 from skydive_agent.api.skydive_session import resample_pcm16
 from skydive_agent.audio.mic import enqueue_audio_chunk
+from skydive_agent.config import ensure_loopback_no_proxy as _ensure_loopback_no_proxy
 from skydive_agent.types import ActionCommand, ScreenFrame
 
 if __package__:
+    from . import ui_glass
     from .ui_components import RichWindowsUIMixin
     from .ui_i18n import resolve_language, tr
     from .ui_theme import is_rich_tk
@@ -56,6 +58,7 @@ else:
     _WIN_DIR = str(Path(__file__).resolve().parent)
     if _WIN_DIR not in sys.path:
         sys.path.insert(0, _WIN_DIR)
+    import ui_glass
     from ui_components import RichWindowsUIMixin
     from ui_i18n import resolve_language, tr
     from ui_theme import is_rich_tk
@@ -73,6 +76,15 @@ def _clean_ascii_field(raw: str) -> str:
 
 def _detect_dpi_scale(root: Any) -> float:
     """Detect active Windows monitor DPI scale factor (e.g. 1.0, 1.25, 1.5, 1.75, 2.0)."""
+    if sys.platform == "win32":
+        try:
+            hwnd = ui_glass.hwnd_of(root)
+            if hwnd:
+                dpi = ui_glass.user32().GetDpiForWindow(hwnd)
+                if dpi > 40:
+                    return max(1.0, min(3.0, dpi / 96.0))
+        except (AttributeError, OSError, TypeError):
+            pass
     try:
         fpix = getattr(root, "winfo_fpixels", None)
         if callable(fpix):
@@ -83,7 +95,7 @@ def _detect_dpi_scale(root: Any) -> float:
         pass
     if sys.platform == "win32":
         try:
-            get_dpi = getattr(ctypes.windll.user32, "GetDpiForSystem", None)  # type: ignore[attr-defined]
+            get_dpi = getattr(ui_glass.user32(), "GetDpiForSystem", None)
             if callable(get_dpi):
                 dpi = float(get_dpi())
                 if dpi > 40.0:
@@ -91,19 +103,6 @@ def _detect_dpi_scale(root: Any) -> float:
         except Exception:
             pass
     return 1.0
-
-
-def _ensure_loopback_no_proxy() -> None:
-    for key in ("NO_PROXY", "no_proxy"):
-        cur = os.environ.get(key, "")
-        items = [x.strip() for x in cur.split(",") if x.strip()]
-        changed = False
-        for host in ("127.0.0.1", "localhost", "::1"):
-            if host not in items:
-                items.append(host)
-                changed = True
-        if changed:
-            os.environ[key] = ",".join(items)
 
 
 def _win_settings_path() -> Path:
@@ -214,36 +213,23 @@ def _resolve_hex_color(name: str | None, default: str = "#FF685C") -> str:
     return INK_PALETTE.get(s.lower(), default)
 
 
-def _make_win32_click_through(hwnd: int) -> None:
-    """Apply `WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE` + colorkey + capture exclusion."""
-    if sys.platform != "win32" or not hwnd:
-        return
-    GWL_EXSTYLE = -20
-    WS_EX_LAYERED = 0x00080000
-    WS_EX_TRANSPARENT = 0x00000020
-    WS_EX_TOOLWINDOW = 0x00000080
-    WS_EX_NOACTIVATE = 0x08000000
-    LWA_COLORKEY = 0x00000001
-    WDA_EXCLUDEFROMCAPTURE = 0x00000011
-    user32 = ctypes.windll.user32  # type: ignore[attr-defined]
-    style = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
-    user32.SetWindowLongW(
-        hwnd,
-        GWL_EXSTYLE,
-        style | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-    )
-    # Reinforce BGR colorkey for TRANSPARENT_KEY="#010203" -> 0x00030201
-    if hasattr(user32, "SetLayeredWindowAttributes"):
-        try:
-            user32.SetLayeredWindowAttributes(hwnd, 0x00030201, 255, LWA_COLORKEY)
-        except Exception:
-            pass
-    # Exclude HUD ink & Virtual AI Cursor from screen capture on Win10 2004+ / Win11 so VLM never sees its own cursor badge
-    if hasattr(user32, "SetWindowDisplayAffinity"):
-        try:
-            user32.SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE)
-        except Exception:
-            pass
+def _make_win32_click_through(hwnd: int, bar_hwnd: int, *, color_key: bool = True) -> bool:
+    """Never change the interactive HWND. Verify before leaving a fullscreen window mapped."""
+    if sys.platform != "win32" or not hwnd or not bar_hwnd or hwnd == bar_hwnd:
+        return False
+    try:
+        user = ui_glass.user32()
+        # LAYERED | TRANSPARENT | TOOLWINDOW | NOACTIVATE
+        ui_glass.add_window_styles(hwnd, 0x00080000 | 0x20 | 0x80 | 0x08000000)
+        # FRAMECHANGED | NOMOVE | NOSIZE | NOACTIVATE | NOZORDER
+        if not user.SetWindowPos(hwnd, None, 0, 0, 0, 0, 0x37):
+            return False
+        if color_key and not user.SetLayeredWindowAttributes(hwnd, 0x00030201, 255, 1):
+            return False
+        user.SetWindowDisplayAffinity(hwnd, 0x11)
+        return user.GetWindowLongW(hwnd, -20) & 0x80020 == 0x80020
+    except (OSError, AttributeError, ctypes.ArgumentError):
+        return False
 
 
 class _XRectangle(ctypes.Structure):
@@ -416,9 +402,11 @@ def _apply_window_visual_polish(
         return
     if sys.platform == "win32":
         try:
-            user32 = getattr(ctypes.windll, "user32", None)
-            hwnd = (user32.GetParent(wid) if user32 and hasattr(user32, "GetParent") else 0) or wid
-            dwmapi = getattr(ctypes.windll, "dwmapi", None)
+            user32 = ui_glass.user32()
+            hwnd = ui_glass.hwnd_of(widget)
+            if not hwnd:
+                return
+            dwmapi = ui_glass._native("dwmapi")
             dwm_corner_applied = False
             if dwmapi is not None and hasattr(dwmapi, "DwmSetWindowAttribute"):
                 if dark_titlebar:
@@ -430,7 +418,7 @@ def _apply_window_visual_polish(
                     hr = dwmapi.DwmSetWindowAttribute(hwnd, 33, ctypes.byref(val_round), ctypes.sizeof(val_round))
                     dwm_corner_applied = hr == 0
             if rounded_capsule and not dwm_corner_applied:
-                gdi32 = getattr(ctypes.windll, "gdi32", None)
+                gdi32 = ui_glass._native("gdi32")
                 if gdi32 and user32 and hasattr(gdi32, "CreateRoundRectRgn") and hasattr(user32, "SetWindowRgn"):
                     rgn = gdi32.CreateRoundRectRgn(0, 0, int(width) + 1, int(height) + 1, int(radius * 2), int(radius * 2))
                     if rgn:
@@ -531,6 +519,7 @@ class MiniSkydiveWindowsClient(RichWindowsUIMixin):
         tk_module: Any = None,
         owns_backend: bool = False,
         virtual_cursor: bool = True,
+        safe_ui: bool = False,
     ) -> None:
         enable_windows_dpi_awareness()
         if tk_module is None:
@@ -539,12 +528,12 @@ class MiniSkydiveWindowsClient(RichWindowsUIMixin):
             self.tk = tk_mod
         else:
             self.tk = tk_module
+        self.safe_ui = safe_ui or os.environ.get("SKYDIVE_WIN_SAFE_UI") == "1"
         self._rich_ui = is_rich_tk(self.tk)
         self._save_settings_fn = _save_win_settings
         self._load_settings_fn = _load_saved_win_settings
         self._clean_ascii_fn = _clean_ascii_field
         self._opener_ref = _NO_PROXY_OPENER
-        self._set_click_through = _make_win32_click_through
         self.ws_url = ws_url
         self.max_edge = max_edge
         self.jpeg_quality = 58
@@ -566,6 +555,11 @@ class MiniSkydiveWindowsClient(RichWindowsUIMixin):
         self._live_state_event: asyncio.Event | None = None
         self.stop_flag = threading.Event()
 
+        if __package__:
+            from .microphones import Microphone
+        else:
+            from microphones import Microphone
+        self.microphone = Microphone(saved_init)
         self.live_on = True
         self.task_active = False
         self.status_label = "Connecting"
@@ -595,7 +589,9 @@ class MiniSkydiveWindowsClient(RichWindowsUIMixin):
         else:
             self._build_floating_bar()
             self._layout_floating_bar()
-        self._build_overlay_window()
+        self.overlay_win = self.canvas = None
+        if not self.safe_ui:
+            self._build_overlay_window()
 
         self._ink_items: list[tuple[list[int], float]] = []
         self._caption_expiry: float = 0.0
@@ -618,8 +614,11 @@ class MiniSkydiveWindowsClient(RichWindowsUIMixin):
         bar_h = max(self._sp(56), req_h + self._sp(8))
         bx = self.origin_x + max(16, (self.screen_w - bar_w) // 2)
         by = self.origin_y + max(32, self.screen_h - bar_h - self._sp(64))
-        self.root.geometry(f"{bar_w}x{bar_h}{int(bx):+d}{int(by):+d}")
+        self.root.geometry(f"{bar_w}x{bar_h}+{int(bx)}+{int(by)}")
         self.root.update_idletasks()
+        if self.safe_ui:
+            self.root.attributes("-alpha", 1.0)
+            return
         _apply_window_visual_polish(self.root, bar_w, bar_h, rounded_capsule=True, radius=self._sp(16))
         if callable(getattr(self.root, "after", None)):
             self.root.after(
@@ -793,13 +792,36 @@ class MiniSkydiveWindowsClient(RichWindowsUIMixin):
         prompt_lbl.bind("<Button-1>", lambda _e: getattr(self.entry, "focus_set", lambda: None)())
         keycap_lbl.bind("<Button-1>", lambda _e: self._on_submit_text())
 
+    def _set_click_through(self, hwnd: int) -> bool:
+        return _make_win32_click_through(hwnd, self._hwnd_of(self.root), color_key=False)
+
     def _refresh_overlay_platform_mask(self) -> None:
         ov = getattr(self, "overlay_win", None)
         if ov is None:
             return
         if sys.platform == "win32":
-            hwnd = ctypes.windll.user32.GetParent(ov.winfo_id()) or ov.winfo_id()  # type: ignore[attr-defined]
-            _make_win32_click_through(hwnd)
+            try:
+                hwnd = ui_glass.hwnd_of(ov)
+                bar = ui_glass.hwnd_of(self.root)
+                if not _make_win32_click_through(hwnd, bar):
+                    raise OSError("Overlay click-through could not be verified")
+                # Place behind the bar's full native glass stack (bar -> [ink] -> glass_surface).
+                # Tk treats negative offsets as distances from the far edge, so use absolute coords.
+                surface = getattr(self.root, "glass_surface", None)
+                s_hwnd = getattr(surface, "hwnd", None)
+                ink_hwnd = getattr(getattr(surface, "ink", None), "hwnd", None)
+                behind = (
+                    s_hwnd if isinstance(s_hwnd, int) and s_hwnd > 0
+                    else (ink_hwnd if isinstance(ink_hwnd, int) and ink_hwnd > 0 else bar)
+                )
+                if not ui_glass.user32().SetWindowPos(
+                    hwnd, behind, self.origin_x, self.origin_y, self.screen_w, self.screen_h, 0x10
+                ):
+                    raise OSError("Overlay placement failed")
+            except (OSError, AttributeError, ctypes.ArgumentError) as exc:
+                if hasattr(ov, "withdraw"):
+                    ov.withdraw()
+                print(f"[WIN-UI] Overlay disabled: {exc}", flush=True)
         elif ov.winfo_id():
             find_all = getattr(self.canvas, "find_all", None)
             bboxes: list[tuple[int, int, int, int]] = []
@@ -819,22 +841,33 @@ class MiniSkydiveWindowsClient(RichWindowsUIMixin):
         self.origin_x, self.origin_y, self.screen_w, self.screen_h = ox, oy, sw, sh
         ov = getattr(self, "overlay_win", None)
         if ov is not None:
-            ov.geometry(f"{sw}x{sh}{ox:+d}{oy:+d}")
+            self._set_overlay_geometry(ov)
             self.canvas.configure(width=sw, height=sh)
             self._refresh_overlay_platform_mask()
+
+    def _set_overlay_geometry(self, ov: Any) -> None:
+        size = f"{self.screen_w}x{self.screen_h}"
+        if sys.platform == "win32" and (self.origin_x < 0 or self.origin_y < 0):
+            ov.geometry(size)
+        else:
+            ov.geometry(f"{size}{self.origin_x:+d}{self.origin_y:+d}")
+
     def _build_overlay_window(self) -> None:
         tk = self.tk
         ov = tk.Toplevel(self.root)
         ov.overrideredirect(True)
         ov.attributes("-topmost", True)
-        ov.geometry(f"{self.screen_w}x{self.screen_h}{self.origin_x:+d}{self.origin_y:+d}")
+        self._set_overlay_geometry(ov)
         ov.configure(bg=TRANSPARENT_KEY)
         if sys.platform == "win32":
             ov.wm_attributes("-transparentcolor", TRANSPARENT_KEY)
         self.canvas = tk.Canvas(ov, width=self.screen_w, height=self.screen_h, bg=TRANSPARENT_KEY, highlightthickness=0)
         self.canvas.pack(fill="both", expand=True)
-        ov.update_idletasks()
         self.overlay_win = ov
+        if sys.platform == "win32":
+            ov.bind("<Map>", lambda event: self._refresh_overlay_platform_mask()
+                    if event.widget is ov else None, add="+")
+        ov.update_idletasks()
         self._refresh_overlay_platform_mask()
         if callable(getattr(self.root, "after", None)):
             self.root.after(80, self._refresh_overlay_platform_mask)
@@ -849,7 +882,7 @@ class MiniSkydiveWindowsClient(RichWindowsUIMixin):
             return
         nx = int(event.x_root - self._drag_origin[0])
         ny = int(event.y_root - self._drag_origin[1])
-        self.root.geometry(f"{nx:+d}{ny:+d}")
+        self.root.geometry(f"+{nx}+{ny}")
 
     def _post_net(self, kind: str, payload: Any) -> bool:
         loop, out_queue = self.net_loop, self.out_queue
@@ -1186,7 +1219,7 @@ class MiniSkydiveWindowsClient(RichWindowsUIMixin):
             dlg_h = min(max(360, self.screen_h - sp(40)), max(sp(460), req_h + sp(20)))
             dx = self.origin_x + max(20, (self.screen_w - dlg_w) // 2)
             dy = self.origin_y + max(20, (self.screen_h - dlg_h) // 2)
-            win.geometry(f"{dlg_w}x{dlg_h}{int(dx):+d}{int(dy):+d}")
+            win.geometry(f"{dlg_w}x{dlg_h}+{int(dx)}+{int(dy)}")
             _apply_window_visual_polish(win, dlg_w, dlg_h, rounded_capsule=False, dark_titlebar=True)
 
         # ------------------------------------------------------------------
@@ -1560,7 +1593,9 @@ class MiniSkydiveWindowsClient(RichWindowsUIMixin):
             _save_win_settings(persist_rec)
             ok, err_msg = self._push_settings_to_backend(payload, tgt_var.get())
             if ok:
-                self._sync_runtime_config_from_backend()
+                self.max_edge = cap_payload.get("max_edge", self.max_edge)
+                self.jpeg_quality = cap_payload.get("jpeg_quality", self.jpeg_quality)
+                threading.Thread(target=self._sync_runtime_config_from_backend, daemon=True).start()
                 if sel_asr_mode == "local" and sel_asr_prof != "sensevoice-small":
                     def _trigger_asr_download() -> None:
                         try:
@@ -1659,7 +1694,8 @@ class MiniSkydiveWindowsClient(RichWindowsUIMixin):
             win.lift()
 
     def clear_ink(self) -> None:
-        self.canvas.delete("all")
+        if self.canvas is not None:
+            self.canvas.delete("all")
         self._ink_items.clear()
         self._caption_ids.clear()
         self._caption_expiry = 0.0
@@ -1678,6 +1714,8 @@ class MiniSkydiveWindowsClient(RichWindowsUIMixin):
         self._cursor_expiry = 0.0
 
     def _move_virtual_cursor(self, px: int, py: int, verb: str = "move") -> None:
+        if self.safe_ui:
+            return
         if not self.virtual_cursor_enabled:
             return
         tx = float(max(0, min(self.screen_w - 1, int(px))))
@@ -1688,6 +1726,8 @@ class MiniSkydiveWindowsClient(RichWindowsUIMixin):
         self._render_virtual_cursor_step()
 
     def _render_virtual_cursor_step(self) -> None:
+        if self.safe_ui:
+            return
         if getattr(self, "_rich_ui", False):
             self._render_rich_cursor_step()
             return
@@ -1730,6 +1770,10 @@ class MiniSkydiveWindowsClient(RichWindowsUIMixin):
         self._ink_items.append((ids, self._cursor_expiry))
 
     def _show_caption(self, text: str, ttl_ms: int = 6500) -> None:
+        if self.safe_ui:
+            if self._rich_ui and text.strip():
+                self._show_reply_card(text)
+            return
         if getattr(self, "_rich_ui", False):
             self._show_rich_caption(text, ttl_ms)
             return
@@ -1777,6 +1821,8 @@ class MiniSkydiveWindowsClient(RichWindowsUIMixin):
         self._caption_expiry = time.monotonic() + max(2.0, min(20.0, ttl_ms / 1000.0))
 
     def _apply_ink(self, data: dict[str, Any]) -> None:
+        if self.safe_ui:
+            return
         shape = str(data.get("shape", "")).lower()
         if shape == "clear":
             self.clear_ink()
@@ -1837,6 +1883,8 @@ class MiniSkydiveWindowsClient(RichWindowsUIMixin):
         self._ink_items.append((ids, expiry))
 
     def _show_ripple(self, px: int, py: int) -> None:
+        if self.safe_ui:
+            return
         r = 18
         oid = self.canvas.create_oval(px - r, py - r, px + r, py + r, outline="#22D3EE", width=2)
         self._ink_items.append(([oid], time.monotonic() + 0.45))
@@ -1924,6 +1972,12 @@ class MiniSkydiveWindowsClient(RichWindowsUIMixin):
                 self._clear_rich_caption()
 
         if getattr(self, "_rich_ui", False):
+            mic = getattr(self, "microphone", None)
+            if mic:
+                state = (mic.muted, mic.busy, mic.status)
+                if state != getattr(self, "_last_mic_state", None):
+                    self._last_mic_state = state
+                    self._redraw_rich_bar()
             self._tick_rich_waveform()
             reply_win = getattr(self, "_reply_win", None)
             if reply_win is not None and now >= getattr(self, "_reply_expiry", 0.0):
@@ -2014,13 +2068,17 @@ class MiniSkydiveWindowsClient(RichWindowsUIMixin):
         """Apply `/v1/config` runtime settings (`virtual_cursor`, `capture.max_edge` / `capture.jpeg_quality`)."""
         http_base = self._http_base()
         try:
-            with _NO_PROXY_OPENER.open(f"{http_base}/v1/config", timeout=2.0) as r:
+            with _NO_PROXY_OPENER.open(f"{http_base}/v1/config", timeout=5.0) as r:
                 cfg = json.loads(r.read())
         except Exception as exc:
-            print(f"[WIN-CONFIG] config sync skipped: {exc}", flush=True)
+            now = time.monotonic()
+            if now >= getattr(self, "_next_sync_warning", 0):
+                self._next_sync_warning = now + 30
+                print(f"[WIN-CONFIG] config sync skipped: {exc}", flush=True)
             return
         if not isinstance(cfg, dict):
             return
+        self._next_sync_warning = 0
         if isinstance(cfg.get("virtual_cursor"), bool):
             self.virtual_cursor_enabled = bool(cfg["virtual_cursor"])
         tts_cfg = cfg.get("tts")
@@ -2213,37 +2271,30 @@ class MiniSkydiveWindowsClient(RichWindowsUIMixin):
                     async def mic_loop() -> None:
                         try:
                             import sounddevice as sd
-                        except ImportError:
+                        except (ImportError, OSError):
+                            self.microphone.status = "mic_retry"
                             return
                         loop = asyncio.get_running_loop()
                         aud_seq = 0
-                        # Probe compatible Windows WASAPI / DirectSound sample rates cleanly (24kHz -> device default -> 48k -> 44.1k -> 16k)
-                        candidate_rates: list[int] = [24000]
-                        try:
-                            dev_info = sd.query_devices(kind="input")
-                            if isinstance(dev_info, dict) and dev_info.get("default_samplerate"):
-                                dr = int(round(float(dev_info["default_samplerate"])))
-                                if dr > 0 and dr not in candidate_rates:
-                                    candidate_rates.append(dr)
-                        except Exception:
-                            pass
-                        for r_fallback in (48000, 44100, 16000):
-                            if r_fallback not in candidate_rates:
-                                candidate_rates.append(r_fallback)
-
+                        mic = self.microphone
                         warned_unavailable = False
                         while not self.stop_flag.is_set():
                             # Release OS microphone stream completely whenever Live is OFF / paused
-                            if not self.live_on:
+                            if not mic.enabled(self.live_on):
                                 assert self._live_state_event is not None
                                 self._live_state_event.clear()
-                                if not self.live_on and not self.stop_flag.is_set():
+                                if not mic.enabled(self.live_on) and not self.stop_flag.is_set():
                                     try:
                                         await asyncio.wait_for(self._live_state_event.wait(), timeout=0.5)
                                     except TimeoutError:
                                         pass
                                 continue
 
+                            generation = mic.generation
+                            try:
+                                index, candidate_rates = await asyncio.to_thread(mic.route, sd)
+                            except Exception:
+                                index, candidate_rates = None, []
                             audio_q: asyncio.Queue[bytes] = asyncio.Queue(maxsize=48)
 
                             def cb(indata: Any, _frames: int, _time_info: Any, _status: Any) -> None:
@@ -2255,22 +2306,26 @@ class MiniSkydiveWindowsClient(RichWindowsUIMixin):
                                         pass
 
                             opened_rate: int | None = None
-                            last_exc: Exception | None = None
                             for rate_try in candidate_rates:
-                                if not self.live_on or self.stop_flag.is_set():
+                                if not mic.current(self.live_on, generation) or self.stop_flag.is_set():
                                     break
                                 try:
-                                    blk = max(256, int(round(rate_try * 0.04)))
-                                    with sd.RawInputStream(samplerate=rate_try, blocksize=blk, channels=1, dtype="int16", callback=cb):
+                                    with mic.stream(sd, index, rate_try, cb, generation) as stream:
+                                        mic.status = ""
+                                        last_audio = time.monotonic()
                                         opened_rate = rate_try
                                         warned_unavailable = False
-                                        while self.live_on and not self.stop_flag.is_set():
+                                        while mic.current(self.live_on, generation) and not self.stop_flag.is_set():
                                             try:
                                                 pcm = await asyncio.wait_for(audio_q.get(), timeout=0.12)
                                             except TimeoutError:
+                                                if not getattr(stream, "active", True) or time.monotonic() - last_audio > 2:
+                                                    raise OSError("Input disconnected")
                                                 continue
-                                            if not self.live_on:
+                                            if not mic.current(self.live_on, generation):
                                                 break
+                                            last_audio = time.monotonic()
+                                            mic.peak = mic.level(pcm)
                                             if opened_rate != 24000:
                                                 pcm = resample_pcm16(pcm, opened_rate, 24000)
                                             aud_seq += 1
@@ -2279,12 +2334,15 @@ class MiniSkydiveWindowsClient(RichWindowsUIMixin):
                                     break
                                 except asyncio.CancelledError:
                                     raise
-                                except Exception as exc:
-                                    last_exc = exc
-                            if opened_rate is None and self.live_on and not self.stop_flag.is_set():
+                                except Exception:
+                                    if opened_rate is not None:
+                                        opened_rate = None
+                                        break
+                            if opened_rate is None and mic.current(self.live_on, generation) and not self.stop_flag.is_set():
+                                mic.retry()
                                 if not warned_unavailable:
                                     warned_unavailable = True
-                                    print(f"[WIN-AUDIO] Microphone stream unavailable: {last_exc}", flush=True)
+                                    print("[WIN-AUDIO] Microphone stream unavailable", flush=True)
                                     self.ui_queue.put(("say", tr(resolve_language(self.ui_language_pref), "msg_mic_unavailable")))
                                 await asyncio.sleep(2.0)
 
@@ -2516,6 +2574,7 @@ def _load_tk_or_fallback(http_console_url: str) -> Any:
 
 
 def main() -> None:
+    enable_windows_dpi_awareness()
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             try:
@@ -2525,6 +2584,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description="MiniSkydive Native Windows Companion")
     ap.add_argument("--url", default="ws://127.0.0.1:8790/v1/session")
     ap.add_argument("--max-edge", type=int, default=1280)
+    ap.add_argument("--safe-ui", action="store_true", help="Use an opaque bar and disable glass and overlays")
     ap.add_argument("--owns-backend", action="store_true", help="Shut down launcher-spawned local backend on Quit if no other sessions are active")
     args = ap.parse_args()
     http_console = args.url.replace("wss://", "https://").replace("ws://", "http://").split("/v1/")[0] + "/console"
@@ -2534,6 +2594,7 @@ def main() -> None:
         max_edge=args.max_edge,
         tk_module=tk_mod,
         owns_backend=bool(args.owns_backend),
+        safe_ui=args.safe_ui,
     ).run()
 
 

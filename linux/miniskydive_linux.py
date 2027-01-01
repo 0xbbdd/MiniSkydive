@@ -44,6 +44,7 @@ from skydive_agent.actions.parser import parse_action_line
 from skydive_agent.audio.tts import LocalDesktopTTSPlayer
 from skydive_agent.api.skydive_session import resample_pcm16
 from skydive_agent.audio.mic import enqueue_audio_chunk
+from skydive_agent.config import ensure_loopback_no_proxy as _ensure_loopback_no_proxy
 from skydive_agent.types import ScreenFrame
 
 MEDIA_HEADER = struct.Struct(">BdI")
@@ -75,19 +76,6 @@ def _detect_dpi_scale(root: Any) -> float:
     except Exception:
         pass
     return 1.0
-
-
-def _ensure_loopback_no_proxy() -> None:
-    for key in ("NO_PROXY", "no_proxy"):
-        cur = os.environ.get(key, "")
-        items = [x.strip() for x in cur.split(",") if x.strip()]
-        changed = False
-        for host in ("127.0.0.1", "localhost", "::1"):
-            if host not in items:
-                items.append(host)
-                changed = True
-        if changed:
-            os.environ[key] = ",".join(items)
 
 
 def _linux_settings_path() -> Path:

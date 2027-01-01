@@ -165,6 +165,29 @@ def keys_to_evdev_keycodes(norm_keys: list[str]) -> list[int] | None:
     return codes
 
 
+def _linux_ime_active() -> bool:
+    """Return True when a composing Linux IME (Fcitx5/Fcitx/IBus) is active and may intercept ASCII typing."""
+    if not sys.platform.startswith("linux"):
+        return False
+    for tool in ("fcitx5-remote", "fcitx-remote"):
+        if shutil.which(tool):
+            try:
+                res = subprocess.run([tool], capture_output=True, text=True, timeout=0.3)
+                if res.returncode == 0:
+                    return res.stdout.strip() == "2"
+            except Exception:
+                pass
+    if shutil.which("ibus"):
+        try:
+            res = subprocess.run(["ibus", "engine"], capture_output=True, text=True, timeout=0.3)
+            eng = res.stdout.strip().lower()
+            if res.returncode == 0 and eng and not eng.startswith("xkb:"):
+                return True
+        except Exception:
+            pass
+    return False
+
+
 def _ydotool_socket_available(env: dict[str, str] | None = None) -> bool:
     """Return True only when a live `ydotoold` Unix socket exists."""
     e = env if env is not None else os.environ
@@ -933,6 +956,9 @@ class LinuxExecutor:
             "No Linux pointer backend available (install `xdotool` on X11, or run `ydotoold` + `ydotool` on Wayland)"
         )
 
+    def _ime_active(self) -> bool:
+        return self._runner is None and _linux_ime_active()
+
     def _type_text_sync(self, text: str) -> None:
         if not text:
             return
@@ -945,8 +971,8 @@ class LinuxExecutor:
                 return
 
         if not is_wayland and self._has_tool("xdotool"):
-            # For CJK / Unicode text, clipboard paste via xclip/xsel is both faster and avoids X11 keymap drop
-            if has_non_ascii and self._has_tool("xclip"):
+            # For CJK / Unicode text (or when a composing IME is active), clipboard paste avoids preedit hijack
+            if (has_non_ascii or self._ime_active()) and self._has_tool("xclip"):
                 c_res = self._run_cmd(["xclip", "-selection", "clipboard"], stdin_bytes=text.encode("utf-8"))
                 if c_res.returncode == 0:
                     p_res = self._run_cmd(["xdotool", "key", "--clearmodifiers", "ctrl+v"])
@@ -972,7 +998,7 @@ class LinuxExecutor:
         if not is_wayland and sys.platform.startswith("linux") and os.environ.get("DISPLAY"):
             if self._xtest is None:
                 self._xtest = _XTestFallback()
-            if has_non_ascii and self._has_tool("xclip"):
+            if (has_non_ascii or self._ime_active()) and self._has_tool("xclip"):
                 c_res = self._run_cmd(["xclip", "-selection", "clipboard"], stdin_bytes=text.encode("utf-8"))
                 if c_res.returncode == 0:
                     self._xtest.press_keys(["ctrl", "v"])

@@ -78,27 +78,54 @@ def test_auto_selection_skips_offline_devices_and_reuses_ready_dimensions(adb):
     size.assert_not_called()
 
 
-@pytest.mark.parametrize(("serial", "env"), [("A", ""), ("", "A")])
-def test_device_api_ignores_stale_dimensions_for_offline_target(adb, monkeypatch, tmp_path, serial, env):
-    devices, size = adb
-    monkeypatch.setenv("ANDROID_SERIAL", env)
-    monkeypatch.setattr("skydive_agent.api.server.list_android_devices", lambda *_: devices)
-    android._DEVICE_DIMENSIONS["A"] = (720, 1600)
+@pytest.fixture
+def device_scan(adb, monkeypatch):
+    scan = Mock(return_value=adb[0])
+    monkeypatch.setattr("skydive_agent.api.server.list_android_devices", scan)
+    monkeypatch.setattr(android, "list_android_devices", scan)
+    return scan
+
+
+def device_client(tmp_path, target, serial=""):
     cfg = AppConfig(vad=VADConfig(backend="energy"))
-    cfg.agent.device_target = "android"
+    cfg.agent.device_target = target
     cfg.agent.adb_serial = serial
     cfg.context.runs_dir = str(tmp_path)
     cfg.context.persistent_desktop_memory = False
     cfg.context.restore_recent_memory = False
     history = HistoryStore(tmp_path, session_id="phone")
     runtime = SkyDiveRuntime(cfg, llm=object(), asr=MockASR(), history=history)
+    return TestClient(create_app(runtime=runtime))
 
-    with TestClient(create_app(runtime=runtime)) as client:
+
+@pytest.mark.parametrize(("serial", "env"), [("A", ""), ("", "A")])
+def test_device_api_ignores_stale_dimensions_for_offline_target(adb, device_scan, monkeypatch, tmp_path, serial, env):
+    devices, size = adb
+    monkeypatch.setenv("ANDROID_SERIAL", env)
+    android._DEVICE_DIMENSIONS["A"] = (720, 1600)
+    with device_client(tmp_path, "android", serial) as client:
         response = client.get("/v1/device")
 
     assert response.status_code == 200
     perms = response.json()["permissions"]
+    device_scan.assert_called_once()
+    assert response.json()["adb_devices"] == perms["devices"] == devices
     assert perms["serial"] == "A"
     assert perms["screen_recording"] is perms["accessibility"] is False
     assert perms["logical_width"] is perms["logical_height"] is None
     size.assert_not_called()
+
+
+def test_device_api_scans_on_demand_on_desktop_and_once_on_switch(adb, device_scan, monkeypatch, tmp_path):
+    devices, _ = adb
+    monkeypatch.setattr("skydive_agent.actions.windows_executor.check_windows_permissions", lambda: {})
+
+    with device_client(tmp_path, "windows") as client:
+        assert client.get("/v1/device").json()["adb_devices"] == []
+        device_scan.assert_not_called()
+        assert client.get("/v1/device?scan_adb=1").json()["adb_devices"] == devices
+        device_scan.assert_called_once()
+        device_scan.reset_mock()
+        result = client.post("/v1/device", json={"device_target": "phone"}).json()
+        device_scan.assert_called_once()
+        assert result["adb_devices"] == result["permissions"]["devices"] == devices

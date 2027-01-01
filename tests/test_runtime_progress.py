@@ -51,6 +51,29 @@ def test_progress_coalesces_without_blocking_other_runtime_observers(tmp_path):
     asyncio.run(check())
 
 
+def test_verification_reply_survives_progress_coalescing(tmp_path):
+    async def check():
+        ws = SlowSocket()
+        session = make_session(tmp_path, ws)
+        async with asyncio.timeout(3):
+            await session.runtime._emit("action.emit", verb="click")
+            await ws.sending.wait()
+            await session.runtime._emit("reflection.started")
+            await session.runtime._emit("history.recalling")
+            await session.runtime._emit("assistant.reply", source="fast", text="Already spoken")
+            ws.release.set()
+            await session.runtime._emit("assistant.reply", source="verification", text="Please confirm")
+            await session._progress_task
+
+        assert [(msg["type"], msg["data"]) for msg in ws.sent] == [
+            ("computer.label.updated", {"label": "Working", "detail": "Action"}),
+            ("say", {"text": "Please confirm"}),
+            ("computer.label.updated", {"label": "Working", "detail": "Search"}),
+        ]
+
+    asyncio.run(check())
+
+
 @pytest.mark.parametrize("kind", ["task.completed", "task.stopped", "error"])
 def test_terminal_events_keep_order_and_supersede_pending_progress(tmp_path, kind):
     async def check():
@@ -107,6 +130,7 @@ def test_disconnect_cancels_blocked_progress_sender(tmp_path):
         async with asyncio.timeout(3):
             await session.runtime._emit("reflection.started")
             await session.run()
+        await session.runtime._emit("assistant.reply", source="verification", text="Too late")
         await session.runtime._emit("reflection.started")
         assert not ws.sent
         assert not session._send_lock.locked()

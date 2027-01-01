@@ -25,7 +25,7 @@ from urllib.parse import urlparse
 
 import httpx
 
-from ..config import TTSConfig
+from ..config import TTSConfig, ensure_loopback_no_proxy
 
 _CODE_FENCE_RE = re.compile(r"```[\s\S]*?```")
 _INLINE_CODE_RE = re.compile(r"`([^`]+)`")
@@ -57,7 +57,10 @@ def clean_tts_text(raw: str, *, max_chars: int = 420) -> str:
     s = s.replace("**", "").replace("__", "").replace("#", " ")
     s = _MULTI_SPACE_RE.sub(" ", s).strip()
     if len(s) > max_chars:
-        s = s[:max_chars].rsplit(" ", 1)[0] if " " in s[:max_chars] else s[:max_chars]
+        # Prefer a nearby word boundary without dropping a whole unspaced passage.
+        lookback = min(32, max_chars // 2)
+        space = s.rfind(" ", max_chars - lookback, max_chars + 1)
+        s = s[:space if space >= 0 else max_chars]
     return s
 
 
@@ -89,6 +92,8 @@ async def synthesize_http_speech(
     owns = http_client is None
     host = (urlparse(cfg.endpoint).hostname or "").lower()
     is_loopback = host in ("127.0.0.1", "localhost", "::1")
+    if owns and not is_loopback:
+        ensure_loopback_no_proxy()
     client = http_client or httpx.AsyncClient(
         timeout=httpx.Timeout(cfg.timeout_s, connect=5.0),
         trust_env=not is_loopback,

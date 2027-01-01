@@ -204,8 +204,7 @@ def test_reconnect_ends_stale_tasks_and_keeps_sessions_apart():
     assert miniskydive_win._session_task_id({"task_id": ""}) is None
 
 
-@pytest.mark.parametrize("enabled,toggle", [(True, False), (False, False), (None, False), (False, True)])
-def test_rich_settings_sync_keeps_tts_boolean_and_ui_queue_alive(enabled, toggle):
+def _rich_settings_client(config):
     import io
     import json
     import queue
@@ -220,17 +219,24 @@ def test_rich_settings_sync_keeps_tts_boolean_and_ui_queue_alive(enabled, toggle
     client._load_settings_fn = lambda: {}
     client._http_base = lambda: "http://test.invalid"
     client._opener_ref = Mock()
-    config = {"tts": {} if enabled is None else {"enabled": enabled},
-              "capture": {"max_edge": 1536}, "display_target": "2"}
     client._opener_ref.open.side_effect = [
         io.BytesIO(json.dumps(config).encode()), io.BytesIO(b'{"configured_target":"android"}')]
     client.max_edge, client.jpeg_quality = 1280, 58
-    client.tts_enabled = False if toggle else not enabled
+    client.tts_enabled = False
     client._refresh_form, client._apply_status_badge = Mock(), Mock()
     client._tick_rich_waveform, client._refresh_overlay_platform_mask = Mock(), Mock()
     client._ink_items, client._caption_ids, client._cursor_item_ids = [], [], []
     client.stop_flag = threading.Event()
     client.ui_queue, client.out_queue = queue.Queue(), None
+    return client
+
+
+@pytest.mark.parametrize("enabled,toggle", [(True, False), (False, False), (None, False), (False, True)])
+def test_rich_settings_sync_keeps_tts_boolean_and_ui_queue_alive(enabled, toggle):
+    config = {"tts": {} if enabled is None else {"enabled": enabled},
+              "capture": {"max_edge": 1536}, "display_target": "2"}
+    client = _rich_settings_client(config)
+    client.tts_enabled = False if toggle else not enabled
 
     client._start_form()
     callback = client.ui_queue.get(timeout=2)
@@ -247,6 +253,37 @@ def test_rich_settings_sync_keeps_tts_boolean_and_ui_queue_alive(enabled, toggle
     client._refresh_form.assert_called_once()
     client._apply_status_badge.assert_called_once_with("Listening", "Listening")
     client.root.after.assert_called_once_with(40, client._ui_tick)
+
+
+@pytest.mark.parametrize("quick", [True, False])
+@pytest.mark.parametrize("edit_before_sync", [True, False])
+def test_settings_sync_preserves_model_edit_and_live_asr_mode(quick, edit_before_sync):
+    from unittest.mock import Mock
+
+    client = _rich_settings_client({
+        "llm": {"model": "server-model"}, "asr": {"mode": "http"},
+        "capture": {"max_edge": 1536}, "display_target": "2",
+    })
+    client._save_settings_fn, client._post_config = Mock(), Mock()
+    client._clean_ascii_fn = str
+    client._start_form()
+    _, populate = client.ui_queue.get(timeout=2)
+    if edit_before_sync:
+        client._form["model"].set("edited-model")
+    populate()
+    if edit_before_sync:
+        client._refresh_form.assert_not_called()
+    else:
+        client._form["model"].set("edited-model")
+
+    client._save_form(quick=quick)
+    payload, target = client._post_config.call_args.args
+    assert payload["model"] == "edited-model"
+    assert payload["asr"]["mode"] == "http"
+    if not quick:
+        assert payload["capture"]["max_edge"] == 1536
+        assert payload["display_target"] == "2"
+        assert target == "android"
 
 
 def test_config_validation_and_secret_placeholders():

@@ -4,12 +4,47 @@ from __future__ import annotations
 # === test_llm_dual_mode.py ===
 import asyncio
 import json
+import os
 
 import httpx
 import pytest
 
 from skydive_agent.config import LLMConfig
 from skydive_agent.llm.client import UnifiedDualModeLLM
+
+
+@pytest.mark.parametrize(
+    ("url", "limit_key"),
+    [
+        ("https://api.openai.com/v1", "max_completion_tokens"),
+        ("https://proxy.example/api.openai.com/v1", "max_tokens"),
+    ],
+)
+def test_chat_completion_limits_follow_endpoint_on_all_requests(url, limit_key):
+    requests = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.method == "GET":
+            return httpx.Response(404)
+        body = json.loads(req.content)
+        requests.append(body)
+        if body["stream"]:
+            return httpx.Response(200, text='data: {"choices":[{"delta":{"content":"noop"}}]}\n\ndata: [DONE]\n\n')
+        # An empty reflection triggers a second, JSON-only request.
+        return httpx.Response(200, json={"choices": [{"message": {"content": ""}}]})
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+            cfg = LLMConfig(base_url=url, dialect="openai", action_max_tokens=96, reflect_max_tokens=128)
+            llm = UnifiedDualModeLLM(cfg, http_client=http)
+            messages = [{"role": "user", "content": "check"}]
+            assert [s async for s in llm.stream_fast_action(messages)] == ["noop"]
+            await llm.reflect_low_thinking(messages)
+            await llm.prefill_cache(messages)
+
+    asyncio.run(run())
+    budgets = [{k: v for k, v in req.items() if k in ("max_tokens", "max_completion_tokens")} for req in requests]
+    assert budgets == [{limit_key: n} for n in (96, 128, 512, 1)]
 
 
 def test_deepseek_official_api_uses_top_level_thinking_switch():
@@ -271,6 +306,21 @@ from skydive_agent.audio.asr import (
 from skydive_agent.config import ASRConfig
 
 
+@pytest.mark.parametrize("client_cls,cfg_cls", [(UnifiedDualModeLLM, LLMConfig), (HttpFastASR, ASRConfig)])
+@pytest.mark.parametrize("key", ["NO_PROXY", "no_proxy"])
+def test_bracketed_ipv6_loopback_does_not_break_client_startup(monkeypatch, client_cls, cfg_cls, key):
+    # Either client can be constructed first. Use the real httpx proxy parser, without a network request.
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    monkeypatch.delenv("no_proxy", raising=False)
+    monkeypatch.setenv(key, "example.org, [::1],localhost,127.0.0.1,::1")
+    client = client_cls(cfg_cls())
+    try:
+        entries = os.environ[key].split(",")
+        assert sorted(entries) == sorted(["example.org", "::1", "localhost", "127.0.0.1"])
+    finally:
+        asyncio.run(client.aclose())
+
+
 class _StubLocalASR(LocalSenseVoiceASR):
     def __init__(self, cfg: ASRConfig):
         super().__init__(cfg, auto_download=False)
@@ -491,6 +541,46 @@ def test_submit_partial_speech_blocks_unsafe_verbs_until_final(tmp_path: Path) -
     r_partial = asyncio.run(rt.submit_partial_speech("Send a message saying", wait=True))
     assert r_partial["status"] == "early_noop"
     assert exe.executed == []  # Neither `type` nor `press return` executed mid-sentence!
+
+
+@pytest.mark.parametrize("text", [
+    "先别打开微信", "不要打开浏览器", "不用切换到系统设置", "别打开B站",
+    "Don't open Chrome", "please don’t launch Notes", "do not visit GitHub",
+    "打开微信，不要打开浏览器", "don't open GitHub, open Chrome",
+])
+def test_negated_open_skips_instant_prep(text):
+    from skydive_agent.actions.parser import match_instant_partial_prep
+
+    assert match_instant_partial_prep(text) is None
+
+
+def test_negated_open_only_applies_to_launch_verbs():
+    from skydive_agent.actions.parser import match_instant_partial_prep
+
+    assert match_instant_partial_prep("分别打开浏览器").args["text"] == "Google Chrome"
+    assert match_instant_partial_prep("open GitHub, don't scroll").verb == "open_url"
+
+
+def test_negated_open_does_not_consume_the_next_launch(tmp_path: Path) -> None:
+    cfg = AppConfig()
+    cfg.context.runs_dir = str(tmp_path)
+    cfg.agent.dry_run = True
+    cfg.agent.auto_capture_screen = False
+    cfg.agent.early_action_on_partial = True
+    llm = _EarlyActionMockLLM(partial_reply="noop", final_reply='done "ok"')
+    exe = DryRunExecutor()
+    rt = SkyDiveRuntime(cfg, llm=llm, asr=MockASR(), executor=exe)
+
+    async def check():
+        first = await rt.submit_partial_speech("先别打开微信", wait=True)
+        assert first["status"] == "early_noop"
+        assert not any(c.verb == "open_app" for c in exe.executed)
+        second = await rt.submit_partial_speech("现在打开微信", wait=True)
+        assert second["instant"] is True
+        assert [c.raw for c in exe.executed if c.verb == "open_app"] == ['open_app "WeChat"']
+        assert len(llm.fast_messages) == 1
+
+    asyncio.run(check())
 
 
 def test_instant_partial_prelaunch_zero_llm_and_guardrail(tmp_path: Path) -> None:

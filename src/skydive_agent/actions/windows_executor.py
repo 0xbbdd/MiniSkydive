@@ -19,6 +19,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import webbrowser
 from dataclasses import dataclass
@@ -407,6 +408,52 @@ def _get_uipi_dlls() -> tuple[Any, Any, Any, Any, bool]:
     )
 
 
+_GDI_DLL_CACHE: tuple[Any, Any] | None = None
+
+
+def _get_gdi_dlls() -> tuple[Any, Any]:
+    """Return 64-bit prototype-safe `(user32, gdi32)` instances for GDI screen-capture fallback."""
+    global _GDI_DLL_CACHE
+    windll = getattr(ctypes, "windll", None)
+    win_dll_cls = getattr(ctypes, "WinDLL", None)
+    lib_loader_cls = getattr(ctypes, "LibraryLoader", None)
+    if win_dll_cls is not None and lib_loader_cls is not None and isinstance(windll, lib_loader_cls):
+        if _GDI_DLL_CACHE is None:
+            u32 = win_dll_cls("user32", use_last_error=True)
+            g32 = win_dll_cls("gdi32", use_last_error=True)
+            P = ctypes.c_void_p
+            if hasattr(u32, "GetDC"):
+                u32.GetDC.argtypes = [P]
+                u32.GetDC.restype = P
+            if hasattr(u32, "ReleaseDC"):
+                u32.ReleaseDC.argtypes = [P, P]
+                u32.ReleaseDC.restype = ctypes.c_int
+            if hasattr(g32, "CreateCompatibleDC"):
+                g32.CreateCompatibleDC.argtypes = [P]
+                g32.CreateCompatibleDC.restype = P
+            if hasattr(g32, "CreateDIBSection"):
+                g32.CreateDIBSection.argtypes = [P, P, ctypes.c_uint32, ctypes.POINTER(P), P, ctypes.c_uint32]
+                g32.CreateDIBSection.restype = P
+            if hasattr(g32, "SelectObject"):
+                g32.SelectObject.argtypes = [P, P]
+                g32.SelectObject.restype = P
+            if hasattr(g32, "BitBlt"):
+                g32.BitBlt.argtypes = [
+                    P, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                    P, ctypes.c_int, ctypes.c_int, ctypes.c_uint32,
+                ]
+                g32.BitBlt.restype = ctypes.c_int
+            if hasattr(g32, "DeleteObject"):
+                g32.DeleteObject.argtypes = [P]
+                g32.DeleteObject.restype = ctypes.c_int
+            if hasattr(g32, "DeleteDC"):
+                g32.DeleteDC.argtypes = [P]
+                g32.DeleteDC.restype = ctypes.c_int
+            _GDI_DLL_CACHE = (u32, g32)
+        return _GDI_DLL_CACHE
+    return (getattr(windll, "user32", None), getattr(windll, "gdi32", None))
+
+
 def _last_win32_error(kernel32: Any, use_ctypes_last_error: bool, default: int = 0) -> int:
     if use_ctypes_last_error and hasattr(ctypes, "get_last_error"):
         return int(ctypes.get_last_error())
@@ -634,23 +681,31 @@ def enable_windows_dpi_awareness() -> None:
     global _DPI_INITIALIZED
     if _DPI_INITIALIZED or sys.platform != "win32":
         return
-    _DPI_INITIALIZED = True
     try:
-        user32 = ctypes.windll.user32  # type: ignore[attr-defined]
-        # DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = (DPI_AWARENESS_CONTEXT)-4
-        if hasattr(user32, "SetProcessDpiAwarenessContext"):
-            if user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4 & ((1 << (ctypes.sizeof(ctypes.c_void_p) * 8)) - 1))):
-                return
-    except Exception:
-        pass
-    try:
-        ctypes.windll.shcore.SetProcessDpiAwareness(2)  # type: ignore[attr-defined]
+        user32 = ctypes.windll.user32
+    except (AttributeError, OSError):
         return
-    except Exception:
+    try:
+        if user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4)):  # PMv2
+            _DPI_INITIALIZED = True
+            return
+        # A manifest or the host may already have set per-monitor awareness.
+        context = user32.GetThreadDpiAwarenessContext
+        context.restype = ctypes.c_void_p
+        if user32.GetAwarenessFromDpiAwarenessContext(ctypes.c_void_p(context())) == 2:
+            _DPI_INITIALIZED = True
+            return
+    except (AttributeError, OSError, TypeError):
         pass
     try:
-        ctypes.windll.user32.SetProcessDPIAware()  # type: ignore[attr-defined]
-    except Exception:
+        if ctypes.windll.shcore.SetProcessDpiAwareness(2) == 0:  # S_OK
+            _DPI_INITIALIZED = True
+            return
+    except (AttributeError, OSError):
+        pass
+    try:
+        _DPI_INITIALIZED = bool(user32.SetProcessDPIAware())
+    except (AttributeError, OSError):
         pass
 
 
@@ -963,8 +1018,7 @@ def capture_windows_image(*, max_edge: int = 1280, display_target: str = "auto")
         rgb = None
 
     if rgb is None:
-        user32 = ctypes.windll.user32  # type: ignore[attr-defined]
-        gdi32 = ctypes.windll.gdi32  # type: ignore[attr-defined]
+        user32, gdi32 = _get_gdi_dlls()
         hdc_screen = user32.GetDC(0)
         if not hdc_screen:
             raise RuntimeError("Win32 GetDC(0) failed (desktop may be locked / UAC secure desktop active)")
@@ -1207,7 +1261,10 @@ class WindowsExecutor:
         pbounds = self._resolve_target_bounds(frame)
         return map_windows_coords(rx, ry, frame=frame, primary_bounds=pbounds, coord_space=self.coord_space)
 
-    def _exec_win32_sync(self, cmd: ActionCommand, frame: ScreenFrame | None) -> None:
+    def _exec_win32_sync(
+        self, cmd: ActionCommand, frame: ScreenFrame | None, stop: threading.Event | None = None,
+    ) -> None:
+        stop = stop or threading.Event()
         enable_windows_dpi_awareness()
         verb = cmd.verb.lower()
         pbounds = self._resolve_target_bounds(frame)
@@ -1229,6 +1286,17 @@ class WindowsExecutor:
             allowed, reason = check_windows_uipi_target(tx, ty)
             if not allowed:
                 raise WindowsUIPIError(reason)
+            if stop.is_set() and verb != "mouse_up":
+                raise asyncio.CancelledError
+
+        def _send(items: list[_INPUT]) -> None:
+            # Releases in finally blocks deliberately bypass this check.
+            if stop.is_set():
+                raise asyncio.CancelledError
+            self._send_inputs(items)
+
+        if stop.is_set() and verb != "mouse_up":
+            return
 
         if verb == "move":
             px, py = _pt(cmd.args["x"], cmd.args["y"])
@@ -1239,7 +1307,7 @@ class WindowsExecutor:
             px, py = _pt(cmd.args["x"], cmd.args["y"])
             _guard_uipi(px, py)
             self._move_abs(px, py)
-            time.sleep(0.01)
+            stop.wait(0.01)
             btn = "right" if verb == "right_click" else str(cmd.args.get("button", "left")).lower()
             if btn == "right":
                 down_f, up_f = MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP
@@ -1247,17 +1315,17 @@ class WindowsExecutor:
                 down_f, up_f = MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP
             else:
                 down_f, up_f = MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP
-            self._send_inputs([self._mouse_input(down_f), self._mouse_input(up_f)])
+            _send([self._mouse_input(down_f), self._mouse_input(up_f)])
             if verb == "double_click":
-                time.sleep(0.035)
-                self._send_inputs([self._mouse_input(down_f), self._mouse_input(up_f)])
+                stop.wait(0.035)
+                _send([self._mouse_input(down_f), self._mouse_input(up_f)])
             return
 
         if verb == "mouse_down":
             px, py = _pt(cmd.args["x"], cmd.args["y"])
             _guard_uipi(px, py)
             self._move_abs(px, py)
-            self._send_inputs([self._mouse_input(MOUSEEVENTF_LEFTDOWN)])
+            _send([self._mouse_input(MOUSEEVENTF_LEFTDOWN)])
             return
 
         if verb == "mouse_up":
@@ -1272,8 +1340,8 @@ class WindowsExecutor:
             x2, y2 = _pt(cmd.args["x2"], cmd.args["y2"])
             _guard_uipi(x1, y1)
             self._move_abs(x1, y1)
-            time.sleep(0.015)
-            self._send_inputs([self._mouse_input(MOUSEEVENTF_LEFTDOWN)])
+            stop.wait(0.015)
+            _send([self._mouse_input(MOUSEEVENTF_LEFTDOWN)])
             try:
                 steps = 14
                 for i in range(1, steps + 1):
@@ -1281,8 +1349,8 @@ class WindowsExecutor:
                     ix = int(round(x1 + (x2 - x1) * t))
                     iy = int(round(y1 + (y2 - y1) * t))
                     ax, ay = normalize_to_win32_absolute(ix, iy, vbounds)
-                    self._send_inputs([self._mouse_input(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, ax, ay)])
-                    time.sleep(0.01)
+                    _send([self._mouse_input(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, ax, ay)])
+                    stop.wait(0.01)
             finally:
                 self._send_inputs([self._mouse_input(MOUSEEVENTF_LEFTUP)])
             return
@@ -1315,13 +1383,13 @@ class WindowsExecutor:
             if len(pts) >= 2:
                 _guard_uipi(int(round(pts[0][0])), int(round(pts[0][1])))
                 self._move_abs(int(round(pts[0][0])), int(round(pts[0][1])))
-                time.sleep(0.015)
-                self._send_inputs([self._mouse_input(MOUSEEVENTF_LEFTDOWN)])
+                stop.wait(0.015)
+                _send([self._mouse_input(MOUSEEVENTF_LEFTDOWN)])
                 try:
                     for fx, fy in pts[1:]:
                         ax, ay = normalize_to_win32_absolute(int(round(fx)), int(round(fy)), vbounds)
-                        self._send_inputs([self._mouse_input(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, ax, ay)])
-                        time.sleep(0.006)
+                        _send([self._mouse_input(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, ax, ay)])
+                        stop.wait(0.006)
                 finally:
                     self._send_inputs([self._mouse_input(MOUSEEVENTF_LEFTUP)])
             return
@@ -1343,7 +1411,7 @@ class WindowsExecutor:
                 ticks = scroll_pixels_to_ticks(dx)
                 events.append(self._mouse_input(MOUSEEVENTF_HWHEEL, data=(ticks if dx > 0 else -ticks) * WHEEL_DELTA))
             if events:
-                self._send_inputs(events)
+                _send(events)
             return
 
         if verb == "type":
@@ -1352,9 +1420,9 @@ class WindowsExecutor:
             events = self._unicode_inputs(text)
             # Chunk into batches of 64 events so large text pastes never overflow UIPI input queue
             for idx in range(0, len(events), 64):
-                self._send_inputs(events[idx : idx + 64])
+                _send(events[idx : idx + 64])
                 if idx + 64 < len(events):
-                    time.sleep(0.008)
+                    stop.wait(0.008)
             return
 
         if verb in ("press", "hotkey"):
@@ -1369,14 +1437,14 @@ class WindowsExecutor:
                 if vk is not None:
                     vks.append(vk)
             if not vks and len(raw_keys) == 1:
-                self._send_inputs(self._unicode_inputs(raw_keys[0]))
+                _send(self._unicode_inputs(raw_keys[0]))
                 return
             pressed: list[int] = []
             try:
                 for vk in vks:
-                    self._send_inputs([self._vk_input(vk, up=False)])
+                    _send([self._vk_input(vk, up=False)])
                     pressed.append(vk)
-                    time.sleep(0.006)
+                    stop.wait(0.006)
             finally:
                 for vk in reversed(pressed):
                     self._send_inputs([self._vk_input(vk, up=True)])
@@ -1449,7 +1517,21 @@ class WindowsExecutor:
             if verb == "open_url":
                 await self._open_url(str(cmd.args.get("text", "")))
                 return ActionResult(command=cmd, ok=True, elapsed_ms=(time.perf_counter() - t0) * 1000.0)
-            await asyncio.to_thread(self._exec_win32_sync, cmd, frame)
+            # Cancelling to_thread only drops its waiter. Drain this action's worker
+            # (including mouse/key releases) before reporting cancellation to Stop.
+            stop = threading.Event()
+            worker = asyncio.create_task(asyncio.to_thread(self._exec_win32_sync, cmd, frame, stop))
+            try:
+                await asyncio.shield(worker)
+            except asyncio.CancelledError:
+                stop.set()
+                drained = asyncio.gather(worker, return_exceptions=True)
+                while not drained.done():
+                    try:
+                        await asyncio.shield(drained)
+                    except asyncio.CancelledError:
+                        continue  # A second Stop must not detach the worker either.
+                raise
             return ActionResult(command=cmd, ok=True, elapsed_ms=(time.perf_counter() - t0) * 1000.0)
         except Exception as exc:
             return ActionResult(

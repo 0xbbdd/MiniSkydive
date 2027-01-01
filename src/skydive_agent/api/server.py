@@ -500,11 +500,29 @@ def create_app(cfg: AppConfig | None = None, *, runtime: SkyDiveRuntime | None =
             raw = await req.body()
             if raw:
                 body = json.loads(raw)
-        except Exception:
-            body = {}
-        target = sessions.get(_extract_session_id(req, body))
-        await target.stop_current(reason="api_stop")
-        return JSONResponse({"ok": True, "session_id": target.session_id, "status": target.status()})
+        except ValueError:
+            return JSONResponse({"ok": False, "error": "invalid_json"}, status_code=400)
+        if not isinstance(body, dict) or ("session_id" in body and not isinstance(body["session_id"], str)):
+            return JSONResponse({"ok": False, "error": "invalid_session"}, status_code=400)
+
+        # Stop must never create a new runtime or mistake a shared history ID for the app ID.
+        raw_sid = _extract_session_id(req, body)
+        sid = _sanitize_session_id(raw_sid)
+        if sid is None and raw_sid not in (None, "default"):
+            return JSONResponse({"ok": False, "error": "invalid_session"}, status_code=400)
+        sid = sid or rt.session_id
+        target = rt if sid == rt.session_id else sessions._sessions.get(sid)
+        app_session = sessions._app_sessions.get(sid)
+        if app_session is not None:
+            if target is not None:
+                return JSONResponse({"ok": False, "error": "ambiguous_session"}, status_code=409)
+            await app_session.stop_from_client()
+            target = app_session.runtime
+        elif target is not None:
+            await target.stop_current(reason="api_stop")
+        else:
+            return JSONResponse({"ok": False, "error": "unknown_session"}, status_code=404)
+        return JSONResponse({"ok": True, "session_id": sid, "status": {**target.status(), "session_id": sid}})
 
     async def stream_ws(ws: WebSocket) -> None:
         await ws.accept()
@@ -578,14 +596,19 @@ def create_app(cfg: AppConfig | None = None, *, runtime: SkyDiveRuntime | None =
     async def get_device(req: Request) -> JSONResponse:
         cfg_a = rt.cfg.agent
         resolved = normalize_device_target(cfg_a.device_target)
-        want_adb = (resolved == "android") or (req.query_params.get("scan_adb") in ("1", "true", "yes"))
-        adb_devs = await asyncio.to_thread(list_android_devices, cfg_a.adb_path) if want_adb else []
         perms = await asyncio.to_thread(
             check_platform_permissions,
             target=resolved,
             adb_serial=cfg_a.adb_serial,
             adb_path=cfg_a.adb_path,
         )
+        if resolved == "android":
+            # Report the same device snapshot that determined readiness.
+            adb_devs = perms["devices"]
+        elif req.query_params.get("scan_adb") in ("1", "true", "yes"):
+            adb_devs = await asyncio.to_thread(list_android_devices, cfg_a.adb_path)
+        else:
+            adb_devs = []
         return JSONResponse({
             "configured_target": cfg_a.device_target,
             "resolved_target": resolved,
@@ -623,27 +646,32 @@ def create_app(cfg: AppConfig | None = None, *, runtime: SkyDiveRuntime | None =
 
     async def device_screenshot(_req: Request) -> Response:
         # Serve live JPEG from the active device target (Phone via ADB, Windows, or macOS)
+        linux_client_owns_capture = False
         for sess in list(sessions._app_sessions.values()):
             if sess._resolved_target() != "android" and sess.latest_app_frame is not None:
                 return Response(sess.latest_app_frame.jpeg_bytes, media_type="image/jpeg")
-        try:
-            frame = await asyncio.to_thread(
-                rt._capture_native_screen,
-                max_edge=max(640, rt.cfg.agent.watch_max_edge),
-                jpeg_quality=58,
-                seq=0,
-            )
-            return Response(frame.jpeg_bytes, media_type="image/jpeg")
-        except Exception:
-            if rt.latest_frame is not None:
-                return Response(rt.latest_frame.jpeg_bytes, media_type="image/jpeg")
-            from PIL import Image
-            import io
+            if sess._client_owns_linux_capture():
+                linux_client_owns_capture = True
+        if not linux_client_owns_capture:
+            try:
+                frame = await asyncio.to_thread(
+                    rt._capture_native_screen,
+                    max_edge=max(640, rt.cfg.agent.watch_max_edge),
+                    jpeg_quality=58,
+                    seq=0,
+                )
+                return Response(frame.jpeg_bytes, media_type="image/jpeg")
+            except Exception:
+                pass
+        if rt.latest_frame is not None:
+            return Response(rt.latest_frame.jpeg_bytes, media_type="image/jpeg")
+        from PIL import Image
+        import io
 
-            im = Image.new("RGB", (640, 400), (18, 24, 38))
-            buf = io.BytesIO()
-            im.save(buf, format="JPEG", quality=60)
-            return Response(buf.getvalue(), media_type="image/jpeg")
+        im = Image.new("RGB", (640, 400), (18, 24, 38))
+        buf = io.BytesIO()
+        im.save(buf, format="JPEG", quality=60)
+        return Response(buf.getvalue(), media_type="image/jpeg")
 
     async def shutdown_server(req: Request) -> JSONResponse:
         if not _is_loopback_request(req):

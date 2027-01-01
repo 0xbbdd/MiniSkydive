@@ -717,11 +717,9 @@ final class MiniSkydiveViewModel: ObservableObject {
     }
 
     func retryMicCapture() {
-        session.micCapture.stop()
-        if liveEnabled && hasMicPermission {
-            session.micCapture.start()
-        }
         refreshPermissions()
+        guard liveEnabled, hasMicPermission, connection == .connected else { return }
+        session.micCapture.retry()
     }
 
     private func startPermissionWatchdog() {
@@ -747,8 +745,8 @@ final class MiniSkydiveViewModel: ObservableObject {
                 await MainActor.run { self.refreshPermissions() }
             }
         }
-        if liveEnabled && hasMicPermission && !session.micCapture.isRunning && !session.micCapture.isRestarting {
-            session.micCapture.start()
+        if liveEnabled && hasMicPermission {
+            session.micCapture.ensureHealthy()
         }
     }
 

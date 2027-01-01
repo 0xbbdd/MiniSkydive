@@ -109,6 +109,31 @@ def test_http_and_websocket_endpoints(tmp_path):
             assert "task.completed" in types
 
 
+def test_history_tail_survives_truncated_utf8_after_restart(tmp_path):
+    history = HistoryStore(tmp_path, session_id="tail")
+    history.log_user_input("before", source="text")
+    with history.history_path.open("ab") as f:
+        f.write(b"partial: \xe4\xb8")  # First two bytes of a three-byte UTF-8 character.
+
+    resumed = HistoryStore(tmp_path, session_id="tail")
+    resumed.log_user_input("恢复", source="text")
+    original = resumed.history_path.read_bytes()
+    rt = SkyDiveRuntime(
+        AppConfig(vad=VADConfig(backend="energy")),
+        llm=StubLLM(),
+        asr=MockASR(),
+        history=resumed,
+    )
+    with TestClient(create_app(runtime=rt), raise_server_exceptions=False) as client:
+        latest = client.get("/v1/history?lines=1")
+        tail = client.get("/v1/history?lines=5")
+
+    assert (latest.status_code, tail.status_code) == (200, 200)
+    assert len(latest.text.splitlines()) == 1 and latest.text.endswith("恢复")
+    assert "before" in tail.text and "partial: \ufffd" in tail.text and "恢复" in tail.text
+    assert resumed.history_path.read_bytes() == original
+
+
 def test_independent_llm_and_asr_api_keys(tmp_path, monkeypatch):
     import asyncio
     import httpx
@@ -650,6 +675,17 @@ def test_parser_robustness_and_fresh_frame_per_task(tmp_path):
     assert c4 is not None and c4.verb == "click" and c4.args == {"x": 166, "y": 547}
     c5 = parse_action_line("click 0.52 0.38")
     assert c5 is not None and c5.verb == "click" and c5.args == {"x": 520, "y": 380}
+    # Literal backtick keys in hotkeys must survive while Markdown inline-code wrappers are stripped
+    c6 = parse_action_line("hotkey ctrl+shift+`")
+    assert c6 is not None and c6.verb == "hotkey" and c6.args["keys"] == ["ctrl", "shift", "`"]
+    c7 = parse_action_line("hotkey ctrl+`")
+    assert c7 is not None and c7.verb == "hotkey" and c7.args["keys"] == ["ctrl", "`"]
+    c8 = parse_action_line("`hotkey ctrl+shift+``")
+    assert c8 is not None and c8.verb == "hotkey" and c8.args["keys"] == ["ctrl", "shift", "`"]
+    c9 = parse_action_line('- `click 100 200`')
+    assert c9 is not None and c9.verb == "click" and c9.args == {"x": 100, "y": 200}
+    c10 = parse_action_line("press `")
+    assert c10 is not None and c10.verb == "press" and c10.args["keys"] == ["`"]
 
     # Bug regression: Task #2 must fetch a FRESH screenshot from frame_provider (never stale Task #1 frame)
     seen_seqs = []
@@ -1118,6 +1154,30 @@ def test_mcp_delegate_reports_task_errors(monkeypatch, goal, code, body, failed)
     reply = asyncio.run(server.handle_tool_call("computer_delegate", {"goal": goal}))
     assert reply["content"][0]["text"] == body
     assert reply["isError"] is failed
+
+
+@pytest.mark.parametrize("commands", [
+    "click 12 34\nclick bad 20\npress enter",
+    ["click 12 34", "click bad 20", "press enter"],
+])
+def test_mcp_mixed_commands_report_parse_errors_in_order(commands):
+    srv = SkydiveMCPServer(dry_run=True)
+    result = asyncio.run(srv.handle_tool_call("computer_action", {"commands": commands}))
+
+    assert result["isError"] is True
+    first, invalid, last = result["content"][0]["text"].splitlines()
+    assert first.startswith("click 12 34 -> OK")
+    assert invalid.startswith("click bad 20 -> ERR")
+    assert last.startswith("press enter -> OK")
+
+
+def test_mcp_mixed_commands_ignore_comments_and_blank_lines():
+    srv = SkydiveMCPServer(dry_run=True)
+    args = {"commands": "# first step\n\nclick 12 34"}
+    result = asyncio.run(srv.handle_tool_call("computer_action", args))
+
+    assert result["isError"] is False
+    assert result["content"][0]["text"].startswith("click 12 34 -> OK")
 
 
 def test_mcp_protocol_initialize_list_and_dry_run_actions() -> None:

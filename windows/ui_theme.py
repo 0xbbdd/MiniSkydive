@@ -106,7 +106,11 @@ def apply_win32_window_chrome(hwnd: int, *, dark: bool = True, round_corners: bo
     if sys.platform != "win32" or not hwnd:
         return
     try:
-        dwm = ctypes.windll.dwmapi  # type: ignore[attr-defined]
+        if __package__:
+            from . import ui_glass
+        else:
+            import ui_glass
+        dwm = ui_glass._native("dwmapi")
         val = ctypes.c_int(1 if dark else 0)
         for attr in (20, 19):  # DWMWA_USE_IMMERSIVE_DARK_MODE
             dwm.DwmSetWindowAttribute(ctypes.c_void_p(hwnd), attr, ctypes.byref(val), ctypes.sizeof(val))
@@ -135,13 +139,31 @@ def load_pil_font(size: int, *, bold: bool = False, mono: bool = False, latin: b
         ]
     if latin and not mono:
         candidates.reverse()
+    if sys.platform != "win32":
+        if mono:
+            candidates.extend([
+                "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf" if bold else "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+                "/System/Library/Fonts/Menlo.ttc",
+            ])
+        else:
+            candidates.extend([
+                "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc" if bold else "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+                "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+                "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+                "/System/Library/Fonts/PingFang.ttc",
+                "/System/Library/Fonts/SFNS.ttf",
+            ])
+    target_px = max(8, int(size))
     for path in candidates:
         if Path(path).is_file():
             try:
-                return ImageFont.truetype(path, max(8, int(size)))
+                return ImageFont.truetype(path, target_px)
             except Exception:
                 continue
-    return ImageFont.load_default()
+    try:
+        return ImageFont.load_default(size=target_px)
+    except TypeError:
+        return ImageFont.load_default()
 
 
 @lru_cache(maxsize=64)
@@ -358,6 +380,8 @@ def render_icon(name: str, size: int, color_hex: str, *, bg_hex: str | None = No
         d.ellipse([p(.03, .26), p(.50, .73)], outline=col, width=lw)
         d.line([p(.46, .50), p(.93, .50), p(.93, .68)], fill=col, width=lw)
         d.line([p(.74, .50), p(.74, .66)], fill=col, width=lw)
+    elif name == "chevron":
+        d.line([p(.18, .36), p(.5, .67), p(.82, .36)], fill=col, width=lw, joint="curve")
     elif name == "list":
         d.rounded_rectangle([p(.055, .13), p(.945, .87)], radius=ss * .14, outline=col, width=lw)
         for yy in (.39, .61):
