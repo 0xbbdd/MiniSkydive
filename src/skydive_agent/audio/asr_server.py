@@ -159,7 +159,10 @@ class ASRServerConfig:
     model: str = "Qwen/Qwen3-ASR-1.7B"
     device: str = "auto"
     language: str = "zh"
+    # Native stream cadence, or time to the first offline preview. Subsequent
+    # offline previews double the prefix length to bound re-transcription.
     partial_step_ms: int = 500
+    max_buffer_bytes: int = 16 * 1024 * 1024  # ~8.7 minutes of 16 kHz mono PCM16
 
 
 def create_asr_backend(cfg: ASRServerConfig) -> ASRBackend:
@@ -242,8 +245,9 @@ def create_asr_app(cfg: ASRServerConfig | None = None, *, backend: ASRBackend | 
             return
         lang = ws.query_params.get("language") or c.language or None
         buf = bytearray()
-        last_pos = 0
         step_bytes = max(2, int(rate * (c.partial_step_ms / 1000.0)) * 2)
+        next_preview = step_bytes
+        last_preview: str | None = None
         native_state = (
             engine.open_native_stream(language=lang, chunk_size_sec=c.partial_step_ms / 1000.0)
             if isinstance(engine, Qwen3ASRBackend) and engine.supports_native_streaming
@@ -255,16 +259,26 @@ def create_asr_app(cfg: ASRServerConfig | None = None, *, backend: ASRBackend | 
                 if msg["type"] == "websocket.disconnect":
                     break
                 if msg.get("bytes"):
-                    buf.extend(msg["bytes"])
-                    if len(buf) - last_pos >= step_bytes:
-                        delta = bytes(buf[last_pos:])
-                        last_pos = len(buf)
-                        if native_state is not None:
-                            partial = await asyncio.to_thread(engine.stream_step, native_state, delta, rate)
-                        else:
-                            partial = await asyncio.to_thread(engine.transcribe_pcm, bytes(buf), rate, lang)
-                        if partial:
-                            await ws.send_json({"partial": partial, "is_final": False})
+                    chunk = msg["bytes"]
+                    if len(buf) + len(chunk) > c.max_buffer_bytes:
+                        await ws.close(code=1009, reason="ASR audio buffer limit exceeded")
+                        return
+                    buf.extend(chunk)
+                    if native_state is not None:
+                        if len(buf) < step_bytes:
+                            continue
+                        partial = await asyncio.to_thread(engine.stream_step, native_state, bytes(buf), rate)
+                        buf.clear()
+                    else:
+                        last_preview = None
+                        if len(buf) < next_preview:
+                            continue
+                        # Full-prefix decodes total less than twice the audio received.
+                        next_preview = 2 * len(buf)
+                        partial = await asyncio.to_thread(engine.transcribe_pcm, bytes(buf), rate, lang)
+                        last_preview = partial
+                    if partial:
+                        await ws.send_json({"partial": partial, "is_final": False})
                 elif msg.get("text"):
                     try:
                         ctrl = json.loads(msg["text"])
@@ -272,10 +286,12 @@ def create_asr_app(cfg: ASRServerConfig | None = None, *, backend: ASRBackend | 
                         continue
                     if isinstance(ctrl, dict) and ctrl.get("type") in ("eof", "CloseStream"):
                         if native_state is not None:
-                            tail = bytes(buf[last_pos:])
-                            if tail:
-                                await asyncio.to_thread(engine.stream_step, native_state, tail, rate)
+                            if buf:
+                                await asyncio.to_thread(engine.stream_step, native_state, bytes(buf), rate)
                             final_text = await asyncio.to_thread(engine.stream_finish, native_state)
+                        elif last_preview is not None:
+                            # No new PCM since the last decode (including an empty transcript).
+                            final_text = last_preview
                         else:
                             final_text = await asyncio.to_thread(engine.transcribe_pcm, bytes(buf), rate, lang)
                         await ws.send_json({"text": final_text, "is_final": True, "speech_final": True})
