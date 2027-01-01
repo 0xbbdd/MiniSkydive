@@ -469,6 +469,59 @@ def test_session_tts_speak_fallback_barge_in_and_anti_echo(tmp_path):
             assert saw_rest_stop is True
 
 
+def test_tts_state_rejects_stale_utterance_and_keeps_legacy_boolean_clients(tmp_path):
+    """Verify stale utterance_id reports cannot clear current TTS state and legacy Boolean clients still work."""
+    from unittest.mock import AsyncMock
+
+    from skydive_agent.api.skydive_session import SkydiveAppSession
+
+    async def check():
+        cfg = AppConfig()
+        cfg.context.runs_dir = str(tmp_path)
+        cfg.tts = TTSConfig(enabled=True, mode="native")
+        rt = SkyDiveRuntime(cfg, llm=ScriptedLLM(), asr=ScriptedASR())
+        session = SkydiveAppSession(None, rt)
+        session.emit = AsyncMock()
+
+        await session.maybe_speak_reply("A")
+        uid_a = session.emit.await_args.kwargs["utterance_id"]
+        await session.maybe_speak_reply("B")
+        uid_b = session.emit.await_args.kwargs["utterance_id"]
+        assert uid_a != uid_b
+        assert session._is_tts_speaking() is True
+
+        async def report(**data):
+            await session.handle_json(json.dumps({"type": "tts.state", "data": data}))
+
+        await report(speaking=True, utterance_id=uid_a)
+        assert session._tts_client_speaking is False
+        await report(speaking=False, utterance_id=uid_a)
+        assert session._tts_speaking_until > 0.0
+        assert session._is_tts_speaking() is True
+
+        await report(speaking=True, utterance_id=uid_b)
+        assert session._tts_client_speaking is True
+        await report(speaking=False, utterance_id=uid_a)
+        assert session._tts_client_speaking is True
+        assert session._tts_speaking_until > 0.0
+        await report(speaking=False, utterance_id=uid_b)
+        assert session._tts_client_speaking is False
+        assert session._tts_speaking_until == 0.0
+        assert session._is_tts_speaking() is False
+
+        await session.maybe_speak_reply("C")
+        assert session._is_tts_speaking() is True
+        await report(speaking=True)
+        assert session._tts_client_speaking is True
+        await report(speaking=False)
+        assert session._tts_client_speaking is False
+        assert session._tts_speaking_until == 0.0
+        assert session._is_tts_speaking() is False
+        await rt.aclose()
+
+    asyncio.run(check())
+
+
 # ---------------------------------------------------------------------------
 # 3. Better ASR Model Profiles (Hot-Swap, Dual-Mirror Download & Presets)
 # ---------------------------------------------------------------------------
