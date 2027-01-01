@@ -566,6 +566,11 @@ class MiniSkydiveWindowsClient(RichWindowsUIMixin):
         self._live_state_event: asyncio.Event | None = None
         self.stop_flag = threading.Event()
 
+        if __package__:
+            from .microphones import Microphone
+        else:
+            from microphones import Microphone
+        self.microphone = Microphone(saved_init)
         self.live_on = True
         self.task_active = False
         self.status_label = "Connecting"
@@ -1924,6 +1929,12 @@ class MiniSkydiveWindowsClient(RichWindowsUIMixin):
                 self._clear_rich_caption()
 
         if getattr(self, "_rich_ui", False):
+            mic = getattr(self, "microphone", None)
+            if mic:
+                state = (mic.muted, mic.busy, mic.status)
+                if state != getattr(self, "_last_mic_state", None):
+                    self._last_mic_state = state
+                    self._redraw_rich_bar()
             self._tick_rich_waveform()
             reply_win = getattr(self, "_reply_win", None)
             if reply_win is not None and now >= getattr(self, "_reply_expiry", 0.0):
@@ -2213,37 +2224,30 @@ class MiniSkydiveWindowsClient(RichWindowsUIMixin):
                     async def mic_loop() -> None:
                         try:
                             import sounddevice as sd
-                        except ImportError:
+                        except (ImportError, OSError):
+                            self.microphone.status = "mic_retry"
                             return
                         loop = asyncio.get_running_loop()
                         aud_seq = 0
-                        # Probe compatible Windows WASAPI / DirectSound sample rates cleanly (24kHz -> device default -> 48k -> 44.1k -> 16k)
-                        candidate_rates: list[int] = [24000]
-                        try:
-                            dev_info = sd.query_devices(kind="input")
-                            if isinstance(dev_info, dict) and dev_info.get("default_samplerate"):
-                                dr = int(round(float(dev_info["default_samplerate"])))
-                                if dr > 0 and dr not in candidate_rates:
-                                    candidate_rates.append(dr)
-                        except Exception:
-                            pass
-                        for r_fallback in (48000, 44100, 16000):
-                            if r_fallback not in candidate_rates:
-                                candidate_rates.append(r_fallback)
-
+                        mic = self.microphone
                         warned_unavailable = False
                         while not self.stop_flag.is_set():
                             # Release OS microphone stream completely whenever Live is OFF / paused
-                            if not self.live_on:
+                            if not mic.enabled(self.live_on):
                                 assert self._live_state_event is not None
                                 self._live_state_event.clear()
-                                if not self.live_on and not self.stop_flag.is_set():
+                                if not mic.enabled(self.live_on) and not self.stop_flag.is_set():
                                     try:
                                         await asyncio.wait_for(self._live_state_event.wait(), timeout=0.5)
                                     except TimeoutError:
                                         pass
                                 continue
 
+                            generation = mic.generation
+                            try:
+                                index, candidate_rates = await asyncio.to_thread(mic.route, sd)
+                            except Exception:
+                                index, candidate_rates = None, []
                             audio_q: asyncio.Queue[bytes] = asyncio.Queue(maxsize=48)
 
                             def cb(indata: Any, _frames: int, _time_info: Any, _status: Any) -> None:
@@ -2255,22 +2259,26 @@ class MiniSkydiveWindowsClient(RichWindowsUIMixin):
                                         pass
 
                             opened_rate: int | None = None
-                            last_exc: Exception | None = None
                             for rate_try in candidate_rates:
-                                if not self.live_on or self.stop_flag.is_set():
+                                if not mic.current(self.live_on, generation) or self.stop_flag.is_set():
                                     break
                                 try:
-                                    blk = max(256, int(round(rate_try * 0.04)))
-                                    with sd.RawInputStream(samplerate=rate_try, blocksize=blk, channels=1, dtype="int16", callback=cb):
+                                    with mic.stream(sd, index, rate_try, cb, generation) as stream:
+                                        mic.status = ""
+                                        last_audio = time.monotonic()
                                         opened_rate = rate_try
                                         warned_unavailable = False
-                                        while self.live_on and not self.stop_flag.is_set():
+                                        while mic.current(self.live_on, generation) and not self.stop_flag.is_set():
                                             try:
                                                 pcm = await asyncio.wait_for(audio_q.get(), timeout=0.12)
                                             except TimeoutError:
+                                                if not getattr(stream, "active", True) or time.monotonic() - last_audio > 2:
+                                                    raise OSError("Input disconnected")
                                                 continue
-                                            if not self.live_on:
+                                            if not mic.current(self.live_on, generation):
                                                 break
+                                            last_audio = time.monotonic()
+                                            mic.peak = mic.level(pcm)
                                             if opened_rate != 24000:
                                                 pcm = resample_pcm16(pcm, opened_rate, 24000)
                                             aud_seq += 1
@@ -2279,12 +2287,15 @@ class MiniSkydiveWindowsClient(RichWindowsUIMixin):
                                     break
                                 except asyncio.CancelledError:
                                     raise
-                                except Exception as exc:
-                                    last_exc = exc
-                            if opened_rate is None and self.live_on and not self.stop_flag.is_set():
+                                except Exception:
+                                    if opened_rate is not None:
+                                        opened_rate = None
+                                        break
+                            if opened_rate is None and mic.current(self.live_on, generation) and not self.stop_flag.is_set():
+                                mic.retry()
                                 if not warned_unavailable:
                                     warned_unavailable = True
-                                    print(f"[WIN-AUDIO] Microphone stream unavailable: {last_exc}", flush=True)
+                                    print("[WIN-AUDIO] Microphone stream unavailable", flush=True)
                                     self.ui_queue.put(("say", tr(resolve_language(self.ui_language_pref), "msg_mic_unavailable")))
                                 await asyncio.sleep(2.0)
 

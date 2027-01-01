@@ -288,6 +288,11 @@ class RichWindowsUIMixin:
             low = "working"
         if not self.live_on and low in ("idle", "live", "listening", "paused"):
             low = "paused"
+        mic = getattr(self, "microphone", None)
+        if mic and self.live_on and low in ("idle", "live", "listening", "hearing") and not busy:
+            if mic.busy or mic.muted or mic.status == "mic_retry":
+                key = "mic_local" if mic.busy else "mic_off" if mic.muted else "mic_wait"
+                return self._t(key), p["amber"], False, False
         text = status_label_text(self._lang(), low)
         if low == "paused":
             return text, p["secondary"], False, False
@@ -498,7 +503,7 @@ class RichWindowsUIMixin:
         pill = bar.crop((sp(9), (h - mh) // 2, sp(9) + mw, (h - mh) // 2 + mh))
         pill.alpha_composite(theme.rounded(mw, mh, mh // 2, fill))
         if not wave:
-            icon = "mic_off" if not self.live_on else "rerun"
+            icon = "mic_off" if not self.live_on or text == self._t("mic_off") else "rerun"
             glyph = theme.render_icon(icon, sp(17), accent)
             pill.alpha_composite(glyph, (sp(10), (mh - glyph.height) // 2))
         pill.alpha_composite(title, (sp(40), (mh - title.height) // 2))
@@ -1388,6 +1393,7 @@ class RichWindowsUIMixin:
                 self._draw_settings()
 
         for tab, glyph, badge in (("api", "key", "#0DAAC4"), ("general", "gear", "#81818A"),
+                                  ("microphone", "waveform", "#E65943"),
                                   ("permissions", "lock", "#10B981"), ("shortcuts", "keyboard", "#85858E")):
             active = self._settings_tab == tab
             nav = self._frame(sidebar, height=sp(35), takefocus=True)
@@ -1445,6 +1451,12 @@ class RichWindowsUIMixin:
             self._api_fields(body)
         elif self._settings_tab == "general":
             self._general_fields(body)
+        elif self._settings_tab == "microphone":
+            if __package__:
+                from .microphones import add_controls
+            else:
+                from microphones import add_controls
+            add_controls(self, body)
         elif self._settings_tab == "permissions":
             self._permissions(body)
         else:

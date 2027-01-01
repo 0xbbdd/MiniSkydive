@@ -358,6 +358,8 @@ def render_icon(name: str, size: int, color_hex: str, *, bg_hex: str | None = No
         d.ellipse([p(.03, .26), p(.50, .73)], outline=col, width=lw)
         d.line([p(.46, .50), p(.93, .50), p(.93, .68)], fill=col, width=lw)
         d.line([p(.74, .50), p(.74, .66)], fill=col, width=lw)
+    elif name == "chevron":
+        d.line([p(.18, .36), p(.5, .67), p(.82, .36)], fill=col, width=lw, joint="curve")
     elif name == "list":
         d.rounded_rectangle([p(.055, .13), p(.945, .87)], radius=ss * .14, outline=col, width=lw)
         for yy in (.39, .61):

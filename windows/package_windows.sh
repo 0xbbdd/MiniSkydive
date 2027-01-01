@@ -37,6 +37,7 @@ rsync -a --exclude '__pycache__' --exclude '*.pyc' --exclude '*.pyo' --exclude '
 rsync -a --exclude '.DS_Store' "$ROOT/plugin" "$PKG/"
 cp "$ROOT/windows/miniskydive_win.py" "$PKG/windows/miniskydive_win.py"
 cp "$ROOT/windows/ui_i18n.py" "$PKG/windows/ui_i18n.py"
+cp "$ROOT/windows/microphones.py" "$PKG/windows/microphones.py"
 cp "$ROOT/windows/ui_theme.py" "$PKG/windows/ui_theme.py"
 cp "$ROOT/windows/ui_glass.py" "$PKG/windows/ui_glass.py"
 cp "$ROOT/windows/ui_components.py" "$PKG/windows/ui_components.py"
