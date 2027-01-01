@@ -315,10 +315,15 @@ def test_http_tts_falls_back_when_no_audio_is_returned(tmp_path, monkeypatch, st
 
     import httpx
 
-    from skydive_agent.api.skydive_session import SkydiveAppSession
+    from skydive_agent.api import skydive_session
     from skydive_agent.audio import tts
 
+    now = 100.0
+    monkeypatch.setattr(skydive_session, "time", SimpleNamespace(monotonic=lambda: now))
+
     def respond(request):
+        nonlocal now
+        now += 3.0  # Longer than the playback estimate for "Ready".
         headers = {"Content-Type": content_type} if content_type else {}
         return httpx.Response(status, headers=headers, content=body)
 
@@ -327,7 +332,7 @@ def test_http_tts_falls_back_when_no_audio_is_returned(tmp_path, monkeypatch, st
         cfg.context.runs_dir = str(tmp_path)
         cfg.tts = TTSConfig(enabled=True, mode="http", endpoint="https://tts.example.com/v1/audio/speech")
         rt = SkyDiveRuntime(cfg, llm=ScriptedLLM(), asr=ScriptedASR())
-        session = SkydiveAppSession(None, rt)
+        session = skydive_session.SkydiveAppSession(None, rt)
         session.emit = AsyncMock()
         async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
             async def synthesize(text, config):
@@ -336,6 +341,7 @@ def test_http_tts_falls_back_when_no_audio_is_returned(tmp_path, monkeypatch, st
             monkeypatch.setattr(tts, "synthesize_http_speech", synthesize)
             await session.maybe_speak_reply("Ready")
             await session._tts_synth_task
+            assert session._is_tts_speaking()
         await rt.aclose()
         session.emit.assert_awaited_once()
         args, data = session.emit.await_args
@@ -347,6 +353,55 @@ def test_http_tts_falls_back_when_no_audio_is_returned(tmp_path, monkeypatch, st
             assert base64.b64decode(data["audio_base64"]) == body
         else:
             assert "audio_base64" not in data
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("reason", ["voice_barge_in", "user_esc"])
+def test_interrupt_pending_http_tts(tmp_path, monkeypatch, reason):
+    from unittest.mock import AsyncMock, call
+
+    from skydive_agent.api.skydive_session import SkydiveAppSession
+    from skydive_agent.audio import tts
+
+    async def check():
+        started = asyncio.Event()
+
+        async def synthesize(text, config):
+            started.set()
+            try:
+                await asyncio.Future()
+            except asyncio.CancelledError:
+                return b"late", "audio/wav"
+
+        monkeypatch.setattr(tts, "synthesize_http_speech", synthesize)
+        cfg = AppConfig(vad=VADConfig(backend="energy", speech_dbfs=-38, start_ms=90))
+        cfg.context.runs_dir = str(tmp_path)
+        cfg.tts = TTSConfig(enabled=True, mode="http")
+        rt = SkyDiveRuntime(cfg, llm=ScriptedLLM(), asr=ScriptedASR())
+        session = SkydiveAppSession(None, rt)
+        session.emit = AsyncMock()
+        try:
+            await session.maybe_speak_reply("Ready")
+            task = session._tts_synth_task
+            await asyncio.wait_for(started.wait(), timeout=1)
+            if reason == "user_esc":
+                assert session.runtime.is_idle
+                session._on_global_esc(is_double=False)
+            else:
+                # About -33 dBFS RMS: above normal VAD, below the playback gate.
+                pcm = _sine_pcm16_24k(0.04, dbfs=-30)
+                for seq in range(3):
+                    await session.handle_binary(_pack_media_packet(2, seq * 0.04, seq, pcm))
+                assert session.runtime.vad.in_speech
+                assert call("live.activity", who="user", active=True) in session.emit.await_args_list
+            await asyncio.wait_for(asyncio.shield(task), timeout=1)
+            assert call("tts.stop", reason=reason) in session.emit.await_args_list
+            assert all(c.args[0] != "tts.speak" for c in session.emit.await_args_list)
+        finally:
+            await session.interrupt_tts()
+            await session.runtime.aclose()
+            await rt.aclose()
 
     asyncio.run(check())
 
