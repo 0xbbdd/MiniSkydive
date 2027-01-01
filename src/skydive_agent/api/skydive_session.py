@@ -597,6 +597,9 @@ class SkydiveAppSession:
         self._asr_in_flight: int = 0
         self._utterance_gen: int = 0
         self._speech_cancel_gen: int = 0
+        self._input_seq = 0
+        self._accepted_input_seq = 0
+        self._input_lock = asyncio.Lock()
         self._early_dispatch_tasks: set[asyncio.Task[Any]] = set()
         self._partial_asr_task: asyncio.Task[Any] | None = None
         self._last_partial_text: str = ""
@@ -1127,10 +1130,29 @@ class SkydiveAppSession:
         except Exception:
             pass
 
-    async def _start_task(self, text: str, *, source: str) -> None:
+    async def _start_task(
+        self, text: str, *, source: str, asr_seq: int | None = None, elapsed_ms: float | None = None,
+    ) -> None:
         goal = text.strip()
         if not goal:
             return
+        # Keep recognition concurrent. Only an accepted input can supersede earlier utterances.
+        if asr_seq is None:
+            self._input_seq += 1
+        seq = self._input_seq if asr_seq is None else asr_seq
+        async with self._input_lock:
+            if seq <= self._accepted_input_seq:
+                return
+            self._accepted_input_seq = seq
+            self._pending_asr_elapsed_ms = elapsed_ms
+            if asr_seq is not None:
+                cancel_gen = self._speech_cancel_gen
+                await self.emit("live.transcript", role="user", text=goal, final=True)
+                if cancel_gen != self._speech_cancel_gen:
+                    return
+            await self._start_accepted_task(goal, source=source)
+
+    async def _start_accepted_task(self, goal: str, *, source: str) -> None:
         await self.interrupt_tts("new_input")
         self._watch_paused_by_escape = False
         self._consecutive_watch_noops = 0
@@ -1148,8 +1170,6 @@ class SkydiveAppSession:
                     raise
             except Exception:
                 pass
-        if source != "voice":
-            self._pending_asr_elapsed_ms = None
         # Stop any previous active task/watch FIRST so its `task.stopped` closes the OLD task_id, not the new one!
         if not self.runtime.is_idle:
             await self.runtime.stop_current(reason="superseded_by_new_input")
@@ -1272,28 +1292,29 @@ class SkydiveAppSession:
 
     def _spawn_asr_job(self, pcm16k: bytes) -> None:
         self._asr_in_flight += 1
+        self._input_seq += 1
+        seq = self._input_seq
         cancel_gen = self._speech_cancel_gen
         rate = self.runtime.cfg.vad.sample_rate
 
         async def _run() -> None:
             try:
                 asr_ev = await self.runtime.asr.transcribe(pcm16k, rate)
-                if cancel_gen != self._speech_cancel_gen:
+                if cancel_gen != self._speech_cancel_gen or seq <= self._accepted_input_seq:
                     return
                 transcript = asr_ev.text.strip()
                 print(f"[ASR] {asr_ev.elapsed_ms:.0f}ms -> {transcript!r}", flush=True)
                 if transcript and not _is_voice_filler(transcript):
-                    self._pending_asr_elapsed_ms = float(asr_ev.elapsed_ms)
-                    await self.emit("live.transcript", role="user", text=transcript, final=True)
-                    if cancel_gen == self._speech_cancel_gen:
-                        await self._start_task(transcript, source="voice")
+                    await self._start_task(
+                        transcript, source="voice", asr_seq=seq, elapsed_ms=float(asr_ev.elapsed_ms),
+                    )
                 else:
                     if transcript:
                         print(f"[ASR] Ignored filler noise: {transcript!r}", flush=True)
                     self.runtime.set_soft_pause(False)
                     await self.set_label("Listening" if self.live_on else "Idle")
             except Exception as exc:
-                if cancel_gen != self._speech_cancel_gen:
+                if cancel_gen != self._speech_cancel_gen or seq < self._accepted_input_seq:
                     return
                 self.runtime.set_soft_pause(False)
                 print(f"[ASR ERROR] {exc}", flush=True)
