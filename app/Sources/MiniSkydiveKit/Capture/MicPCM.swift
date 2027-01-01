@@ -40,7 +40,16 @@ final class MicPCM {
             }
             return status == noErr ? data : nil
         }
-        guard let format = AVAudioFormat(streamDescription: stream),
+        let layout: AVAudioChannelLayout? = {
+            var layoutSize = 0
+            if let ptr = CMAudioFormatDescriptionGetChannelLayout(description, sizeOut: &layoutSize), layoutSize > 0 {
+                return AVAudioChannelLayout(layout: ptr)
+            }
+            return f.mChannelsPerFrame > 2
+                ? AVAudioChannelLayout(layoutTag: kAudioChannelLayoutTag_DiscreteInOrder | f.mChannelsPerFrame)
+                : nil
+        }()
+        guard let format = AVAudioFormat(streamDescription: stream, channelLayout: layout),
               let pcm = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(sample.numSamples))
         else { return nil }
         pcm.frameLength = pcm.frameCapacity
@@ -147,16 +156,23 @@ struct MicPackets {
     mutating func append(_ pcm: Data) -> [(Data, Float)] {
         pending.append(pcm)
         var packets: [(Data, Float)] = []
-        while pending.count >= 1920 {
-            let packet = Data(pending.prefix(1920))
-            pending.removeFirst(1920)
-            let power = packet.withUnsafeBytes { bytes in
-                bytes.bindMemory(to: Int16.self).reduce(0.0) { sum, value in
-                    let sample = Double(value) / 32768.0
-                    return sum + sample * sample
+        var offset = pending.startIndex
+        while pending.endIndex - offset >= 1920 {
+            let packet = pending.subdata(in: offset ..< (offset + 1920))
+            offset += 1920
+            var power = 0.0
+            packet.withUnsafeBytes { bytes in
+                var i = 0
+                while i + 1 < bytes.count {
+                    let sample = Double(Int16(bitPattern: UInt16(bytes[i]) | (UInt16(bytes[i + 1]) << 8))) / 32768.0
+                    power += sample * sample
+                    i += 2
                 }
             }
             packets.append((packet, Float(min(1, sqrt(power / 960) * 6.5))))
+        }
+        if offset > pending.startIndex {
+            pending = offset < pending.endIndex ? pending.subdata(in: offset ..< pending.endIndex) : Data()
         }
         return packets
     }

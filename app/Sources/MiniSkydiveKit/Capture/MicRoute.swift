@@ -98,12 +98,12 @@ enum MicTopology {
     }
 }
 
-/// CoreAudio requires the same queue and block objects on removal.
+/// CoreAudio requires the same queue and ObjC block pointer on removal.
 struct MicListener {
     let id: AudioObjectID
     var key: AudioObjectPropertyAddress
     let queue: DispatchQueue
-    let block: AudioObjectPropertyListenerBlock
+    let block: @convention(block) (UInt32, UnsafePointer<AudioObjectPropertyAddress>) -> Void
 
     static func install(route: RouteKey?, queue: DispatchQueue, changed: @escaping () -> Void) -> [Self] {
         var listeners: [Self] = []

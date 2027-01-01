@@ -636,6 +636,7 @@ class SkydiveAppSession:
         self._esc_monitor: GlobalEscMonitor | None = None
         self._realtime: RealtimeSessionBridge | None = None
         self._tts_utterance_id: int = 0
+        self._tts_dispatched_utterance_id: int = 0
         self._tts_speaking_until: float = 0.0
         self._tts_client_speaking: bool = False
         self._tts_synth_task: asyncio.Task[Any] | None = None
@@ -707,6 +708,7 @@ class SkydiveAppSession:
         self._tts_speaking_until = 0.0
         self._tts_client_speaking = False
         self._tts_utterance_id += 1
+        self._tts_dispatched_utterance_id = self._tts_utterance_id
         if was_active:
             await self.emit("tts.stop", reason=reason)
 
@@ -729,6 +731,8 @@ class SkydiveAppSession:
             if uid != self._tts_utterance_id:
                 return
             # Pending synthesis produces no echo. Start the estimate at playback dispatch.
+            self._tts_dispatched_utterance_id = uid
+            self._tts_client_speaking = False
             self._tts_speaking_until = time.monotonic() + est_dur
             await self.emit(
                 "tts.speak",
@@ -1224,6 +1228,7 @@ class SkydiveAppSession:
         self.runtime.vad.reset()
         for task in self._asr_tasks | self._early_dispatch_tasks:
             task.cancel()
+        self.runtime.set_soft_pause(False)
 
     def _spawn_partial_asr_job(self, pcm16k: bytes, gen: int) -> None:
         if self._partial_asr_task is not None and not self._partial_asr_task.done():
@@ -1311,19 +1316,23 @@ class SkydiveAppSession:
                 else:
                     if transcript:
                         print(f"[ASR] Ignored filler noise: {transcript!r}", flush=True)
-                    self.runtime.set_soft_pause(False)
-                    await self.set_label("Listening" if self.live_on else "Idle")
+                    if not self.runtime.vad.in_speech and self._asr_in_flight <= 1:
+                        self.runtime.set_soft_pause(False)
+                        if self.runtime.is_idle:
+                            await self.set_label("Listening" if self.live_on else "Idle")
             except Exception as exc:
                 if cancel_gen != self._speech_cancel_gen or seq < self._accepted_input_seq:
                     return
-                self.runtime.set_soft_pause(False)
+                if not self.runtime.vad.in_speech and self._asr_in_flight <= 1:
+                    self.runtime.set_soft_pause(False)
                 print(f"[ASR ERROR] {exc}", flush=True)
                 await self.emit(
                     "error",
                     code="audio",
                     message=f"Voice transcription unavailable: {str(exc)[:100]}",
                 )
-                await self.set_label("Listening" if self.live_on else "Idle")
+                if not self.runtime.vad.in_speech and self._asr_in_flight <= 1 and self.runtime.is_idle:
+                    await self.set_label("Listening" if self.live_on else "Idle")
 
         def done(task: asyncio.Task[Any]) -> None:
             self._asr_tasks.discard(task)
@@ -1647,7 +1656,9 @@ class SkydiveAppSession:
         if etype == "tts.state":
             speaking = bool(d.get("speaking", False))
             utterance_id = d.get("utterance_id")
-            if utterance_id is not None and utterance_id != self._tts_utterance_id:
+            if utterance_id is not None and (
+                type(utterance_id) is not int or utterance_id != self._tts_dispatched_utterance_id
+            ):
                 return
             self._tts_client_speaking = speaking
             if not speaking:

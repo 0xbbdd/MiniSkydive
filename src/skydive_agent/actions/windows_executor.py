@@ -408,6 +408,52 @@ def _get_uipi_dlls() -> tuple[Any, Any, Any, Any, bool]:
     )
 
 
+_GDI_DLL_CACHE: tuple[Any, Any] | None = None
+
+
+def _get_gdi_dlls() -> tuple[Any, Any]:
+    """Return 64-bit prototype-safe `(user32, gdi32)` instances for GDI screen-capture fallback."""
+    global _GDI_DLL_CACHE
+    windll = getattr(ctypes, "windll", None)
+    win_dll_cls = getattr(ctypes, "WinDLL", None)
+    lib_loader_cls = getattr(ctypes, "LibraryLoader", None)
+    if win_dll_cls is not None and lib_loader_cls is not None and isinstance(windll, lib_loader_cls):
+        if _GDI_DLL_CACHE is None:
+            u32 = win_dll_cls("user32", use_last_error=True)
+            g32 = win_dll_cls("gdi32", use_last_error=True)
+            P = ctypes.c_void_p
+            if hasattr(u32, "GetDC"):
+                u32.GetDC.argtypes = [P]
+                u32.GetDC.restype = P
+            if hasattr(u32, "ReleaseDC"):
+                u32.ReleaseDC.argtypes = [P, P]
+                u32.ReleaseDC.restype = ctypes.c_int
+            if hasattr(g32, "CreateCompatibleDC"):
+                g32.CreateCompatibleDC.argtypes = [P]
+                g32.CreateCompatibleDC.restype = P
+            if hasattr(g32, "CreateDIBSection"):
+                g32.CreateDIBSection.argtypes = [P, P, ctypes.c_uint32, ctypes.POINTER(P), P, ctypes.c_uint32]
+                g32.CreateDIBSection.restype = P
+            if hasattr(g32, "SelectObject"):
+                g32.SelectObject.argtypes = [P, P]
+                g32.SelectObject.restype = P
+            if hasattr(g32, "BitBlt"):
+                g32.BitBlt.argtypes = [
+                    P, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                    P, ctypes.c_int, ctypes.c_int, ctypes.c_uint32,
+                ]
+                g32.BitBlt.restype = ctypes.c_int
+            if hasattr(g32, "DeleteObject"):
+                g32.DeleteObject.argtypes = [P]
+                g32.DeleteObject.restype = ctypes.c_int
+            if hasattr(g32, "DeleteDC"):
+                g32.DeleteDC.argtypes = [P]
+                g32.DeleteDC.restype = ctypes.c_int
+            _GDI_DLL_CACHE = (u32, g32)
+        return _GDI_DLL_CACHE
+    return (getattr(windll, "user32", None), getattr(windll, "gdi32", None))
+
+
 def _last_win32_error(kernel32: Any, use_ctypes_last_error: bool, default: int = 0) -> int:
     if use_ctypes_last_error and hasattr(ctypes, "get_last_error"):
         return int(ctypes.get_last_error())
@@ -972,8 +1018,7 @@ def capture_windows_image(*, max_edge: int = 1280, display_target: str = "auto")
         rgb = None
 
     if rgb is None:
-        user32 = ctypes.windll.user32  # type: ignore[attr-defined]
-        gdi32 = ctypes.windll.gdi32  # type: ignore[attr-defined]
+        user32, gdi32 = _get_gdi_dlls()
         hdc_screen = user32.GetDC(0)
         if not hdc_screen:
             raise RuntimeError("Win32 GetDC(0) failed (desktop may be locked / UAC secure desktop active)")

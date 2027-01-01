@@ -614,7 +614,7 @@ class MiniSkydiveWindowsClient(RichWindowsUIMixin):
         bar_h = max(self._sp(56), req_h + self._sp(8))
         bx = self.origin_x + max(16, (self.screen_w - bar_w) // 2)
         by = self.origin_y + max(32, self.screen_h - bar_h - self._sp(64))
-        self.root.geometry(f"{bar_w}x{bar_h}{int(bx):+d}{int(by):+d}")
+        self.root.geometry(f"{bar_w}x{bar_h}+{int(bx)}+{int(by)}")
         self.root.update_idletasks()
         if self.safe_ui:
             self.root.attributes("-alpha", 1.0)
@@ -805,10 +805,17 @@ class MiniSkydiveWindowsClient(RichWindowsUIMixin):
                 bar = ui_glass.hwnd_of(self.root)
                 if not _make_win32_click_through(hwnd, bar):
                     raise OSError("Overlay click-through could not be verified")
-                # Place behind the bar. Tk treats negative offsets as distances
-                # from the far edge, so use absolute virtual-desktop coordinates.
+                # Place behind the bar's full native glass stack (bar -> [ink] -> glass_surface).
+                # Tk treats negative offsets as distances from the far edge, so use absolute coords.
+                surface = getattr(self.root, "glass_surface", None)
+                s_hwnd = getattr(surface, "hwnd", None)
+                ink_hwnd = getattr(getattr(surface, "ink", None), "hwnd", None)
+                behind = (
+                    s_hwnd if isinstance(s_hwnd, int) and s_hwnd > 0
+                    else (ink_hwnd if isinstance(ink_hwnd, int) and ink_hwnd > 0 else bar)
+                )
                 if not ui_glass.user32().SetWindowPos(
-                    hwnd, bar, self.origin_x, self.origin_y, self.screen_w, self.screen_h, 0x10
+                    hwnd, behind, self.origin_x, self.origin_y, self.screen_w, self.screen_h, 0x10
                 ):
                     raise OSError("Overlay placement failed")
             except (OSError, AttributeError, ctypes.ArgumentError) as exc:
@@ -875,7 +882,7 @@ class MiniSkydiveWindowsClient(RichWindowsUIMixin):
             return
         nx = int(event.x_root - self._drag_origin[0])
         ny = int(event.y_root - self._drag_origin[1])
-        self.root.geometry(f"{nx:+d}{ny:+d}")
+        self.root.geometry(f"+{nx}+{ny}")
 
     def _post_net(self, kind: str, payload: Any) -> bool:
         loop, out_queue = self.net_loop, self.out_queue
@@ -1212,7 +1219,7 @@ class MiniSkydiveWindowsClient(RichWindowsUIMixin):
             dlg_h = min(max(360, self.screen_h - sp(40)), max(sp(460), req_h + sp(20)))
             dx = self.origin_x + max(20, (self.screen_w - dlg_w) // 2)
             dy = self.origin_y + max(20, (self.screen_h - dlg_h) // 2)
-            win.geometry(f"{dlg_w}x{dlg_h}{int(dx):+d}{int(dy):+d}")
+            win.geometry(f"{dlg_w}x{dlg_h}+{int(dx)}+{int(dy)}")
             _apply_window_visual_polish(win, dlg_w, dlg_h, rounded_capsule=False, dark_titlebar=True)
 
         # ------------------------------------------------------------------

@@ -139,13 +139,31 @@ def load_pil_font(size: int, *, bold: bool = False, mono: bool = False, latin: b
         ]
     if latin and not mono:
         candidates.reverse()
+    if sys.platform != "win32":
+        if mono:
+            candidates.extend([
+                "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf" if bold else "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+                "/System/Library/Fonts/Menlo.ttc",
+            ])
+        else:
+            candidates.extend([
+                "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc" if bold else "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+                "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+                "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+                "/System/Library/Fonts/PingFang.ttc",
+                "/System/Library/Fonts/SFNS.ttf",
+            ])
+    target_px = max(8, int(size))
     for path in candidates:
         if Path(path).is_file():
             try:
-                return ImageFont.truetype(path, max(8, int(size)))
+                return ImageFont.truetype(path, target_px)
             except Exception:
                 continue
-    return ImageFont.load_default()
+    try:
+        return ImageFont.load_default(size=target_px)
+    except TypeError:
+        return ImageFont.load_default()
 
 
 @lru_cache(maxsize=64)

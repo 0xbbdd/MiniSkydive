@@ -26,16 +26,33 @@ def sanitize_api_token(raw: str | None) -> str:
     return sanitize_ascii_field(raw)
 
 
+def _normalize_no_proxy_entry(host: str) -> str:
+    """Rewrite scheme-less bracketed IPv6 literals/host:port entries into httpx-compatible forms."""
+    import ipaddress
+
+    if host.startswith("[") and "://" not in host:
+        close = host.find("]")
+        if close > 1:
+            addr_part = host[1:close]
+            rest = host[close + 1 :]
+            try:
+                ipaddress.IPv6Address(addr_part)
+            except ValueError:
+                return host
+            if not rest:
+                return addr_part
+            if rest.startswith(":") and rest[1:].isdigit():
+                return f"all://{host}"
+    return host
+
+
 def ensure_loopback_no_proxy() -> None:
-    """Keep local tunnels direct and make IPv6 loopback parseable by httpx."""
+    """Keep local tunnels direct and make bracketed IPv6 NO_PROXY entries parseable by httpx."""
     # Creating a lower-case variable can shadow an existing NO_PROXY on Unix.
     keys = [key for key in ("NO_PROXY", "no_proxy") if key in os.environ]
     for key in keys or ["NO_PROXY"]:
         current = os.environ.get(key, "")
-        hosts = [host.strip() for host in current.split(",") if host.strip()]
-        # httpx adds brackets to bare IPv6 literals itself. Only rewrite the
-        # exact loopback entry, leaving URL patterns and other hosts alone.
-        hosts = ["::1" if host == "[::1]" else host for host in hosts]
+        hosts = [_normalize_no_proxy_entry(host.strip()) for host in current.split(",") if host.strip()]
         value = ",".join(dict.fromkeys([*hosts, "127.0.0.1", "localhost", "::1"]))
         if value != current:
             os.environ[key] = value

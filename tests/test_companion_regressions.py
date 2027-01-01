@@ -235,3 +235,115 @@ def test_plain_rich_bar_restores_opaque_background(monkeypatch, safe_ui):
     else:
         client.root.wm_attributes.assert_called_once_with("-transparentcolor", "")
     assert client._plain_bar
+
+
+def test_no_proxy_normalizes_bracketed_ipv6_literals_and_ports(monkeypatch):
+    import os
+    import httpx
+    from skydive_agent.config import LLMConfig
+    from skydive_agent.llm.client import UnifiedDualModeLLM
+
+    monkeypatch.delenv("no_proxy", raising=False)
+    monkeypatch.setenv("NO_PROXY", "localhost,[::1],[2001:db8::1],[::1]:8080")
+    llm = UnifiedDualModeLLM(LLMConfig(base_url="http://127.0.0.1:8000/v1", model="test"))
+    try:
+        entries = os.environ["NO_PROXY"].split(",")
+        assert "::1" in entries
+        assert "2001:db8::1" in entries
+        assert "all://[::1]:8080" in entries
+        assert "[::1]" not in entries
+    finally:
+        import asyncio
+        asyncio.run(llm.aclose())
+
+
+def test_filler_asr_does_not_unpause_while_user_is_still_speaking(tmp_path):
+    import asyncio
+    from unittest.mock import AsyncMock
+    from skydive_agent.agent.runtime import SkyDiveRuntime
+    from skydive_agent.api.skydive_session import SkydiveAppSession
+    from skydive_agent.config import AppConfig, VADConfig
+
+    class _FillerASR:
+        async def transcribe(self, pcm: bytes, rate: int):
+            return SimpleNamespace(text="嗯", elapsed_ms=5.0, is_final=True)
+
+    async def _run():
+        cfg = AppConfig(vad=VADConfig(backend="energy"))
+        cfg.context.runs_dir = str(tmp_path)
+        rt = SkyDiveRuntime(cfg, llm=object(), asr=_FillerASR())
+        sess = SkydiveAppSession(None, rt)
+        sess.emit = AsyncMock()
+        sess.set_label = AsyncMock()
+        sess.runtime.set_soft_pause(True)
+        sess.runtime.vad._in_speech = True  # user is still speaking!
+        sess._spawn_asr_job(b"\x00\x00" * 800)
+        await asyncio.gather(*list(sess._asr_tasks))
+        assert not sess.runtime._resume_event.is_set(), "Filler ASR must not unpause while VAD is still in speech"
+        # Pausing live mic (`_discard_pending_speech`) must release soft-pause so running tasks don't stall 6s
+        sess._discard_pending_speech()
+        assert sess.runtime._resume_event.is_set()
+        await sess.runtime.aclose()
+        await rt.aclose()
+
+    asyncio.run(_run())
+
+
+def test_tts_state_clears_previous_utterance_during_pending_http_synthesis(tmp_path, monkeypatch):
+    import asyncio
+    import json
+    from unittest.mock import AsyncMock
+    from skydive_agent.agent.runtime import SkyDiveRuntime
+    from skydive_agent.api.skydive_session import SkydiveAppSession
+    from skydive_agent.audio import tts
+    from skydive_agent.audio.asr import MockASR
+    from skydive_agent.config import AppConfig, TTSConfig, VADConfig
+
+    async def _run():
+        started = asyncio.Event()
+
+        async def _slow_synth(text, c):
+            started.set()
+            await asyncio.Future()
+            return b"", "audio/wav"
+
+        monkeypatch.setattr(tts, "synthesize_http_speech", _slow_synth)
+        cfg = AppConfig(vad=VADConfig(backend="energy"))
+        cfg.context.runs_dir = str(tmp_path)
+        cfg.tts = TTSConfig(enabled=True, mode="native")
+        rt = SkyDiveRuntime(cfg, llm=object(), asr=MockASR())
+        sess = SkydiveAppSession(None, rt)
+        sess.emit = AsyncMock()
+
+        await sess.maybe_speak_reply("First reply")
+        uid_1 = sess.emit.await_args.kwargs["utterance_id"]
+        await sess.handle_json(json.dumps({"type": "tts.state", "data": {"speaking": True, "utterance_id": uid_1}}))
+        assert sess._tts_client_speaking is True
+
+        # Switch to HTTP TTS for second reply; while synthesis is pending, uid_1 finishes playing
+        sess.runtime.cfg.tts.mode = "http"
+        await sess.maybe_speak_reply("Second reply")
+        await asyncio.wait_for(started.wait(), timeout=1.0)
+        await sess.handle_json(json.dumps({"type": "tts.state", "data": {"speaking": False, "utterance_id": uid_1}}))
+        assert sess._tts_client_speaking is False
+        assert sess._is_tts_speaking() is False
+        await sess.interrupt_tts()
+        await sess.runtime.aclose()
+        await rt.aclose()
+
+    asyncio.run(_run())
+
+
+def test_overlay_z_order_anchors_behind_glass_surface_hwnd(monkeypatch):
+    client = win.MiniSkydiveWindowsClient.__new__(win.MiniSkydiveWindowsClient)
+    client.overlay_win = Mock()
+    client.root = SimpleNamespace(glass_surface=SimpleNamespace(hwnd=9003, ink=SimpleNamespace(hwnd=9002)))
+    client.origin_x, client.origin_y, client.screen_w, client.screen_h = 0, 0, 1920, 1080
+    u32 = Mock()
+    u32.SetWindowPos.return_value = True
+    monkeypatch.setattr(win, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(ui_glass, "hwnd_of", lambda w: 9999 if w is client.overlay_win else 9001)
+    monkeypatch.setattr(win, "_make_win32_click_through", lambda hwnd, bar: hwnd == 9999 and bar == 9001)
+    monkeypatch.setattr(ui_glass, "user32", lambda: u32)
+    client._refresh_overlay_platform_mask()
+    u32.SetWindowPos.assert_called_once_with(9999, 9003, 0, 0, 1920, 1080, 0x10)

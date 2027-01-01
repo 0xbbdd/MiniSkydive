@@ -40,6 +40,8 @@ private final class SystemMicSource: MicSource {
     }
 
     func monitor(_ route: RouteKey?, queue: DispatchQueue, changed: @escaping () -> Void) {
+        for index in listeners.indices { listeners[index].remove() }
+        listeners.removeAll()
         listeners = MicListener.install(route: route, queue: queue, changed: changed)
     }
 

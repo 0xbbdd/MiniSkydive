@@ -464,13 +464,56 @@ struct MiniSkydiveKitTests {
         #expect(converter.convert(other) == nil)
     }
 
-    @Test("PCM packets preserve partial buffers and silent samples")
+    @Test("PCM packets preserve partial buffers, silent samples, and zero-offset slice compaction")
     func micPackets() {
         var packets = MicPackets()
         #expect(packets.append(Data(count: 500)).isEmpty)
         let frames = packets.append(Data(count: 3340))
         #expect(frames.count == 2)
-        #expect(frames.allSatisfy { $0.0.count == 1920 && $0.1 == 0 })
+        #expect(frames.allSatisfy { $0.0.count == 1920 && $0.0.startIndex == 0 && $0.1 == 0 })
+        // Odd remainder + multi-thousand chunk loop must keep packet startIndex at 0 without trapping
+        _ = packets.append(Data(count: 1))
+        for _ in 0..<200 {
+            let out = packets.append(Data(count: 4800))
+            #expect(out.allSatisfy { $0.0.count == 1920 && $0.0.startIndex == 0 })
+        }
+    }
+
+    @Test("Direct capture converts >2-channel discrete CMSampleBuffers without dropping audio")
+    func multiChannelDirectMicSamples() throws {
+        var asbd = AudioStreamBasicDescription(
+            mSampleRate: 48_000,
+            mFormatID: kAudioFormatLinearPCM,
+            mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked,
+            mBytesPerPacket: 16,
+            mFramesPerPacket: 1,
+            mBytesPerFrame: 16,
+            mChannelsPerFrame: 4,
+            mBitsPerChannel: 32,
+            mReserved: 0
+        )
+        var desc: CMAudioFormatDescription?
+        let dStatus = CMAudioFormatDescriptionCreate(
+            allocator: kCFAllocatorDefault, asbd: &asbd, layoutSize: 0, layout: nil,
+            magicCookieSize: 0, magicCookie: nil, extensions: nil, formatDescriptionOut: &desc)
+        #expect(dStatus == noErr)
+        let fmtDesc = try #require(desc)
+        let frames = 960
+        let byteLen = frames * 16
+        var block: CMBlockBuffer?
+        #expect(CMBlockBufferCreateWithMemoryBlock(
+            allocator: kCFAllocatorDefault, memoryBlock: nil, blockLength: byteLen,
+            blockAllocator: kCFAllocatorDefault, customBlockSource: nil, offsetToData: 0,
+            dataLength: byteLen, flags: 0, blockBufferOut: &block) == noErr)
+        let bBuf = try #require(block)
+        #expect(CMBlockBufferFillDataBytes(with: 0, blockBuffer: bBuf, offsetIntoDestination: 0, dataLength: byteLen) == noErr)
+        var sample: CMSampleBuffer?
+        #expect(CMAudioSampleBufferCreateReadyWithPacketDescriptions(
+            allocator: kCFAllocatorDefault, dataBuffer: bBuf, formatDescription: fmtDesc,
+            sampleCount: frames, presentationTimeStamp: .zero, packetDescriptions: nil, sampleBufferOut: &sample) == noErr)
+        let converter = MicPCM()
+        let converted = converter.convert(try #require(sample))
+        #expect(converted != nil && !(converted!.isEmpty))
     }
 
     @Test("MicCaptureEngine skips AVAudioEngine cleanly without crashing when no default input device exists (Issue #27)")

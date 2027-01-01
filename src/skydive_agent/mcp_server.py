@@ -27,6 +27,7 @@ from .actions.executor import (
     normalize_device_target,
 )
 from .actions.parser import parse_action_line
+from .config import ensure_loopback_no_proxy
 from .types import ScreenFrame
 
 SERVER_NAME = "skydive-computer-use"
@@ -328,6 +329,7 @@ class SkydiveMCPServer:
                 base = str(args.get("brain_url") or "http://127.0.0.1:8790").rstrip("/")
                 timeout_s = float(args.get("timeout_s", 60.0))
                 goal = str(args.get("goal") or "").strip()
+                ensure_loopback_no_proxy()
                 async with httpx.AsyncClient(timeout=timeout_s) as client:
                     if not goal:
                         resp = await client.get(f"{base}/health")
