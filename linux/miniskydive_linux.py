@@ -350,6 +350,98 @@ def _apply_x11_rounded_shape(xid: int, width: int, height: int, radius: int = 16
         pass
 
 
+_MAX_POSITIONED_INK_LABELS = 12
+INK_PALETTE: dict[str, str] = {
+    "coral": "#FF685C",
+    "amber": "#FFB547",
+    "gold": "#F5C451",
+    "sky": "#38BDF8",
+    "cyan": "#22D3EE",
+    "mint": "#34D399",
+    "emerald": "#10B981",
+    "green": "#22C55E",
+    "rose": "#F472B6",
+    "pink": "#EC4899",
+    "red": "#EF4444",
+    "violet": "#A78BFA",
+    "purple": "#9333EA",
+    "blue": "#3B82F6",
+    "orange": "#FB923C",
+    "yellow": "#FACC15",
+    "white": "#F8FAFC",
+    "ink": "#162235",
+    "black": "#111827",
+    "gray": "#94A3B8",
+    "grey": "#94A3B8",
+    "brown": "#92400E",
+}
+
+
+def _resolve_hex_color(name: str | None, default: str = "#FF685C") -> str:
+    """Resolve an ink color name or `#RRGGBB` hex string safely for Tk widgets."""
+    if not name:
+        return default
+    s = str(name).strip()
+    if s.startswith("#") and len(s) == 7 and all(ch in "0123456789abcdefABCDEF" for ch in s[1:]):
+        return s
+    return INK_PALETTE.get(s.lower(), default)
+
+
+def _safe_float(value: Any, default: float = 0.0) -> float:
+    try:
+        out = float(value)
+        return out if math.isfinite(out) else default
+    except (TypeError, ValueError):
+        return default
+
+
+def _parse_ink_command(data: dict[str, Any], screen_w: int, screen_h: int) -> dict[str, Any] | None:
+    """Normalize an `ink.draw` event (`clear`, `caption`, `label`) into a screen-space HUD command."""
+    shape = str(data.get("shape", "")).lower()
+    if shape == "clear":
+        return {"op": "clear"}
+    params = data.get("params")
+    if not isinstance(params, dict):
+        params = {}
+    raw_ttl = int(_safe_float(data.get("ttl_ms"), 10_000.0))
+    ttl_s = min(20.0, max(2.0, (raw_ttl if raw_ttl > 0 else 10_000) / 1000.0))
+
+    if shape == "caption":
+        txt = str(params.get("text", "")).strip()
+        return {"op": "caption", "text": txt, "ttl_ms": int(ttl_s * 1000)} if txt else None
+
+    if shape == "label":
+        txt = str(params.get("text", "")).strip()
+        if not txt:
+            return None
+        nx, ny = params.get("nx"), params.get("ny")
+        px, py = params.get("x"), params.get("y")
+        if nx is None and ny is None and px is None and py is None:
+            return {"op": "caption", "text": txt, "ttl_ms": int(ttl_s * 1000)}
+        sw = max(1, int(screen_w))
+        sh = max(1, int(screen_h))
+        if nx is not None and ny is not None:
+            lx = int(round(max(0.0, min(1.0, _safe_float(nx))) * sw))
+            ly = int(round(max(0.0, min(1.0, _safe_float(ny))) * sh))
+        else:
+            raw_fw = _safe_float(params.get("frame_w"), 0.0)
+            raw_fh = _safe_float(params.get("frame_h"), 0.0)
+            fw = raw_fw if raw_fw > 0 else float(sw)
+            fh = raw_fh if raw_fh > 0 else float(sh)
+            lx = int(round(max(0.0, min(1.0, _safe_float(px) / fw)) * sw))
+            ly = int(round(max(0.0, min(1.0, _safe_float(py) / fh)) * sh))
+        return {
+            "op": "label",
+            "x": lx,
+            "y": ly,
+            "text": txt,
+            "color": _resolve_hex_color(data.get("color")),
+            "bg": bool(params.get("bg", True)),
+            "ttl_s": ttl_s,
+        }
+    return None
+
+
 class _FramePublisher:
     """Assign frame IDs at publication, not across asynchronous capture."""
 
@@ -452,6 +544,7 @@ class MiniSkydiveLinuxClient:
         self._cursor_pos: tuple[float, float] = (self.screen_w * 0.5, self.screen_h * 0.5)
         self._cursor_target: tuple[float, float] = self._cursor_pos
         self._cursor_visible: bool = False
+        self._positioned_label_wins: list[tuple[Any, float]] = []
 
     def _sp(self, px: int) -> int:
         return max(1, int(round(px * self.dpi_scale)))
@@ -753,6 +846,7 @@ class MiniSkydiveLinuxClient:
 
     def _on_stop_clicked(self) -> None:
         self.tts_player.stop()
+        self._clear_ink()
         self._hide_caption()
         self._post_net("json", {"type": "computer.input.nack", "data": {"scope": "user"}})
 
@@ -905,6 +999,7 @@ class MiniSkydiveLinuxClient:
             self._tick_after_id = None
         self.tts_player.stop()
         self._wake_live_event()
+        self._clear_ink()
         self._request_owned_backend_shutdown()
         try:
             exists_fn = getattr(self.root, "winfo_exists", None)
@@ -912,6 +1007,74 @@ class MiniSkydiveLinuxClient:
                 self.root.destroy()
         except Exception:
             pass
+
+    @staticmethod
+    def _destroy_label_win(win: Any) -> None:
+        try:
+            if callable(getattr(win, "destroy", None)):
+                win.destroy()
+            elif callable(getattr(win, "withdraw", None)):
+                win.withdraw()
+        except Exception:
+            pass
+
+    def _clear_ink(self) -> None:
+        for win, _exp in list(getattr(self, "_positioned_label_wins", [])):
+            self._destroy_label_win(win)
+        if getattr(self, "_positioned_label_wins", None) is not None:
+            self._positioned_label_wins.clear()
+
+    def _show_positioned_label(self, cmd: dict[str, Any], expiry: float) -> None:
+        while len(self._positioned_label_wins) >= _MAX_POSITIONED_INK_LABELS:
+            old_win, _old_exp = self._positioned_label_wins.pop(0)
+            self._destroy_label_win(old_win)
+        tk = self.tk
+        sp = self._sp
+        lw = tk.Toplevel(self.root)
+        lw.overrideredirect(True)
+        lw.attributes("-topmost", True)
+        use_bg = bool(cmd.get("bg", True))
+        accent = str(cmd.get("color") or "#FF685C")
+        bg = "#111827" if use_bg else "#0F172A"
+        fg = "#F8FAFC" if use_bg else accent
+        lw.configure(bg=bg, highlightthickness=2, highlightbackground=accent)
+        lbl = tk.Label(
+            lw,
+            text=str(cmd.get("text") or ""),
+            fg=fg,
+            bg=bg,
+            font=("Sans", 10, "bold"),
+            padx=sp(10),
+            pady=sp(4),
+        )
+        lbl.pack()
+        lw.update_idletasks()
+        lw_w = max(80, int(getattr(lw, "winfo_reqwidth", lambda: 80)() or 80))
+        lw_h = max(40, int(getattr(lw, "winfo_reqheight", lambda: 40)() or 40))
+        max_x = max(8, self.screen_w - lw_w - 8)
+        max_y = max(8, self.screen_h - lw_h - 8)
+        gx = self.origin_x + max(8, min(max_x, int(cmd.get("x", 0))))
+        gy = self.origin_y + max(8, min(max_y, int(cmd.get("y", 0))))
+        lw.geometry(f"{int(gx):+d}{int(gy):+d}")
+        if lw.winfo_id():
+            _try_make_x11_window_click_through(int(lw.winfo_id()))
+        self._positioned_label_wins.append((lw, expiry))
+
+    def _apply_ink(self, payload: dict[str, Any]) -> None:
+        cmd = _parse_ink_command(payload, self.screen_w, self.screen_h)
+        if cmd is None:
+            return
+        op = cmd["op"]
+        if op == "clear":
+            self._clear_ink()
+            self._hide_caption()
+            return
+        if op == "caption":
+            self._show_caption(cmd["text"], int(cmd.get("ttl_ms") or 7000))
+            return
+        if op == "label":
+            expiry = time.monotonic() + float(cmd.get("ttl_s", 10.0))
+            self._show_positioned_label(cmd, expiry)
 
     def _show_caption(self, text: str, ttl_ms: int = 6500) -> None:
         clean = text.strip()
@@ -1513,13 +1676,7 @@ class MiniSkydiveLinuxClient:
             elif kind == "say":
                 self._show_caption(str(payload), 7000)
             elif kind == "ink":
-                shape = str(payload.get("shape", "")).lower()
-                if shape == "clear":
-                    self._hide_caption()
-                elif shape in ("caption", "label"):
-                    txt = str((payload.get("params") or {}).get("text", "")).strip()
-                    if txt:
-                        self._show_caption(txt, int(payload.get("ttl_ms") or 7000))
+                self._apply_ink(payload)
             elif kind == "cursor":
                 self._move_virtual_cursor(int(payload[0]), int(payload[1]), str(payload[2]))
             elif kind == "display_bounds":
@@ -1533,6 +1690,15 @@ class MiniSkydiveLinuxClient:
             elif kind == "tts_enabled":
                 self.tts_enabled = bool(payload)
                 self._apply_tts_btn_style()
+
+        if getattr(self, "_positioned_label_wins", None):
+            keep_labels: list[tuple[Any, float]] = []
+            for win, exp in self._positioned_label_wins:
+                if now >= exp:
+                    self._destroy_label_win(win)
+                else:
+                    keep_labels.append((win, exp))
+            self._positioned_label_wins = keep_labels
 
         if self._caption_expiry > 0 and now >= self._caption_expiry:
             self._hide_caption()
