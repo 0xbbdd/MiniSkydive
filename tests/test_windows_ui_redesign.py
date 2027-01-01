@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import sys
+import unicodedata
 from pathlib import Path
 from typing import Any
 
@@ -611,6 +612,44 @@ def test_typography_uses_static_fallback_without_variation_axes(monkeypatch):
         result = ui_theme._text_face.__wrapped__(52, 620, latin, mono)
         assert result is fallback.return_value
         fallback.assert_called_with(52, bold=True, mono=mono, latin=latin)
+
+
+def test_caption_typography_composes_hangul_before_wrapping(monkeypatch):
+    expected = "MiniSkydive 응답: 한글 자막"
+    observed = []
+    original = ui_theme._caption_lines
+
+    def record_text(text, font, limit):
+        observed.append(text)
+        return original(text, font, limit)
+
+    monkeypatch.setattr(ui_theme, "_caption_lines", record_text)
+    precomposed = ui_theme.typography(expected, 16, "#FFFFFF", max_width=160)
+    decomposed = ui_theme.typography(unicodedata.normalize("NFD", expected), 16, "#FFFFFF", max_width=160)
+
+    assert observed == [expected, expected]
+    assert precomposed.size == decomposed.size
+    assert precomposed.tobytes() == decomposed.tobytes()
+
+
+def test_windows_hangul_uses_malgun_gothic():
+    if not (ui_theme._WINDOWS_FONTS / "malgun.ttf").is_file():
+        pytest.skip("Malgun Gothic is not installed on this runner")
+
+    font = ui_theme._text_face(64, 445, False, False, hangul=True)
+    assert font.getname()[0] == "Malgun Gothic"
+    assert bytes(font.getmask("가")) != bytes(font.getmask("힣"))
+    assert ui_theme.typography("한", 16, "#FFFFFF").tobytes() != ui_theme.typography("글", 16, "#FFFFFF").tobytes()
+
+
+def test_windows_tk_accepts_the_localized_malgun_gothic_name(monkeypatch):
+    if sys.platform != "win32":
+        pytest.skip("Windows Tk font enumeration")
+    tkfont = pytest.importorskip("tkinter.font")
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(tkfont, "families", lambda _root: ("Segoe UI", "맑은 고딕"))
+    assert ui_theme.tk_hangul_family(SimpleNamespace(tk=object())) == "맑은 고딕"
 
 
 def test_glass_text_shadow_is_local_and_does_not_wrap():

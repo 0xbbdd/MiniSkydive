@@ -7,6 +7,7 @@ import math
 import sys
 import threading
 import time
+import unicodedata
 import urllib.request
 import webbrowser
 from typing import Any
@@ -97,8 +98,10 @@ class RichWindowsUIMixin:
     def _t(self, key: str, **fmt: Any) -> str:
         return tr(self._lang(), key, **fmt)
 
-    def _font(self, px: float = 13, *, bold: bool = False, mono: bool = False) -> tuple:
-        if mono:
+    def _font(self, px: float = 13, *, bold: bool = False, mono: bool = False, text: str = "") -> tuple:
+        if self._korean_face and theme.has_hangul(text):
+            face = self._korean_face
+        elif mono:
             face = "Cascadia Mono"
         elif self._lang() == "zh-CN":
             face = self._chinese_medium if self._clear_glass and not bold else self._chinese_face
@@ -111,7 +114,8 @@ class RichWindowsUIMixin:
         return theme.typography(text, self._sp(size), color, bold=bold, mono=mono, appearance=self._appearance)
 
     def _label(self, parent, text="", size=13, *, color="fg", bold=False, mono=False, **kw):
-        label = self.tk.Label(parent, text=text, font=self._font(size, bold=bold, mono=mono),
+        text = unicodedata.normalize("NFC", text)
+        label = self.tk.Label(parent, text=text, font=self._font(size, bold=bold, mono=mono, text=text),
                              bg=parent["bg"], fg=self.p.get(color, color), bd=0, padx=0, pady=0,
                              highlightthickness=0, **kw)
         if text and len(text) <= 96 and "compound" not in kw and "\n" not in text:
@@ -555,7 +559,7 @@ class RichWindowsUIMixin:
             self._action.place_forget()
         start = mw + sp(20)
         position = dict(x=start, y=h // 2, anchor="w", width=max(1, end - start), height=sp(28))
-        self.entry.configure(font=self._font(15), bg=p["bar_bg"], fg=p["fg"], insertbackground=p["action"],
+        self.entry.configure(font=self._font(15, text=self._draft.get()), bg=p["bar_bg"], fg=p["fg"], insertbackground=p["action"],
                              selectbackground=p["accent"], selectforeground="white")
         self.entry.place(**position)
         if self._draft.get() or focused:
@@ -783,7 +787,8 @@ class RichWindowsUIMixin:
     def _show_reply_card(self, text, *, is_warning=False):
         self._clear_reply()
         self._clear_rich_caption()
-        if not text.strip():
+        message = unicodedata.normalize("NFC", text.removeprefix("🎙").strip())
+        if not message:
             return
         sp, p = self._sp, self.p
         win = self._reply_win = self._floating_window()
@@ -793,11 +798,11 @@ class RichWindowsUIMixin:
         title = "card_warning" if is_warning else "card_voice_kicker" if voice else "card_reply_kicker"
         card = self._panel(win, 22, surface="bar_bg", inset=19, top=13, edge=p[accent])
         self._card_header(card, self._t(title), self._clear_reply, accent)
-        body = self.tk.Text(card, height=1, width=50, wrap="word", font=self._font(15),
+        body = self.tk.Text(card, height=1, width=50, wrap="word", font=self._font(15, text=message),
                             fg=p["fg"], bg=card["bg"], relief="flat", bd=0, highlightthickness=0,
                             spacing2=sp(2), spacing3=sp(3), padx=0, pady=0, selectbackground=p["accent"])
         body.pack(fill="x")
-        body.insert("1.0", text.removeprefix("🎙").strip())
+        body.insert("1.0", message)
         body.configure(state="disabled")
         def fit_reply(event):
             if event.width <= 1:
@@ -820,7 +825,7 @@ class RichWindowsUIMixin:
 
     def _show_rich_caption(self, text, ttl_ms=6500):
         self._clear_reply()
-        clean = text.removeprefix("🎙").strip()
+        clean = unicodedata.normalize("NFC", text.removeprefix("🎙").strip())
         if not clean:
             self._clear_rich_caption()
             return

@@ -21,6 +21,7 @@ import struct
 import sys
 import threading
 import time
+import unicodedata
 import urllib.request
 import webbrowser
 from collections import deque
@@ -53,7 +54,7 @@ if __package__:
     from . import ui_glass
     from .ui_components import RichWindowsUIMixin
     from .ui_i18n import resolve_language, tr
-    from .ui_theme import is_rich_tk
+    from .ui_theme import has_hangul, is_rich_tk, tk_hangul_family
 else:
     _WIN_DIR = str(Path(__file__).resolve().parent)
     if _WIN_DIR not in sys.path:
@@ -61,7 +62,7 @@ else:
     import ui_glass
     from ui_components import RichWindowsUIMixin
     from ui_i18n import resolve_language, tr
-    from ui_theme import is_rich_tk
+    from ui_theme import has_hangul, is_rich_tk, tk_hangul_family
 
 MEDIA_HEADER = struct.Struct(">BdI")
 _NO_PROXY_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -576,6 +577,7 @@ class MiniSkydiveWindowsClient(RichWindowsUIMixin):
         else:
             self.origin_x, self.origin_y, self.screen_w, self.screen_h = get_windows_primary_bounds()
         self.root = self.tk.Tk()
+        self._korean_face = tk_hangul_family(self.root)
         self.root.title("MiniSkydive")
         self.root.overrideredirect(True)
         self.root.attributes("-topmost", True)
@@ -781,7 +783,7 @@ class MiniSkydiveWindowsClient(RichWindowsUIMixin):
             relief="flat",
             bd=0,
             highlightthickness=0,
-            font=("Segoe UI", 10),
+            font=(self._korean_face or "Segoe UI", 10),
         )
         self.entry.pack(side="left", fill="x", expand=True, pady=sp(5), ipady=sp(2))
         self.entry.insert(0, "")
@@ -1780,17 +1782,19 @@ class MiniSkydiveWindowsClient(RichWindowsUIMixin):
         for cid in self._caption_ids:
             self.canvas.delete(cid)
         self._caption_ids.clear()
-        if not text.strip():
+        text = unicodedata.normalize("NFC", text.strip())
+        if not text:
             return
         sp = self._sp
         cx = self.screen_w // 2
         cy = self.screen_h - sp(156)
+        face = self._korean_face if self._korean_face and has_hangul(text) else "Segoe UI"
         tid = self.canvas.create_text(
             cx,
             cy + sp(7),
-            text=text.strip(),
+            text=text,
             fill="#F8FAFC",
-            font=("Segoe UI", 12, "bold"),
+            font=(face, 12, "bold"),
             width=min(sp(740), self.screen_w - sp(120)),
             justify="left",
         )
@@ -1841,7 +1845,7 @@ class MiniSkydiveWindowsClient(RichWindowsUIMixin):
         fh = float(params.get("frame_h") or self.screen_h)
 
         if shape == "label":
-            txt = str(params.get("text", "")).strip()
+            txt = unicodedata.normalize("NFC", str(params.get("text", "")).strip())
             if not txt:
                 return
             nx = params.get("nx")
@@ -1851,7 +1855,8 @@ class MiniSkydiveWindowsClient(RichWindowsUIMixin):
             else:
                 lx = int(float(params.get("x", 0)) / max(1.0, fw) * self.screen_w)
                 ly = int(float(params.get("y", 0)) / max(1.0, fh) * self.screen_h)
-            tid = self.canvas.create_text(lx, ly, text=txt, fill="#FFFFFF", font=("Segoe UI", 12, "bold"), anchor="nw")
+            face = self._korean_face if self._korean_face and has_hangul(txt) else "Segoe UI"
+            tid = self.canvas.create_text(lx, ly, text=txt, fill="#FFFFFF", font=(face, 12, "bold"), anchor="nw")
             bbox = self.canvas.bbox(tid) or (lx, ly, lx + 80, ly + 24)
             rid = self.canvas.create_rectangle(
                 bbox[0] - 10, bbox[1] - 5, bbox[2] + 10, bbox[3] + 5, fill="#111827", outline=color, width=2

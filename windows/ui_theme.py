@@ -3,13 +3,33 @@ from __future__ import annotations
 
 import ctypes
 import math
+import os
+import re
 import sys
+import unicodedata
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
+
+_WINDOWS_FONTS = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts"
+_HANGUL = re.compile(r"[\u1100-\u11FF\u3130-\u318F\uA960-\uA97F\uAC00-\uD7FF\uFFA0-\uFFDC]")
+
+
+def has_hangul(text: str) -> bool:
+    return _HANGUL.search(text) is not None
+
+
+def tk_hangul_family(root: Any) -> str | None:
+    if sys.platform != "win32" or not hasattr(root, "tk"):
+        return None
+    from tkinter import font
+
+    families = set(font.families(root))
+    return next((name for name in ("Malgun Gothic", "맑은 고딕", "Gulim", "굴림") if name in families), None)
+
 
 # Neutral materials keep the accent confined to actions, focus and activity.
 PALETTES = {
@@ -124,7 +144,8 @@ def apply_win32_window_chrome(hwnd: int, *, dark: bool = True, round_corners: bo
 
 
 @lru_cache(maxsize=48)
-def load_pil_font(size: int, *, bold: bool = False, mono: bool = False, latin: bool = False) -> ImageFont.ImageFont:
+def load_pil_font(size: int, *, bold: bool = False, mono: bool = False, latin: bool = False,
+                  hangul: bool = False) -> ImageFont.ImageFont:
     candidates: list[str]
     if mono:
         candidates = [
@@ -139,6 +160,9 @@ def load_pil_font(size: int, *, bold: bool = False, mono: bool = False, latin: b
         ]
     if latin and not mono:
         candidates.reverse()
+    if hangul:
+        korean = ["malgunbd.ttf", "malgun.ttf", "gulim.ttc"] if bold else ["malgun.ttf", "gulim.ttc"]
+        candidates[:0] = [str(_WINDOWS_FONTS / name) for name in korean]
     if sys.platform != "win32":
         if mono:
             candidates.extend([
@@ -167,8 +191,10 @@ def load_pil_font(size: int, *, bold: bool = False, mono: bool = False, latin: b
 
 
 @lru_cache(maxsize=64)
-def _text_face(size: int, weight: int, latin: bool, mono: bool):
+def _text_face(size: int, weight: int, latin: bool, mono: bool, hangul: bool = False):
     """Keep separate instances for each weight. FreeType variation axes are mutable."""
+    if hangul:
+        return load_pil_font(size, bold=weight >= 580, hangul=True)
     if mono:
         filename, axes = "CascadiaMono.ttf", [weight]
     elif latin:
@@ -229,19 +255,21 @@ def typography(text: str, px: int, color: str, *, bold: bool = False, mono: bool
                appearance: str = "dark", max_width: int | None = None) -> Image.Image:
     """Align labels by the script's optical center, independent of descenders."""
     ss = 4
+    text = unicodedata.normalize("NFC", text)
+    hangul = has_hangul(text)
     latin = all(ord(c) < 0x250 or c in "…—–•●" for c in text)
     regular, emphasis = {"light": (425, 580), "dark": (445, 590), "glass": (500, 625)}[appearance]
     weight = emphasis if bold else regular
     if px <= 13:
         weight += 15
-    font = _text_face(px * ss, weight, latin, mono and latin)
+    font = _text_face(px * ss, weight, latin, mono and latin, hangul)
     lines = _caption_lines(text, font, max(1, max_width - 2) * ss) if max_width else [text]
     bounds = [font.getbbox(line) for line in lines]
     width = max(math.ceil((right - min(0, left)) / ss) for left, _, right, _ in bounds) + 2
     height = max(round(px * 1.38), max(math.ceil((bottom - top) / ss) for _, top, _, bottom in bounds) + 2)
     step = height + round(px * .12)
     mask = Image.new("L", (width * ss, (height + (len(lines) - 1) * step) * ss))
-    reference = text if text == "●" else "H" if latin else "国"
+    reference = "한" if hangul else (text if text == "●" else "H" if latin else "国")
     _, cap_top, _, cap_bottom = font.getbbox(reference)
     center = (height * ss - cap_top - cap_bottom) // 2
     draw = ImageDraw.Draw(mask)
