@@ -42,6 +42,16 @@ def test_package_windows_sh_preflights_toolchain():
     assert ".venv/bin/python" in preflight
 
 
+def test_install_linux_sh_checks_ensurepip_before_venv_branch():
+    sh = _text("linux/install_linux.sh")
+    # Without python3-venv (Debian/Ubuntu), venv --help succeeds but the actual
+    # venv creation fails; the script must fall through to the uv path instead.
+    assert '"$PYTHON_BIN" -c \'import ensurepip\'' in sh
+    ensurepip_probe = sh.index("import ensurepip")
+    uv_fallback = sh.index("uv venv --python 3.12")
+    assert ensurepip_probe < uv_fallback
+
+
 def test_install_plugin_ps1_writes_bomless_utf8_json():
     ps1 = _text("plugin/install_plugin.ps1")
     assert "UTF8Encoding($false)" in ps1
