@@ -2,10 +2,16 @@
 import asyncio
 import json
 import struct
+import sys
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock, call
 
 import pytest
+
+ROOT = str(Path(__file__).resolve().parents[1])
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
 
 from skydive_agent import cli, config
 from skydive_agent.actions import windows_executor
