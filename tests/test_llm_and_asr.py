@@ -13,6 +13,40 @@ from skydive_agent.config import LLMConfig
 from skydive_agent.llm.client import UnifiedDualModeLLM
 
 
+@pytest.mark.parametrize(
+    ("url", "limit_key"),
+    [
+        ("https://api.openai.com/v1", "max_completion_tokens"),
+        ("https://proxy.example/api.openai.com/v1", "max_tokens"),
+    ],
+)
+def test_chat_completion_limits_follow_endpoint_on_all_requests(url, limit_key):
+    requests = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.method == "GET":
+            return httpx.Response(404)
+        body = json.loads(req.content)
+        requests.append(body)
+        if body["stream"]:
+            return httpx.Response(200, text='data: {"choices":[{"delta":{"content":"noop"}}]}\n\ndata: [DONE]\n\n')
+        # An empty reflection triggers a second, JSON-only request.
+        return httpx.Response(200, json={"choices": [{"message": {"content": ""}}]})
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+            cfg = LLMConfig(base_url=url, dialect="openai", action_max_tokens=96, reflect_max_tokens=128)
+            llm = UnifiedDualModeLLM(cfg, http_client=http)
+            messages = [{"role": "user", "content": "check"}]
+            assert [s async for s in llm.stream_fast_action(messages)] == ["noop"]
+            await llm.reflect_low_thinking(messages)
+            await llm.prefill_cache(messages)
+
+    asyncio.run(run())
+    budgets = [{k: v for k, v in req.items() if k in ("max_tokens", "max_completion_tokens")} for req in requests]
+    assert budgets == [{limit_key: n} for n in (96, 128, 512, 1)]
+
+
 def test_deepseek_official_api_uses_top_level_thinking_switch():
     """api.deepseek.com ignores `chat_template_kwargs`, so fast mode would silently keep thinking enabled."""
     llm = UnifiedDualModeLLM(LLMConfig(base_url="https://api.deepseek.com/v1", model="deepseek-flash"))
