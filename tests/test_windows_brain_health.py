@@ -145,3 +145,123 @@ def test_proxy_environment_does_not_break_loopback_check(healthy_server, monkeyp
     monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:9")
     monkeypatch.setenv("NO_PROXY", "localhost,127.0.0.1,[::1]")
     assert bh.check_health(healthy_server) is True
+
+
+@pytest.mark.parametrize("body", [b"", b'<html>"state"</html>', b'{"state":"idle"}',
+                                  b'{"state":0,"active_sessions":1}', b'{"state":"ok","active_sessions":"0"}'])
+def test_rejects_unrelated_ok_response(body):
+    class Foreign(_Handler):
+        payload = body
+
+    server = _serve(Foreign)
+    try:
+        assert not bh.check_health(server.server_port)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_does_not_follow_redirect(healthy_server):
+    class Redirect(_Handler):
+        def do_GET(self):
+            self.send_response(302)
+            self.send_header("Location", f"http://127.0.0.1:{healthy_server}/health")
+            self.end_headers()
+
+    server = _serve(Redirect)
+    try:
+        assert not bh.check_health(server.server_port)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.mark.parametrize("port", [-1, 0, 65536])
+def test_invalid_port(port):
+    assert not bh.check_health(port)
+    assert not bh.wait_for_brain(port)
+    assert bh.main(["--port", str(port), "--spawn"]) == 2
+
+
+@pytest.mark.parametrize("wait", ["-1", "nan", "inf", "-inf"])
+def test_invalid_wait(wait):
+    assert bh.main([f"--wait={wait}", "--spawn"]) == 2
+
+
+@pytest.mark.parametrize("exit_code", [1, None])
+def test_spawn_failure_cleanup_and_log_tail(tmp_path, monkeypatch, capsys, exit_code):
+    from unittest.mock import Mock
+
+    log = tmp_path / "brain.log"
+    log.write_text("old data", encoding="utf-8")
+    child = Mock()
+    child.poll.return_value = exit_code
+
+    def launch(cmd, **kwargs):
+        assert cmd == [sys.executable, "-m", "skydive_agent.cli", "serve", "--config", "test.toml",
+                       "--target", "windows", "--live", "--host", "127.0.0.1", "--port", "8790"]
+        assert kwargs["env"]["PYTHONIOENCODING"] == "utf-8"
+        assert log.read_bytes() == b""
+        kwargs["stdout"].writelines(f"启动 {i}\n" for i in range(30))
+        return child
+
+    monkeypatch.setattr(bh.subprocess, "Popen", launch)
+    probe = Mock(return_value=None)
+    monkeypatch.setattr(bh, "_read_health", probe)
+    # The separate post-exit check finds no other running brain.
+    monkeypatch.setattr(bh, "check_health", Mock(return_value=False))
+    wait = "90" if exit_code else "0.01"
+    assert bh.main(["--spawn", "--log", str(log), "--config", "test.toml", "--wait", wait]) == 1
+    assert capsys.readouterr().err.splitlines() == [f"启动 {i}" for i in range(5, 30)]
+    if exit_code:
+        probe.assert_not_called()
+        child.terminate.assert_not_called()
+    else:
+        assert probe.call_args.kwargs["timeout"] == 0.05
+        child.terminate.assert_called_once()
+        child.wait.assert_called_once()
+
+
+@pytest.mark.parametrize("healthy", [False, True])
+def test_reconnect_checks_loopback_before_restoring_secrets(monkeypatch, healthy):
+    from unittest.mock import Mock
+    from windows import miniskydive_win as win
+
+    client = win.MiniSkydiveWindowsClient.__new__(win.MiniSkydiveWindowsClient)
+    client.ws_url = "ws://127.0.0.1:8888/v1/session"
+    monkeypatch.setattr(win, "_load_saved_win_settings", lambda: {"token": "example", "asr_api_key": "example"})
+    probe = Mock(return_value=healthy)
+    monkeypatch.setattr(win.brain_health, "check_health", probe)
+    opener = Mock()
+    monkeypatch.setattr(win, "_NO_PROXY_OPENER", opener)
+    client._hydrate_saved_settings_to_backend()
+    probe.assert_called_once_with(8888)
+    if healthy:
+        assert opener.open.call_args.args[0].full_url == "http://127.0.0.1:8888/v1/config"
+    else:
+        opener.open.assert_not_called()
+
+
+@pytest.mark.parametrize("pid,exited,expected", [(222, False, 3), (222, True, 3), (111, False, 0), (None, False, 0)])
+def test_spawn_checks_ownership_before_claiming_backend(tmp_path, monkeypatch, pid, exited, expected):
+    import json
+    from unittest.mock import Mock
+
+    class Brain(_Handler):
+        payload = json.dumps({"state": "idle", "active_sessions": 0, "pid": pid}).encode() if pid else _Handler.payload
+
+    child = Mock(pid=111)
+    child.poll.return_value = 1 if exited else None
+    monkeypatch.setattr(bh.subprocess, "Popen", Mock(return_value=child))
+    server = _serve(Brain)
+    try:
+        assert bh.main(["--spawn", "--log", str(tmp_path / "brain.log"),
+                        "--port", str(server.server_port), "--wait", "1"]) == expected
+    finally:
+        server.shutdown()
+        server.server_close()
+    if expected == 3 and not exited:
+        child.terminate.assert_called_once()
+        child.wait.assert_called_once()
+    else:
+        child.terminate.assert_not_called()

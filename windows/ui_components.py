@@ -484,6 +484,10 @@ class RichWindowsUIMixin:
         self.task_active = busy
         key = (text, accent, busy, wave, focused, filled, bool(self._draft.get()), self._lang(),
                self.live_on, self._active_drawer, self.root.focus_get() == self._mic, p["bar_bg"])
+        entry_font = self._font(15, text=self._draft.get())
+        if getattr(self, "_last_entry_font", None) != entry_font:
+            self.entry.configure(font=entry_font)
+            self._last_entry_font = entry_font
         if key == self._last_bar:
             return
         self._last_bar = key
@@ -559,7 +563,7 @@ class RichWindowsUIMixin:
             self._action.place_forget()
         start = mw + sp(20)
         position = dict(x=start, y=h // 2, anchor="w", width=max(1, end - start), height=sp(28))
-        self.entry.configure(font=self._font(15, text=self._draft.get()), bg=p["bar_bg"], fg=p["fg"], insertbackground=p["action"],
+        self.entry.configure(bg=p["bar_bg"], fg=p["fg"], insertbackground=p["action"],
                              selectbackground=p["accent"], selectforeground="white")
         self.entry.place(**position)
         if self._draft.get() or focused:
@@ -816,7 +820,7 @@ class RichWindowsUIMixin:
 
         body.bind("<Configure>", fit_reply)
         self._show_card(win)
-        self._reply_expiry = time.monotonic() + max(8, min(40, len(text) / 10))
+        self._reply_expiry = time.monotonic() + max(8, min(40, len(message) / 10))
 
     def _clear_rich_caption(self):
         if self._caption_win:
@@ -928,7 +932,7 @@ class RichWindowsUIMixin:
 
     @staticmethod
     def _short_title(title):
-        title = " ".join(title.split())
+        title = unicodedata.normalize("NFC", " ".join(title.split()))
         return title if len(title) <= 31 else title[:19] + "…" + title[-10:]
 
     def _window(self, title, width, height):
@@ -1576,6 +1580,7 @@ class RichWindowsUIMixin:
 
         def restart():
             if relaunch_windows_as_admin():
+                self.owns_backend = False
                 self._quit_app()
             else:
                 notice.configure(text=t("uac_failed"))

@@ -203,6 +203,7 @@ def create_app(cfg: AppConfig | None = None, *, runtime: SkyDiveRuntime | None =
         target = sessions.get(_extract_session_id(req))
         data = target.status()
         data["active_sessions"] = sessions.active_count()
+        data["pid"] = os.getpid()
         return JSONResponse(data)
 
     async def get_config(_req: Request) -> JSONResponse:

@@ -53,6 +53,7 @@ def test_http_and_websocket_endpoints(tmp_path):
     with TestClient(app) as client:
         h = client.get("/health")
         assert h.status_code == 200 and h.json()["model"] == "your-vision-model"
+        assert h.json()["pid"] == os.getpid()
 
         cfg_get = client.get("/v1/config")
         assert cfg_get.status_code == 200 and cfg_get.json()["model"] == "your-vision-model"

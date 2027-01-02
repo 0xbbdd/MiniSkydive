@@ -257,6 +257,31 @@ def test_tts_preserves_instructions_after_urls_without_a_space():
     assert clean_tts_text("Use https://example.org/doc?a=1&b=2 then save.") == "Use then save."
 
 
+@pytest.mark.parametrize("raw,expected", [
+    ("(https://example.org).", ""),
+    ("https://例子.测试/文档", ""),
+    ("https://example.org/café", ""),
+    ("https://example.org/search?q=中文&lang=zh", ""),
+    ("查看https://example.org/café然后保存", "查看然后保存"),
+    ("访问https://例子.测试/文档。请继续。", "访问。请继续。"),
+    ("请打开https://example.org查看详情", "请打开查看详情"),
+    ("访问http://foo.com:8080登录", "访问登录"),
+    ("打开https://example.org/a/b查看详情", "打开查看详情"),
+    ("点击https://example.org?id=1继续", "点击继续"),
+    ("请访问（https://example.org）然后保存", "请访问然后保存"),
+    ("「https://example.org/test」を開く", "を開く"),
+    ("打开 `https://example.org` 并点击 `保存` 按钮", "打开 并点击 保存 按钮"),
+    ("Read https://example.org/doc. Then save.", "Read. Then save."),
+    ("看https://example.org然后打开报告.pdf", "看然后打开报告.pdf"),
+    ("请看https://example.org.然后点击保存", "请看.然后点击保存"),
+    ("https://example.org/a?arr[]=42", ""),
+    ("[https://example.org]", ""),
+    ("https://en.wikipedia.org/wiki/Python_(programming_language)", ""),
+])
+def test_tts_url_boundaries(raw, expected):
+    assert clean_tts_text(raw) == expected
+
+
 def test_tts_truncation_respects_nearby_word_boundaries():
     assert clean_tts_text("hello world again", max_chars=9) == "hello"
     assert clean_tts_text("hello world again", max_chars=11) == "hello world"

@@ -19,6 +19,8 @@ import struct
 import sys
 import time
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from io import BytesIO
 from typing import Any
 
@@ -263,19 +265,19 @@ def _build_ink_stroke(
 
     v = cmd.verb.lower()
     a = cmd.args
+    # Pixel coordinates may refer to a downscaled model frame. Scale lengths
+    # directly, without clipping a radius endpoint at the edge of the display.
+    sx, sy = (fw / src_w, fh / src_h) if coord_space == "pixel" else (fw / 1000.0, fh / 1000.0)
     if v == "circle":
-        cx, cy = _to_px(float(a["cx"]), float(a["cy"]))
-        rx_pt, _ = _to_px(float(a["cx"]) + float(a["r"]), float(a["cy"]))
-        r = max(2.0, abs(rx_pt - cx))
+        cx, cy = float(a["cx"]) * sx, float(a["cy"]) * sy
+        r = max(2.0, abs(float(a["r"]) * sx))
         segs = max(16, min(72, int(a.get("segments", 36))))
         pts = [[round(cx + r * math.cos(2.0 * math.pi * i / segs), 1), round(cy + r * math.sin(2.0 * math.pi * i / segs), 1)] for i in range(segs + 1)]
         return pts, "gold", fw, fh
 
     if v == "ellipse":
-        cx, cy = _to_px(float(a["cx"]), float(a["cy"]))
-        rx_pt, _ = _to_px(float(a["cx"]) + float(a["rx"]), float(a["cy"]))
-        _, ry_pt = _to_px(float(a["cx"]), float(a["cy"]) + float(a["ry"]))
-        rx, ry = max(2.0, abs(rx_pt - cx)), max(2.0, abs(ry_pt - cy))
+        cx, cy = float(a["cx"]) * sx, float(a["cy"]) * sy
+        rx, ry = max(2.0, abs(float(a["rx"]) * sx)), max(2.0, abs(float(a["ry"]) * sy))
         rad = math.radians(float(a.get("angle", 0.0)))
         ca, sa = math.cos(rad), math.sin(rad)
         segs = max(16, min(72, int(a.get("segments", 36))))
@@ -580,6 +582,9 @@ class SkydiveAppSession:
         self.session_id = "s_" + uuid.uuid4().hex[:16]
         self._t0 = time.monotonic()
         self._send_lock = asyncio.Lock()
+        self._label_lock = asyncio.Lock()
+        self._progress_gen = 0
+        self._stops_in_flight = 0
         self._pending_progress: str | None = None
         self._progress_task: asyncio.Task[None] | None = None
         self._closing = False
@@ -942,7 +947,7 @@ class SkydiveAppSession:
         finally:
             self._fresh_frame_futures.pop(req_id, None)
 
-    async def emit(self, kind: str, **data: Any) -> None:
+    async def emit(self, kind: str, *, _progress_gen: int | None = None, **data: Any) -> bool:
         if kind == "ink.draw":
             is_draw = data.get("shape") != "clear"
             self._has_emitted_ink = is_draw
@@ -961,37 +966,72 @@ class SkydiveAppSession:
             allow_nan=False,
         )
         async with self._send_lock:
+            # Stop may have arrived while the sender waited behind another frame.
+            if _progress_gen is not None and (_progress_gen != self._progress_gen or self._closing):
+                return False
             await self.ws.send_text(payload)
+            return True
+
+    def _invalidate_progress(self) -> None:
+        self._progress_gen += 1
+        self._pending_progress = None
+
+    @contextmanager
+    def _stopping(self) -> Iterator[None]:
+        # A live-state transition can overlap a physical Escape press.
+        self._invalidate_progress()
+        self._stops_in_flight += 1
+        try:
+            yield
+        finally:
+            self._stops_in_flight -= 1
 
     def _queue_progress(self, detail: str) -> None:
-        # Only transient Working labels are replaceable. Keep at most one
-        # in-flight send and one pending update, even if the peer is slow.
-        if self.status_label == "Working" and self.status_detail == detail:
-            self._pending_progress = None
+        if self._closing or self._stops_in_flight:
             return
+        # Deduplicate at send time. A different label may still be in flight.
         self._pending_progress = detail
         if self._progress_task is None or self._progress_task.done():
             self._progress_task = asyncio.create_task(self._send_progress())
 
     async def _send_progress(self) -> None:
-        while self._pending_progress is not None:
+        while not self._closing and self._pending_progress is not None:
+            gen = self._progress_gen
             detail, self._pending_progress = self._pending_progress, None
             try:
-                await self.set_label("Working", detail=detail)
-            except (WebSocketDisconnect, OSError, RuntimeError):
-                # The connection closed while this best-effort update was pending.
+                async with self._label_lock:
+                    if gen == self._progress_gen and not self._closing:
+                        await self._publish_label("Working", detail, gen)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                # Replaceable updates must not leak transport errors from a background task.
                 return
 
+    async def _cancel_progress(self) -> None:
+        self._invalidate_progress()
+        if self._progress_task is not None:
+            self._progress_task.cancel()
+            await asyncio.gather(self._progress_task, return_exceptions=True)
+            self._progress_task = None
+
     async def set_label(self, label: str, detail: str | None = None) -> None:
-        # A direct label such as Pause supersedes any unsent progress.
-        self._pending_progress = None
-        if label != self.status_label or detail != self.status_detail:
-            self.status_label = label
-            self.status_detail = detail
-            d: dict[str, Any] = {"label": label}
-            if detail:
-                d["detail"] = detail
-            await self.emit("computer.label.updated", **d)
+        self._invalidate_progress()
+        if label == "Working" and (self._stops_in_flight or self._closing):
+            return
+        gen = self._progress_gen if label == "Working" else None
+        async with self._label_lock:
+            await self._publish_label(label, detail, gen)
+
+    async def _publish_label(self, label: str, detail: str | None, gen: int | None = None) -> None:
+        if (label, detail) == (self.status_label, self.status_detail):
+            return
+        data = {"label": label}
+        if detail:
+            data["detail"] = detail
+        sent = await self.emit("computer.label.updated", _progress_gen=gen, **data)
+        if sent is not False:
+            self.status_label, self.status_detail = label, detail
 
     async def request_cmd(self, cmd_id: str, item: dict[str, Any], *, timeout: float = 30.0) -> dict[str, Any] | None:
         loop = asyncio.get_running_loop()
@@ -1061,8 +1101,7 @@ class SkydiveAppSession:
             return
         try:
             if ev.type in ("task.completed", "task.stopped", "error"):
-                # Drop stale progress before publishing a terminal update.
-                self._pending_progress = None
+                self._invalidate_progress()
             if ev.type == "task.started":
                 self._step_fast_said = False
                 if ev.data.get("source") == "screen_watch":
@@ -1150,7 +1189,7 @@ class SkydiveAppSession:
                     else "cancelled"
                 )
                 await self._close_active_tasks("stopped", outcome=stop_outcome, reason=stop_reason)
-                if stop_reason not in ("superseded_by_new_input", "superseded_by_partial_speech"):
+                if stop_reason not in ("superseded_by_new_input", "superseded_by_partial_speech", "live_stop"):
                     await self.set_label("Listening" if self.live_on else "Paused")
             elif ev.type == "error":
                 stage = str(ev.data.get("stage", "runtime"))
@@ -1426,6 +1465,7 @@ class SkydiveAppSession:
                     return
                 for ev in self.runtime.vad.feed(pcm16k):
                     if ev.kind == "speech_start":
+                        self._invalidate_progress()
                         await self.interrupt_tts("voice_barge_in")
                         self._utterance_gen += 1
                         self._last_partial_text = ""
@@ -1667,6 +1707,7 @@ class SkydiveAppSession:
             return
 
         if etype == "live.start":
+            self._invalidate_progress()
             self.live_on = True
             self._watch_paused_by_escape = False
             self.runtime.vad.reset()
@@ -1695,19 +1736,12 @@ class SkydiveAppSession:
             return
 
         if etype == "live.stop":
-            await self.interrupt_tts("live_stop")
-            self.live_on = False
-            if self._tts_synth_task is not None and not self._tts_synth_task.done():
-                self._tts_synth_task.cancel()
-                await asyncio.gather(self._tts_synth_task, return_exceptions=True)
-            self._tts_synth_task = None
-            self._discard_pending_speech()
-            if self._realtime is not None:
-                await self._realtime.cancel_current(reason="live_stop")
-            if self.runtime._state == "watching":
-                await self.runtime.stop_current(reason="live_stop")
-            await self.emit("live.state", on=False)
-            await self.set_label("Idle")
+            with self._stopping():
+                self.live_on = False
+                await self._cancel_input("live_stop", only_watching=True)
+                await self.emit("live.state", on=False)
+                if self.runtime.is_idle:
+                    await self.set_label("Idle")
             return
 
         if etype == "computer.command.results":
@@ -1744,25 +1778,49 @@ class SkydiveAppSession:
             return
 
     async def stop_from_client(self, scope: str = "user") -> None:
-        if self._tts_synth_task is not None and not self._tts_synth_task.done():
-            self._tts_synth_task.cancel()
-            await asyncio.gather(self._tts_synth_task, return_exceptions=True)
-        self._tts_synth_task = None
+        await self._stop_input(f"nack:{scope}", pause=scope == "escape")
+
+    async def _cancel_input(self, reason: str, *, only_watching: bool = False) -> None:
         self._discard_pending_speech()
-        await self.interrupt_tts(f"nack:{scope}")
-        self._watch_paused_by_escape = True
-        if self._realtime is not None:
-            await self._realtime.cancel_current(reason=f"nack:{scope}")
-        await self.runtime.stop_current(reason=f"nack:{scope}")
-        await self._close_active_tasks("stopped", outcome="cancelled", reason=f"nack:{scope}")
-        if scope == "escape":
-            if self.live_on:
-                self.live_on = False
-                self.runtime.vad.reset()
-                await self.emit("live.state", on=False)
-            await self.set_label("Paused")
+        stop_runtime = (not only_watching) or (self.runtime._state == "watching")
+        bridge = self._realtime
+        if bridge is None:
+            if stop_runtime:
+                await self.runtime.stop_current(reason=reason)
         else:
-            await self.set_label("Listening" if self.live_on else "Idle")
+            # cancel_current flags the turn and drains the queue before writing
+            # to the socket. Stop the worker synchronously too: it may already
+            # have dequeued an action and be waiting to send its safety events.
+            worker = getattr(bridge, "_exec_worker_task", None)
+            if isinstance(worker, asyncio.Task):
+                worker.cancel()
+            try:
+                coros = [bridge.cancel_current(reason=reason)]
+                if stop_runtime:
+                    coros.append(self.runtime.stop_current(reason=reason))
+                await asyncio.gather(*coros)
+            finally:
+                if isinstance(worker, asyncio.Task):
+                    await asyncio.gather(worker, return_exceptions=True)
+                    # A reconnect or teardown may already have replaced the worker.
+                    if not self._closing and self._realtime is bridge and bridge._exec_worker_task is worker and not bridge._closed:
+                        bridge._exec_worker_task = asyncio.create_task(bridge._action_worker_loop())
+        await self.interrupt_tts(reason)
+
+    async def _stop_input(self, reason: str, *, pause: bool) -> None:
+        with self._stopping():
+            self._watch_paused_by_escape = True
+            await self._cancel_input(reason)
+            outcome_reason = "user_double_esc" if pause and reason == "user_esc" else reason
+            await self._close_active_tasks("stopped", outcome="cancelled", reason=outcome_reason)
+            if pause:
+                if self.live_on:
+                    self.live_on = False
+                    self.runtime.vad.reset()
+                    await self.emit("live.state", on=False)
+                await self.set_label("Paused")
+            else:
+                await self.set_label("Listening" if self.live_on else "Idle")
 
     async def _maybe_trigger_screen_watch(
         self,
@@ -1944,40 +2002,35 @@ class SkydiveAppSession:
 
     def _on_global_esc(self, is_double: bool) -> None:
         """Called on the asyncio loop when the global monitor detects Escape."""
-        busy = (not self.runtime.is_idle) or (self._asr_in_flight > 0) or self._has_active_tts()
+        rt_busy = self._realtime is not None and (
+            getattr(self._realtime, "_active_turn_opened_task", False)
+            or not self._realtime._exec_queue.empty()
+        )
+        busy = (
+            (not self.runtime.is_idle)
+            or (self._active_task_id is not None)
+            or rt_busy
+            or (self._asr_in_flight > 0)
+            or self._has_active_tts()
+        )
         if not busy and not is_double:
             return
         print(f"[ESC] Physical {'double-' if is_double else ''}Esc detected -> stopping immediately", flush=True)
         asyncio.create_task(self._handle_global_esc(is_double))
 
     async def _handle_global_esc(self, is_double: bool) -> None:
-        self._watch_paused_by_escape = True
-        await self.interrupt_tts("user_esc")
-        self._discard_pending_speech()
-        if self._realtime is not None:
-            await self._realtime.cancel_current(reason="user_esc")
-        await self.runtime.stop_current(reason="user_esc")
-        await self._close_active_tasks("stopped", outcome="cancelled", reason="user_double_esc" if is_double else "user_esc")
-        if is_double:
-            if self.live_on:
-                self.live_on = False
-                self.runtime.vad.reset()
-                await self.emit("live.state", on=False)
-            await self.set_label("Paused")
-        else:
-            await self.set_label("Listening" if self.live_on else "Idle")
+        await self._stop_input("user_esc", pause=is_double)
 
     async def run(self) -> None:
         await self.ws.accept()
-        if not self.base_runtime.cfg.agent.dry_run and (
-            sys.platform in ("darwin", "win32") or sys.platform.startswith("linux") or self._resolved_target() == "android"
-        ):
-            mon = GlobalEscMonitor(asyncio.get_running_loop(), self._on_global_esc)
-            if mon.start():
-                self._esc_monitor = mon
-                print("[ESC] Global physical Esc monitor active (Esc=stop task, Esc×2=pause 24/7)", flush=True)
-            self._local_watch_task = asyncio.create_task(self._local_screen_watch_loop())
         try:
+            if not self.base_runtime.cfg.agent.dry_run and (
+                sys.platform in ("darwin", "win32") or sys.platform.startswith("linux") or self._resolved_target() == "android"
+            ):
+                self._esc_monitor = GlobalEscMonitor(asyncio.get_running_loop(), self._on_global_esc)
+                if self._esc_monitor.start():
+                    print("[ESC] Global physical Esc monitor active (Esc=stop task, Esc×2=pause 24/7)", flush=True)
+                self._local_watch_task = asyncio.create_task(self._local_screen_watch_loop())
             while True:
                 msg = await self.ws.receive()
                 if msg["type"] == "websocket.disconnect":
@@ -1990,11 +2043,7 @@ class SkydiveAppSession:
             pass
         finally:
             self._closing = True
-            self._pending_progress = None
-            if self._progress_task is not None and not self._progress_task.done():
-                self._progress_task.cancel()
-                await asyncio.gather(self._progress_task, return_exceptions=True)
-            self._progress_task = None
+            await self._cancel_progress()
             if self._local_watch_task is not None:
                 self._local_watch_task.cancel()
                 await asyncio.gather(self._local_watch_task, return_exceptions=True)
@@ -2010,7 +2059,10 @@ class SkydiveAppSession:
             if self._realtime is not None:
                 await self._realtime.aclose()
                 self._realtime = None
-            await self.runtime.aclose()
+            try:
+                await self.runtime.aclose()
+            finally:
+                await self._cancel_progress()
             for fut in self._pending.values():
                 if not fut.done():
                     fut.set_result(None)

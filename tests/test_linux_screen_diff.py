@@ -67,3 +67,46 @@ def test_compute_screen_frame_change_skips_decode_for_paused_and_identical_frame
     assert gray4 is not None and gray4 is not gray1
     assert ratio4 > 0.5
     assert open_calls == 2
+
+
+@pytest.mark.parametrize("change", ["display_id", "display_bounds", "width", "height", "reset", "external", "pause", "same"])
+def test_screen_loop_rechecks_baseline_after_capture(monkeypatch, change):
+    import asyncio
+    import json
+    import queue
+    import threading
+    from dataclasses import replace
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    async def run():
+        mod = miniskydive_linux
+        client = SimpleNamespace(stop_flag=threading.Event(), live_on=True, display_target="auto",
+                                 ui_queue=queue.Queue(), max_edge=128, jpeg_quality=70)
+        ws = SimpleNamespace(send=AsyncMock())
+        frames = mod._FramePublisher(ws, 0)
+        frame = mod.ScreenFrame(jpeg_bytes=_make_jpeg((20, 30, 40)), width=128, height=72,
+                                display_id="1", display_bounds=(0, 0, 128, 72))
+        overrides = {"display_id": "2", "display_bounds": (-128, 0, 128, 72), "width": 127, "height": 71}
+
+        async def capture(*args, **kwargs):
+            if frames.latest is None:
+                return frame
+            client.stop_flag.set()
+            if change == "reset":
+                frames.latest = None
+            elif change == "external":
+                await frames.publish(frame, "media.frame.result")
+            elif change == "pause":
+                client.live_on = False
+            elif change in overrides:
+                return replace(frame, **{change: overrides[change]})
+            return frame
+
+        monkeypatch.setattr(mod, "asyncio", SimpleNamespace(to_thread=capture, sleep=AsyncMock()))
+        await mod.MiniSkydiveLinuxClient._screen_loop(client, frames)
+        sent = [json.loads(call.args[0]) for call in ws.send.await_args_list if isinstance(call.args[0], str)]
+        ratios = [msg["data"]["change_ratio"] for msg in sent if msg["type"] == "media.frame.meta"]
+        assert ratios == ([1.0] if change in ("pause", "same") else [1.0, 1.0])
+
+    asyncio.run(run())

@@ -15,16 +15,17 @@ set "BRAIN_ARGS="
 "%PY%" windows\brain_health.py --port %PORT_BRAIN%
 if errorlevel 1 (
     echo [MiniSkydive] Starting MiniSkydive Brain on http://127.0.0.1:%PORT_BRAIN% ...
-    if not exist "runs" mkdir "runs"
-    start "MiniSkydive-Brain" /min cmd /c ""%PY%" -m skydive_agent.cli serve --config config.toml --target windows --live --host 127.0.0.1 --port %PORT_BRAIN% >> "runs\brain.log" 2>&1"
     echo [MiniSkydive] Waiting for the brain to become ready ^(up to %SKYDIVE_STARTUP_TIMEOUT%s^)...
-    "%PY%" windows\brain_health.py --port %PORT_BRAIN% --wait %SKYDIVE_STARTUP_TIMEOUT%
-    if errorlevel 1 (
-        echo [ERROR] MiniSkydive brain failed to start on 127.0.0.1:%PORT_BRAIN%. Recent log:
-        powershell -NoProfile -Command "Get-Content -Path 'runs\brain.log' -Tail 25 -ErrorAction SilentlyContinue"
+    "%PY%" windows\brain_health.py --port %PORT_BRAIN% --wait %SKYDIVE_STARTUP_TIMEOUT% --spawn
+    if errorlevel 4 goto :brain_failed
+    if errorlevel 3 (
+        echo [MiniSkydive] Reusing the MiniSkydive Brain already running on http://127.0.0.1:%PORT_BRAIN%
+    ) else if errorlevel 1 (
+        echo [ERROR] MiniSkydive brain failed to start on 127.0.0.1:%PORT_BRAIN%.
         goto :brain_failed
+    ) else (
+        set "BRAIN_ARGS=--owns-backend"
     )
-    set "BRAIN_ARGS=--owns-backend"
 ) else (
     echo [MiniSkydive] Reusing the MiniSkydive Brain already running on http://127.0.0.1:%PORT_BRAIN%
 )

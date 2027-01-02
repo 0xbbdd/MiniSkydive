@@ -1224,3 +1224,34 @@ def test_linux_evdev_skips_virtual_sysfs_devices(tmp_path: Path) -> None:
     assert _is_virtual_sysfs_device("/dev/input/event15", str(sys_input)) is True
     assert _is_virtual_sysfs_device("/dev/input/event4", str(sys_input)) is False
     assert _is_virtual_sysfs_device("/dev/input/event20", str(sys_input)) is False
+
+
+@pytest.mark.parametrize("dropped", [False, True])
+def test_evdev_esc_batched_timestamps_and_dropped_release(dropped):
+    import struct
+    from skydive_agent.actions import evdev_esc
+
+    def event(sec, kind, code, value):
+        return struct.pack(evdev_esc._EVENT_FMT, sec, 1000, kind, code, value)
+
+    presses = []
+    monitor = evdev_esc.EvdevEscMonitor(None, presses.append, 0.4)
+    monitor._fds.add(12)
+    monitor._bufs[12] = bytearray()
+    middle = event(42, 0, 3, 0) if dropped else event(42, 1, 1, 0)
+    batch = event(42, 1, 1, 1) + middle + event(42 if dropped else 44, 1, 1, 1)
+    with patch.object(evdev_esc.os, "read", side_effect=[batch, BlockingIOError()]):
+        monitor._drain(12)
+    assert presses == [False, False]
+
+
+def test_evdev_rejected_fd_close_is_not_retried():
+    fcntl = pytest.importorskip("fcntl")
+    from skydive_agent.actions import evdev_esc
+
+    with patch.object(evdev_esc.glob, "glob", return_value=["/dev/input/event-test"]), \
+         patch.object(evdev_esc.os, "open", return_value=17), \
+         patch.object(fcntl, "ioctl", return_value=0), \
+         patch.object(evdev_esc.os, "close", side_effect=OSError) as close:
+        assert evdev_esc._open_keyboards() == []
+    close.assert_called_once_with(17)

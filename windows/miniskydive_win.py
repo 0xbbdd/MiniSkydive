@@ -51,7 +51,7 @@ from skydive_agent.config import ensure_loopback_no_proxy as _ensure_loopback_no
 from skydive_agent.types import ActionCommand, ScreenFrame
 
 if __package__:
-    from . import ui_glass
+    from . import brain_health, ui_glass
     from .ui_components import RichWindowsUIMixin
     from .ui_i18n import resolve_language, tr
     from .ui_theme import has_hangul, is_rich_tk, tk_hangul_family
@@ -59,6 +59,7 @@ else:
     _WIN_DIR = str(Path(__file__).resolve().parent)
     if _WIN_DIR not in sys.path:
         sys.path.insert(0, _WIN_DIR)
+    import brain_health
     import ui_glass
     from ui_components import RichWindowsUIMixin
     from ui_i18n import resolve_language, tr
@@ -783,13 +784,23 @@ class MiniSkydiveWindowsClient(RichWindowsUIMixin):
             relief="flat",
             bd=0,
             highlightthickness=0,
-            font=(self._korean_face or "Segoe UI", 10),
+            font=("Segoe UI", 10),
         )
         self.entry.pack(side="left", fill="x", expand=True, pady=sp(5), ipady=sp(2))
         self.entry.insert(0, "")
         self.entry.bind("<Return>", self._on_submit_text)
         self.entry.bind("<Escape>", lambda _e: self._on_stop_clicked())
-        self.entry.bind("<FocusIn>", lambda _e: self.entry_wrap.configure(highlightbackground="#6366F1"))
+
+        def refresh_entry_font(_event):
+            face = self._korean_face if self._korean_face and has_hangul(self.entry.get()) else "Segoe UI"
+            self.entry.configure(font=(face, 10))
+
+        def focus_entry(event):
+            self.entry_wrap.configure(highlightbackground="#6366F1")
+            refresh_entry_font(event)
+
+        self.entry.bind("<KeyRelease>", refresh_entry_font)
+        self.entry.bind("<FocusIn>", focus_entry)
         self.entry.bind("<FocusOut>", lambda _e: self.entry_wrap.configure(highlightbackground="#283959"))
         prompt_lbl.bind("<Button-1>", lambda _e: getattr(self.entry, "focus_set", lambda: None)())
         keycap_lbl.bind("<Button-1>", lambda _e: self._on_submit_text())
@@ -1619,6 +1630,7 @@ class MiniSkydiveWindowsClient(RichWindowsUIMixin):
         def _restart_as_admin() -> None:
             if relaunch_windows_as_admin():
                 win.destroy()
+                self.owns_backend = False
                 self._quit_app()
             else:
                 status_notice_lbl.configure(text="⚠ UAC elevation was cancelled or unavailable.")
@@ -1895,6 +1907,13 @@ class MiniSkydiveWindowsClient(RichWindowsUIMixin):
         self._ink_items.append(([oid], time.monotonic() + 0.45))
 
     def _ui_tick(self) -> None:
+        try:
+            self._process_ui_events()
+        finally:
+            if not self.stop_flag.is_set():
+                self._tick_after_id = self.root.after(40, self._ui_tick)
+
+    def _process_ui_events(self) -> None:
         now = time.monotonic()
         # Drain incoming events from network thread
         while True:
@@ -1991,9 +2010,6 @@ class MiniSkydiveWindowsClient(RichWindowsUIMixin):
         if sys.platform != "win32":
             self._refresh_overlay_platform_mask()
 
-        if not self.stop_flag.is_set():
-            self._tick_after_id = self.root.after(40, self._ui_tick)
-
     def _hydrate_saved_settings_to_backend(self) -> None:
         saved = _load_saved_win_settings()
         if not saved:
@@ -2050,6 +2066,16 @@ class MiniSkydiveWindowsClient(RichWindowsUIMixin):
         if cap_sec:
             cfg_payload["capture"] = cap_sec
         try:
+            if cfg_payload.get("token") or asr_sec.get("api_key"):
+                # A reconnect can outlive the launcher or the original process.
+                # Only replay saved secrets to the exact loopback address probed.
+                match = re.fullmatch(r"http://(?:127\.0\.0\.1|localhost)(?::([0-9]+))?", http_base)
+                if not match:
+                    return
+                port = int(match.group(1) or 80)
+                if not brain_health.check_health(port):
+                    return
+                http_base = f"http://127.0.0.1:{port}"
             if cfg_payload:
                 req1 = urllib.request.Request(
                     f"{http_base}/v1/config",

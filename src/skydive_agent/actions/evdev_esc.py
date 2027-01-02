@@ -10,6 +10,8 @@ from typing import Callable
 
 from .linux_executor import detect_linux_session_type
 
+_EV_SYN = 0
+_SYN_DROPPED = 3
 _EV_KEY = 1
 _KEY_ESC = 1
 _BUS_VIRTUAL = 0x0006
@@ -20,6 +22,8 @@ _EVENT_SIZE = struct.calcsize(_EVENT_FMT)
 _EVIOCGID = (2 << 30) | (8 << 16) | (ord("E") << 8) | 0x02
 _EVIOCGBIT_EV = (2 << 30) | (8 << 16) | (ord("E") << 8) | 0x20
 _EVIOCGBIT_KEY = (2 << 30) | (96 << 16) | (ord("E") << 8) | 0x21
+_EVIOCSCLOCKID = (1 << 30) | (4 << 16) | (ord("E") << 8) | 0xA0
+_CLOCK_MONOTONIC = 1
 _EVENT_GLOB = "/dev/input/event*"
 
 
@@ -54,23 +58,28 @@ def _open_keyboards(device_glob: str | None = None) -> list[int]:
             id_buf = bytearray(8)
             fcntl.ioctl(fd, _EVIOCGID, id_buf, True)
             if struct.unpack_from("HHHH", id_buf)[0] == _BUS_VIRTUAL:
-                os.close(fd)
                 continue
             ev_bits = bytearray(8)
             fcntl.ioctl(fd, _EVIOCGBIT_EV, ev_bits, True)
-            if not (ev_bits[0] & (1 << _EV_KEY)):
-                os.close(fd)
+            if not (struct.unpack_from("L", ev_bits)[0] & (1 << _EV_KEY)):
                 continue
             key_bits = bytearray(96)
             fcntl.ioctl(fd, _EVIOCGBIT_KEY, key_bits, True)
-            if not (key_bits[0] & (1 << _KEY_ESC)):
-                os.close(fd)
+            if not (struct.unpack_from("L", key_bits)[0] & (1 << _KEY_ESC)):
                 continue
+            try:
+                fcntl.ioctl(fd, _EVIOCSCLOCKID, struct.pack("i", _CLOCK_MONOTONIC))
+            except OSError:
+                pass  # Older kernels still supply event timestamps.
             fds.append(fd)
+            fd = None  # Ownership transferred to the monitor.
         except OSError:
+            pass
+        finally:
             if fd is not None:
+                fd_to_close, fd = fd, None
                 try:
-                    os.close(fd)
+                    os.close(fd_to_close)
                 except OSError:
                     pass
     return fds
@@ -107,7 +116,7 @@ class EvdevEscMonitor:
                 self._bufs[fd] = bytearray()
                 registered.append(fd)
             return True
-        except (OSError, NotImplementedError):
+        except (OSError, NotImplementedError, RuntimeError, ValueError):
             for fd in fds:
                 if fd not in registered:
                     try:
@@ -159,9 +168,13 @@ class EvdevEscMonitor:
         if n:
             events = [struct.unpack_from(_EVENT_FMT, buf, i * _EVENT_SIZE) for i in range(n)]
             del buf[: n * _EVENT_SIZE]
-            for _, _, ev_type, code, value in events:
+            for sec, usec, ev_type, code, value in events:
                 if fd not in self._fds:
                     return
+                if ev_type == _EV_SYN and code == _SYN_DROPPED:
+                    self._held.discard(fd)
+                    self._last_ts = None
+                    continue
                 if ev_type != _EV_KEY or code != _KEY_ESC:
                     continue
                 if value == 0:
@@ -170,8 +183,8 @@ class EvdevEscMonitor:
                 if value != 1 or fd in self._held:
                     continue
                 self._held.add(fd)
-                now = time.monotonic()
-                double = self._last_ts is not None and (now - self._last_ts) <= self._double_s
+                now = sec + usec * 1e-6 if sec or usec else time.monotonic()
+                double = self._last_ts is not None and 0 <= now - self._last_ts <= self._double_s
                 self._last_ts = now
                 self._on_esc(double)
         if disconnected and fd in self._fds:

@@ -8,6 +8,7 @@ import re
 import sys
 import unicodedata
 from functools import lru_cache
+from itertools import groupby
 from pathlib import Path
 from typing import Any
 
@@ -146,24 +147,33 @@ def apply_win32_window_chrome(hwnd: int, *, dark: bool = True, round_corners: bo
 @lru_cache(maxsize=48)
 def load_pil_font(size: int, *, bold: bool = False, mono: bool = False, latin: bool = False,
                   hangul: bool = False) -> ImageFont.ImageFont:
-    candidates: list[str]
     if mono:
-        candidates = [
-            r"C:\Windows\Fonts\CascadiaMono.ttf",
-            r"C:\Windows\Fonts\consolab.ttf" if bold else r"C:\Windows\Fonts\consola.ttf",
-            r"C:\Windows\Fonts\msyhbd.ttc" if bold else r"C:\Windows\Fonts\msyh.ttc",
+        names = [
+            "CascadiaMono.ttf",
+            "consolab.ttf" if bold else "consola.ttf",
+            "msyhbd.ttc" if bold else "msyh.ttc",
         ]
     else:
-        candidates = [
-            r"C:\Windows\Fonts\msyhbd.ttc" if bold else r"C:\Windows\Fonts\msyh.ttc",
-            r"C:\Windows\Fonts\seguisb.ttf" if bold else r"C:\Windows\Fonts\segoeui.ttf",
+        names = [
+            "msyhbd.ttc" if bold else "msyh.ttc",
+            "seguisb.ttf" if bold else "segoeui.ttf",
         ]
     if latin and not mono:
-        candidates.reverse()
+        names.reverse()
     if hangul:
         korean = ["malgunbd.ttf", "malgun.ttf", "gulim.ttc"] if bold else ["malgun.ttf", "gulim.ttc"]
-        candidates[:0] = [str(_WINDOWS_FONTS / name) for name in korean]
+        names[:0] = korean
+    candidates = [str(_WINDOWS_FONTS / name) for name in names]
     if sys.platform != "win32":
+        if hangul:
+            noto = ["/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+                    "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc"]
+            candidates[:0] = [
+                "/System/Library/Fonts/AppleSDGothicNeo.ttc",
+                *(reversed(noto) if bold else noto),
+                "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
+                "/usr/share/fonts/truetype/nanum/NanumGothic.ttf",
+            ]
         if mono:
             candidates.extend([
                 "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf" if bold else "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
@@ -175,6 +185,7 @@ def load_pil_font(size: int, *, bold: bool = False, mono: bool = False, latin: b
                 "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
                 "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
                 "/System/Library/Fonts/PingFang.ttc",
+                "/System/Library/Fonts/STHeiti Medium.ttc" if bold else "/System/Library/Fonts/STHeiti Light.ttc",
                 "/System/Library/Fonts/SFNS.ttf",
             ])
     target_px = max(8, int(size))
@@ -202,11 +213,36 @@ def _text_face(size: int, weight: int, latin: bool, mono: bool, hangul: bool = F
     else:
         filename, axes = "NotoSansSC-VF.ttf", [weight]
     try:
-        face = ImageFont.truetype(str(Path(r"C:\Windows\Fonts") / filename), size)
+        face = ImageFont.truetype(str(_WINDOWS_FONTS / filename), size)
         face.set_variation_by_axes(axes)
         return face
     except (OSError, ValueError, AttributeError):
         return load_pil_font(size, bold=weight >= 580, mono=mono, latin=latin)
+
+
+class _MixedCJKFont:
+    """Use the same script runs and shared baseline for wrapping and drawing."""
+
+    def __init__(self, chinese, korean):
+        self.chinese = chinese
+        self.korean = korean
+
+    def runs(self, text):
+        x = 0.0
+        for hangul, chars in groupby(text, key=has_hangul):
+            face = self.korean if hangul else self.chinese
+            run = "".join(chars)
+            yield round(x), run, face
+            x += face.getlength(run)
+
+    def getbbox(self, text):
+        left = right = 0
+        top, bottom = math.inf, -math.inf
+        for x, run, face in self.runs(text):
+            x0, y0, x1, y1 = face.getbbox(run, anchor="ls")
+            left, right = min(left, x + x0), max(right, x + x1)
+            top, bottom = min(top, y0), max(bottom, y1)
+        return (left, top, right, bottom) if text else (0, 0, 0, 0)
 
 
 def _caption_lines(text: str, font, limit: int) -> list[str]:
@@ -263,19 +299,32 @@ def typography(text: str, px: int, color: str, *, bold: bool = False, mono: bool
     if px <= 13:
         weight += 15
     font = _text_face(px * ss, weight, latin, mono and latin, hangul)
+    if hangul and re.search(r"[\u4e00-\u9fff]", text):
+        chinese = _text_face(px * ss, weight, False, False, hangul=False)
+        if isinstance(chinese, ImageFont.FreeTypeFont):
+            font = _MixedCJKFont(chinese, font) if isinstance(font, ImageFont.FreeTypeFont) else chinese
+    reference = "한" if hangul else (text if text == "●" else "H" if latin else "国")
+    if not isinstance(font, (ImageFont.FreeTypeFont, _MixedCJKFont)):
+        # Pillow 10.0's built-in bitmap font only accepts Latin-1.
+        text = text.encode("latin-1", "replace").decode("latin-1")
+        reference = "H"
     lines = _caption_lines(text, font, max(1, max_width - 2) * ss) if max_width else [text]
     bounds = [font.getbbox(line) for line in lines]
     width = max(math.ceil((right - min(0, left)) / ss) for left, _, right, _ in bounds) + 2
     height = max(round(px * 1.38), max(math.ceil((bottom - top) / ss) for _, top, _, bottom in bounds) + 2)
     step = height + round(px * .12)
     mask = Image.new("L", (width * ss, (height + (len(lines) - 1) * step) * ss))
-    reference = "한" if hangul else (text if text == "●" else "H" if latin else "国")
     _, cap_top, _, cap_bottom = font.getbbox(reference)
     center = (height * ss - cap_top - cap_bottom) // 2
     draw = ImageDraw.Draw(mask)
     for i, (line, (left, top, _, bottom)) in enumerate(zip(lines, bounds)):
         y = max(ss - top, min(center, height * ss - bottom - ss))
-        draw.text((ss - min(0, left), y + i * step * ss), line, font=font, fill=255)
+        origin = (ss - min(0, left), y + i * step * ss)
+        if isinstance(font, _MixedCJKFont):
+            for x, run, face in font.runs(line):
+                draw.text((origin[0] + x, origin[1]), run, font=face, fill=255, anchor="ls")
+        else:
+            draw.text(origin, line, font=font, fill=255)
     mask = mask.resize((width, mask.height // ss), Image.Resampling.LANCZOS)
     # Resample coverage alone to keep the foreground color at antialiased edges.
     image = Image.new("RGBA", mask.size, color)

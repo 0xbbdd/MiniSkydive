@@ -149,3 +149,37 @@ def test_linux_shape_radii_are_not_clamped_before_rotation(
     ys = [y for kind, _, y in ops if kind.startswith("move")]
     assert (min(xs), max(xs)) == x_span
     assert (min(ys), max(ys)) == y_span
+
+
+@pytest.mark.parametrize("line", [
+    "stroke 80 50 99 20 99 80 80 50",
+    "circle 110 50 20",
+    "ellipse 110 50 20 10",
+])
+def test_shape_uses_one_monitor_and_clips_only_perimeter(line):
+    from unittest.mock import Mock
+
+    bounds = Mock(side_effect=[(-100, 10, 100, 100)])
+    executor = linux_executor.LinuxExecutor(coord_space="pixel", bounds_provider=bounds)
+    ops = []
+    executor._pointer_sync = ops.extend
+    result = asyncio.run(executor.execute(parse_action_line(line), None))
+    assert result.ok, result.error
+    bounds.assert_called_once()
+    moves = [(x, y) for op, x, y in ops if op.startswith("move")]
+    assert moves and all(-100 <= x < 0 and 10 <= y < 110 for x, y in moves)
+    if not line.startswith("stroke"):
+        assert min(x for x, _ in moves) == -10
+
+
+@pytest.mark.parametrize("space,line", [
+    ("pixel", "circle 96 50 20"),
+    ("normalized", "ellipse 960 500 200 100 90"),
+])
+def test_hud_radius_preserved_near_edge(space, line):
+    from skydive_agent.api.skydive_session import _build_ink_stroke
+
+    frame = ScreenFrame(jpeg_bytes=b"", width=100, height=100)
+    pts, *_ = _build_ink_stroke(parse_action_line(line), frame, space)
+    assert min(y for _, y in pts) == 30
+    assert max(y for _, y in pts) == 70

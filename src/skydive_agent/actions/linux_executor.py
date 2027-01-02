@@ -853,18 +853,20 @@ class LinuxExecutor:
             bounds = (int(mon["left"]), int(mon["top"]), max(1, int(mon["width"])), max(1, int(mon["height"])))
         return bounds
 
-    def _map_xy(self, x: float, y: float, frame: ScreenFrame | None) -> tuple[int, int]:
+    def _map_xy(self, x: float, y: float, frame: ScreenFrame | None, *,
+                bounds: tuple[int, int, int, int] | None = None) -> tuple[int, int]:
         return coords_to_linux_screen(
             x,
             y,
             frame=frame,
-            bounds=self._display_bounds(frame),
+            bounds=bounds if bounds is not None else self._display_bounds(frame),
             coord_space=self.coord_space,
         )
 
-    def _radius_scale(self, frame: ScreenFrame | None) -> tuple[float, float]:
+    def _radius_scale(self, frame: ScreenFrame | None, *,
+                      bounds: tuple[int, int, int, int] | None = None) -> tuple[float, float]:
         """Screen pixels per input unit, unclamped (same scale as `coords_to_linux_screen`)."""
-        _, _, sw, sh = self._display_bounds(frame)
+        _, _, sw, sh = bounds if bounds is not None else self._display_bounds(frame)
         sw, sh = max(1, int(sw)), max(1, int(sh))
         if self.coord_space != "pixel":
             return (sw - 1) / 1000.0, (sh - 1) / 1000.0
@@ -872,8 +874,9 @@ class LinuxExecutor:
             return sw / frame.width, sh / frame.height
         return 1.0, 1.0
 
-    def _clamp_to_screen(self, pts: list[tuple[int, int]], frame: ScreenFrame | None) -> list[tuple[int, int]]:
-        ox, oy, sw, sh = self._display_bounds(frame)
+    def _clamp_to_screen(self, pts: list[tuple[int, int]], frame: ScreenFrame | None, *,
+                         bounds: tuple[int, int, int, int] | None = None) -> list[tuple[int, int]]:
+        ox, oy, sw, sh = bounds if bounds is not None else self._display_bounds(frame)
         right, bottom = ox + max(1, int(sw)) - 1, oy + max(1, int(sh)) - 1
         return [(max(ox, min(right, x)), max(oy, min(bottom, y))) for x, y in pts]
 
@@ -1151,32 +1154,29 @@ class LinuxExecutor:
                 ops.append(("up", 1, 0))
                 await asyncio.to_thread(self._pointer_sync, ops)
             elif v in ("stroke", "circle", "ellipse"):
+                bounds = self._display_bounds(frame)
                 if v == "stroke":
-                    raw_pts = [self._map_xy(p[0], p[1], frame) for p in (a.get("points") or []) if len(p) >= 2]
+                    raw_pts = [self._map_xy(p[0], p[1], frame, bounds=bounds)
+                               for p in (a.get("points") or []) if len(p) >= 2]
                     curve = _catmull_rom_points([(float(px), float(py)) for px, py in raw_pts], samples_per_seg=8)
-                elif v == "circle":
-                    cx, cy = self._map_xy(a["cx"], a["cy"], frame)
-                    sx, _ = self._radius_scale(frame)
-                    r = max(2.0, abs(float(a["r"]) * sx))
-                    segs = max(20, min(64, int(a.get("segments", 36))))
-                    curve = [
-                        (int(round(cx + r * math.cos(2 * math.pi * i / segs))), int(round(cy + r * math.sin(2 * math.pi * i / segs))))
-                        for i in range(segs + 1)
-                    ]
                 else:
-                    cx, cy = self._map_xy(a["cx"], a["cy"], frame)
-                    sx, sy = self._radius_scale(frame)
-                    rx, ry = max(2.0, abs(float(a["rx"]) * sx)), max(2.0, abs(float(a["ry"]) * sy))
-                    rad = math.radians(float(a.get("angle", 0.0)))
+                    sx, sy = self._radius_scale(frame, bounds=bounds)
+                    cx_f = bounds[0] + float(a["cx"]) * sx
+                    cy_f = bounds[1] + float(a["cy"]) * sy
+                    if v == "circle":
+                        rx = ry = max(2.0, abs(float(a["r"]) * sx))
+                        rad = 0.0
+                    else:
+                        rx, ry = max(2.0, abs(float(a["rx"]) * sx)), max(2.0, abs(float(a["ry"]) * sy))
+                        rad = math.radians(float(a.get("angle", 0.0)))
                     ca, sa = math.cos(rad), math.sin(rad)
                     segs = max(20, min(64, int(a.get("segments", 36))))
                     curve = []
                     for i in range(segs + 1):
                         th = 2 * math.pi * i / segs
                         lx, ly = rx * math.cos(th), ry * math.sin(th)
-                        curve.append((int(round(cx + lx * ca - ly * sa)), int(round(cy + lx * sa + ly * ca))))
-                if v != "stroke":
-                    curve = self._clamp_to_screen(curve, frame)
+                        curve.append((round(cx_f + lx * ca - ly * sa), round(cy_f + lx * sa + ly * ca)))
+                curve = self._clamp_to_screen(curve, frame, bounds=bounds)
                 if len(curve) >= 2:
                     ops = [("move", curve[0][0], curve[0][1]), ("down", 1, 0)]
                     for pt in curve[1:]:
