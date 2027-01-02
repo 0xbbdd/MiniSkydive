@@ -30,7 +30,12 @@ install_silero_vad() {
   fi
 }
 
-if [ -n "$PYTHON_BIN" ] && "$PYTHON_BIN" -m venv --help >/dev/null 2>&1; then
+# Debian/Ubuntu ship the venv module without ensurepip unless python3-venv is
+# installed; "python3 -m venv" then dies after the --help probe succeeds. Detect
+# ensurepip up front so those systems fall through to the uv path instead of
+# aborting mid-install.
+if [ -n "$PYTHON_BIN" ] && "$PYTHON_BIN" -m venv --help >/dev/null 2>&1 \
+  && "$PYTHON_BIN" -c 'import ensurepip' >/dev/null 2>&1; then
   "$PYTHON_BIN" -m venv "$ROOT/.venv"
   "$ROOT/.venv/bin/python" -m pip install --upgrade pip
   "$ROOT/.venv/bin/python" -m pip install -e "$ROOT" mss
