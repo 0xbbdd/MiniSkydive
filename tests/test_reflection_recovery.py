@@ -101,7 +101,7 @@ def test_unconfirmed_pauses_and_reports(tmp_path, check):
     notice, = [e for e in events if e.type == "assistant.reply"]
     assert notice.data["text"] == result["message"] and "已暂停" in result["message"]
     assert "private" not in result["message"]
-    wire = SimpleNamespace(emit=AsyncMock())
+    wire = SimpleNamespace(emit=AsyncMock(), _closing=False)
     asyncio.run(SkydiveAppSession._on_runtime_event(wire, notice))
     wire.emit.assert_awaited_once_with("say", text=result["message"])
 
