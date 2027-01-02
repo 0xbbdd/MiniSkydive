@@ -119,6 +119,23 @@ def _compute_masked_screen_diff(prev_gray: np.ndarray | None, gray: np.ndarray) 
     return float(np.sum(changed)) / float(max(1, int(np.sum(mask))))
 
 
+def _compute_screen_frame_change(
+    jpeg_bytes: bytes,
+    prev_jpeg_bytes: bytes | None,
+    prev_gray: np.ndarray | None,
+    *,
+    live_on: bool,
+) -> tuple[np.ndarray | None, float]:
+    """Compute masked screen diff ratio, skipping JPEG decode when frame bytes are unchanged."""
+    if not live_on:
+        return None, 0.0
+    if prev_gray is not None and prev_jpeg_bytes is not None and jpeg_bytes == prev_jpeg_bytes:
+        return prev_gray, 0.0
+    with Image.open(io.BytesIO(jpeg_bytes)) as im:
+        gray = np.asarray(im.convert("L").resize((64, 36)), dtype=np.int16)
+    return gray, _compute_masked_screen_diff(prev_gray, gray)
+
+
 _X11_ERR_HANDLER_TYPE = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)
 _NOOP_X11_ERR_HANDLER = _X11_ERR_HANDLER_TYPE(lambda _dpy, _ev: 0)
 
@@ -1745,10 +1762,12 @@ class MiniSkydiveLinuxClient:
 
                     async def screen_loop() -> None:
                         prev_gray: np.ndarray | None = None
+                        prev_jpeg_bytes: bytes | None = None
                         last_emit = 0.0
                         while not self.stop_flag.is_set():
                             if not self.live_on and frames.latest is not None:
                                 prev_gray = None
+                                prev_jpeg_bytes = None
                                 assert self._live_state_event is not None
                                 self._live_state_event.clear()
                                 if not self.live_on and not self.stop_flag.is_set():
@@ -1770,16 +1789,18 @@ class MiniSkydiveLinuxClient:
                                 continue
                             if frame.display_bounds is not None:
                                 self.ui_queue.put(("display_bounds", frame.display_bounds))
-                            with Image.open(io.BytesIO(frame.jpeg_bytes)) as im:
-                                gray = np.asarray(im.convert("L").resize((64, 36)), dtype=np.int16)
+                            live_on = self.live_on
+                            gray, ratio = _compute_screen_frame_change(
+                                frame.jpeg_bytes,
+                                prev_jpeg_bytes,
+                                prev_gray,
+                                live_on=live_on,
+                            )
                             now = time.monotonic()
-                            if not self.live_on:
-                                ratio = 0.0
-                            else:
-                                ratio = _compute_masked_screen_diff(prev_gray, gray)
-                                if prev_gray is not None and ratio < 0.005 and (now - last_emit) < 2.0:
-                                    continue
+                            if live_on and prev_gray is not None and ratio < 0.005 and (now - last_emit) < 2.0:
+                                continue
                             prev_gray = gray
+                            prev_jpeg_bytes = frame.jpeg_bytes if gray is not None else None
                             last_emit = now
                             await frames.publish(
                                 frame,
