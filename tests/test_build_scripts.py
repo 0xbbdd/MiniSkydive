@@ -53,6 +53,12 @@ def test_package_windows_includes_brain_health():
     assert 'test -f "$VERIFY_DIR/windows/brain_health.py"' in sh
 
 
+def test_package_linux_includes_ink_overlay_helper():
+    sh = _text("linux/package_linux.sh")
+    assert 'cp "$ROOT/linux/_ink_overlay_helper.py" "$PKG/linux/_ink_overlay_helper.py"' in sh
+    assert 'test -f "$VERIFY_DIR/linux/_ink_overlay_helper.py"' in sh
+
+
 def test_start_windows_bat_waits_for_brain_and_reuses_running_instance():
     bat = _text("windows/start_windows.bat")
     # No fixed sleep: poll /health like the Go launcher and linux/start_linux.sh.

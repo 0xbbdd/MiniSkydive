@@ -19,8 +19,11 @@ import math
 import os
 import queue
 import re
+import select
+import shutil
 import signal
 import struct
+import subprocess
 import sys
 import threading
 import time
@@ -138,6 +141,178 @@ def _compute_screen_frame_change(
 
 _X11_ERR_HANDLER_TYPE = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)
 _NOOP_X11_ERR_HANDLER = _X11_ERR_HANDLER_TYPE(lambda _dpy, _ev: 0)
+
+INK_HELPER_PATH = Path(__file__).with_name("_ink_overlay_helper.py")
+
+
+class _LinuxInkOverlay:
+    """Lazy launcher for the GTK3+Cairo transparent click-through RGBA HUD overlay helper."""
+
+    def __init__(
+        self,
+        *,
+        origin_x: int,
+        origin_y: int,
+        width: int,
+        height: int,
+        enabled: bool = True,
+        helper: Path = INK_HELPER_PATH,
+        startup_timeout_s: float = 2.0,
+    ) -> None:
+        self._ox = int(origin_x)
+        self._oy = int(origin_y)
+        self._w = max(1, int(width))
+        self._h = max(1, int(height))
+        self._enabled = bool(enabled)
+        self._helper = helper
+        self._startup_timeout_s = max(0.05, float(startup_timeout_s))
+        self._proc: subprocess.Popen[bytes] | None = None
+        self._failed = False
+        self._gtk_python_probed = False
+        self._gtk_python: str | None = None
+
+    def _find_gtk_python(self) -> str | None:
+        if self._gtk_python_probed:
+            return self._gtk_python
+        self._gtk_python_probed = True
+        probe = (
+            "import cairo, gi; gi.require_version('Gtk', '3.0'); "
+            "gi.require_version('PangoCairo', '1.0'); from gi.repository import Gtk, PangoCairo"
+        )
+        seen: set[str] = set()
+        for cand in (os.environ.get("MINISKYDIVE_GTK_PYTHON", "").strip(), "/usr/bin/python3", shutil.which("python3") or ""):
+            if not cand or cand in seen or not os.path.exists(cand):
+                continue
+            seen.add(cand)
+            try:
+                res = subprocess.run([cand, "-c", probe], capture_output=True, timeout=2.0)
+                if res.returncode == 0:
+                    self._gtk_python = cand
+                    return cand
+            except Exception:
+                continue
+        return None
+
+    @staticmethod
+    def _read_ready_header(stream: Any, timeout_s: float) -> str:
+        if stream is None:
+            return ""
+        try:
+            fd = stream.fileno()
+        except Exception:
+            return ""
+        deadline = time.monotonic() + timeout_s
+        buf = bytearray()
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return ""
+            try:
+                ready, _, _ = select.select([fd], [], [], remaining)
+            except (OSError, ValueError):
+                return ""
+            if not ready:
+                return ""
+            try:
+                chunk = os.read(fd, 64)
+            except OSError:
+                return ""
+            if not chunk:
+                break
+            buf.extend(chunk)
+            if b"\n" in buf or len(buf) >= 256:
+                break
+        return buf.split(b"\n", 1)[0].decode("utf-8", "replace").strip()
+
+    def _ensure_started(self) -> bool:
+        if not self._enabled or self._failed:
+            return False
+        if self._proc is not None and self._proc.poll() is None:
+            return True
+        if not self._helper.is_file() or not os.environ.get("DISPLAY"):
+            self._failed = True
+            return False
+        py = self._find_gtk_python()
+        if py is None:
+            self._failed = True
+            return False
+        env = dict(os.environ)
+        env["GDK_BACKEND"] = "x11"
+        try:
+            proc = subprocess.Popen(
+                [
+                    py,
+                    str(self._helper),
+                    "--origin-x",
+                    str(self._ox),
+                    "--origin-y",
+                    str(self._oy),
+                    "--width",
+                    str(self._w),
+                    "--height",
+                    str(self._h),
+                ],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                env=env,
+            )
+            header = self._read_ready_header(proc.stdout, self._startup_timeout_s)
+            if header == "INK_OK" and proc.poll() is None:
+                self._proc = proc
+                return True
+            self._proc = proc
+            self.close(force=True)
+        except Exception:
+            pass
+        self._failed = True
+        return False
+
+    def send(self, cmd: dict[str, Any]) -> bool:
+        if cmd.get("op") == "clear" and (self._proc is None or self._proc.poll() is not None):
+            return True
+        if not self._ensure_started():
+            return False
+        proc = self._proc
+        if proc is None or proc.stdin is None or proc.poll() is not None:
+            return False
+        try:
+            proc.stdin.write((json.dumps(cmd) + "\n").encode("utf-8"))
+            proc.stdin.flush()
+            return True
+        except OSError:
+            self.close()
+            self._failed = True
+            return False
+
+    def close(self, *, force: bool = False) -> None:
+        proc = self._proc
+        self._proc = None
+        if proc is None:
+            return
+        for stream in (proc.stdin, proc.stdout):
+            if stream is not None:
+                try:
+                    stream.close()
+                except Exception:
+                    pass
+        if force:
+            try:
+                proc.terminate()
+            except OSError:
+                pass
+        try:
+            proc.wait(timeout=0.5 if force else 1.5)
+        except subprocess.TimeoutExpired:
+            proc.terminate()
+            try:
+                proc.wait(timeout=1.0)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                try:
+                    proc.wait(timeout=0.5)
+                except subprocess.TimeoutExpired:
+                    pass
 
 
 def _set_noop_x11_error_handler(x11: Any) -> Any:
@@ -454,7 +629,7 @@ def _safe_float(value: Any, default: float = 0.0) -> float:
 
 
 def _parse_ink_command(data: dict[str, Any], screen_w: int, screen_h: int) -> dict[str, Any] | None:
-    """Normalize an `ink.draw` event (`clear`, `caption`, `label`) into a screen-space HUD command."""
+    """Normalize an `ink.draw` event (`clear`, `caption`, `label`, strokes) into a screen-space HUD command."""
     if not isinstance(data, dict):
         return None
     shape = str(data.get("shape", "")).lower()
@@ -499,7 +674,41 @@ def _parse_ink_command(data: dict[str, Any], screen_w: int, screen_h: int) -> di
             "bg": bool(params.get("bg", True)),
             "ttl_s": ttl_s,
         }
-    return None
+    sw = max(1, int(screen_w))
+    sh = max(1, int(screen_h))
+    raw_fw = _safe_float(params.get("frame_w"), 0.0)
+    raw_fh = _safe_float(params.get("frame_h"), 0.0)
+    fw = raw_fw if raw_fw > 0 else float(sw)
+    fh = raw_fh if raw_fh > 0 else float(sh)
+    pts: list[list[float]] = []
+    npts = params.get("norm_points")
+    if isinstance(npts, (list, tuple)) and npts:
+        for pair in npts:
+            if isinstance(pair, (list, tuple)) and len(pair) >= 2:
+                nx_v = max(0.0, min(1.0, _safe_float(pair[0])))
+                ny_v = max(0.0, min(1.0, _safe_float(pair[1])))
+                pts.append([round(nx_v * sw, 1), round(ny_v * sh, 1)])
+    else:
+        raw_pts = params.get("points")
+        if isinstance(raw_pts, (list, tuple)):
+            for pair in raw_pts:
+                if isinstance(pair, (list, tuple)) and len(pair) >= 2:
+                    px_v = max(0.0, min(1.0, _safe_float(pair[0]) / fw))
+                    py_v = max(0.0, min(1.0, _safe_float(pair[1]) / fh))
+                    pts.append([round(px_v * sw, 1), round(py_v * sh, 1)])
+    if len(pts) < 2:
+        return None
+    is_marker = shape == "marker"
+    width = min(64.0, max(2.0, _safe_float(params.get("width"), 22.0 if is_marker else 5.0)))
+    return {
+        "op": "stroke",
+        "shape": shape or "pen",
+        "points": pts,
+        "color": _resolve_hex_color(data.get("color"), "#FFB547" if is_marker else "#FF685C"),
+        "width": width,
+        "alpha": 0.38 if is_marker else 0.92,
+        "ttl_s": ttl_s,
+    }
 
 
 class _FramePublisher:
@@ -606,6 +815,13 @@ class MiniSkydiveLinuxClient:
         self._cursor_visible: bool = False
         self._ink_gen = 0
         self._visible_ink_gen = 0
+        self._ink_overlay = _LinuxInkOverlay(
+            origin_x=self.origin_x,
+            origin_y=self.origin_y,
+            width=self.screen_w,
+            height=self.screen_h,
+            enabled=not (isinstance(self.tk, type) and issubclass(self.tk, _HeadlessLinuxTkStub)),
+        )
         self._positioned_label_wins: list[tuple[Any, float]] = []
 
     def _sp(self, px: int) -> int:
@@ -1066,6 +1282,8 @@ class MiniSkydiveLinuxClient:
         self.tts_player.stop()
         self._wake_live_event()
         self._clear_ink()
+        if getattr(self, "_ink_overlay", None) is not None:
+            self._ink_overlay.close()
         self._request_owned_backend_shutdown()
         try:
             exists_fn = getattr(self.root, "winfo_exists", None)
@@ -1085,6 +1303,8 @@ class MiniSkydiveLinuxClient:
             pass
 
     def _clear_ink(self) -> None:
+        if getattr(self, "_ink_overlay", None) is not None:
+            self._ink_overlay.send({"op": "clear"})
         for win, _exp in list(getattr(self, "_positioned_label_wins", [])):
             self._destroy_label_win(win)
         if getattr(self, "_positioned_label_wins", None) is not None:
@@ -1153,8 +1373,9 @@ class MiniSkydiveLinuxClient:
         if op == "caption":
             self._show_caption(cmd["text"], int(cmd.get("ttl_ms") or 7000))
             return
-        if op == "label":
-            expiry = time.monotonic() + float(cmd.get("ttl_s", 10.0))
+        expiry = time.monotonic() + float(cmd.get("ttl_s", 10.0))
+        rendered = self._ink_overlay.send(cmd)
+        if not rendered and op == "label":
             self._show_positioned_label(cmd, expiry)
 
     def _show_caption(self, text: str, ttl_ms: int = 6500) -> None:
