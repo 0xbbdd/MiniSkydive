@@ -30,7 +30,9 @@ from ..config import TTSConfig, ensure_loopback_no_proxy
 _CODE_FENCE_RE = re.compile(r"```[\s\S]*?```")
 _INLINE_CODE_RE = re.compile(r"`([^`]+)`")
 _MD_LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]+\)")
-_URL_RE = re.compile(r"https?://\S+")
+# Chinese and Japanese prose often continues immediately after a URL.
+_CJK_BREAKS = "，。！？；、"
+_URL_RE = re.compile(rf"https?://[^\s{_CJK_BREAKS}]+")
 _LLM_SPECIAL_TAG_RE = re.compile(r"</?(?:tool_call|tool_response|think|thought|im_start|im_end|asr_text)>|<\|[^|>]{1,24}\|>", re.IGNORECASE)
 _MULTI_SPACE_RE = re.compile(r"\s+")
 
@@ -52,10 +54,12 @@ def clean_tts_text(raw: str, *, max_chars: int = 420) -> str:
     s = clean_spoken_display_text(raw)
     s = _CODE_FENCE_RE.sub(" ", s)
     s = _MD_LINK_RE.sub(r"\1", s)
-    s = _URL_RE.sub(" ", s)
+    s, urls_removed = _URL_RE.subn("", s)
     s = _INLINE_CODE_RE.sub(r"\1", s)
     s = s.replace("**", "").replace("__", "").replace("#", " ")
     s = _MULTI_SPACE_RE.sub(" ", s).strip()
+    if urls_removed and not s.strip(" " + _CJK_BREAKS):
+        return ""
     if len(s) > max_chars:
         # Prefer a nearby word boundary without dropping a whole unspaced passage.
         lookback = min(32, max_chars // 2)

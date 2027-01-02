@@ -250,6 +250,13 @@ def test_tts_truncation_preserves_long_chinese_text_after_a_short_prefix():
     assert clean_tts_text(body) == body[:420]
 
 
+def test_tts_preserves_instructions_after_urls_without_a_space():
+    assert clean_tts_text("https://example.org。") == ""
+    assert "然后点击保存。" in clean_tts_text("请看 https://example.org/doc，然后点击保存。")
+    assert clean_tts_text("详见https://example.org/使用说明。请继续。") == "详见。请继续。"
+    assert clean_tts_text("Use https://example.org/doc?a=1&b=2 then save.") == "Use then save."
+
+
 def test_tts_truncation_respects_nearby_word_boundaries():
     assert clean_tts_text("hello world again", max_chars=9) == "hello"
     assert clean_tts_text("hello world again", max_chars=11) == "hello world"
