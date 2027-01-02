@@ -77,7 +77,7 @@ def test_linux_esc_unavailable(monkeypatch):
         assert not monitor.start()
         monkeypatch.setenv("DISPLAY", ":12345")
         monkeypatch.setenv("XDG_SESSION_TYPE", "wayland")
-        with patch("ctypes.CDLL") as load:
+        with patch("ctypes.CDLL") as load, patch("skydive_agent.actions.evdev_esc._open_keyboards", return_value=[]):
             assert not monitor.start()
             load.assert_not_called()
         monkeypatch.setenv("XDG_SESSION_TYPE", "x11")
@@ -1143,3 +1143,84 @@ def test_device_screenshot_skips_local_capture_while_linux_client_owns_capture(t
             resp2 = client.get("/v1/device/screenshot.jpg")
             assert resp2.status_code == 200
             assert calls == 1
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux Wayland evdev Esc monitor")
+def test_linux_wayland_evdev_global_esc(monkeypatch: Any) -> None:
+    import struct
+    from skydive_agent.actions import evdev_esc
+
+    def _ev(ev_type: int, code: int, value: int) -> bytes:
+        return struct.pack(evdev_esc._EVENT_FMT, 0, 0, ev_type, code, value)
+
+    async def check() -> None:
+        rfd, wfd = os.pipe()
+        os.set_blocking(rfd, False)
+        monkeypatch.setenv("XDG_SESSION_TYPE", "wayland")
+        monkeypatch.delenv("DISPLAY", raising=False)
+        monkeypatch.setattr(evdev_esc, "_open_keyboards", lambda: [rfd])
+
+        events: asyncio.Queue[bool] = asyncio.Queue()
+        monitor = GlobalEscMonitor(asyncio.get_running_loop(), events.put_nowait, double_window_s=0.35)
+        try:
+            assert monitor.start() is True
+            assert monitor.start() is False
+            assert monitor._evdev is not None and monitor._x11 is None
+
+            # Non-Esc key + release + auto-repeat are ignored; physical press fires single Esc.
+            os.write(wfd, _ev(1, 30, 1) + _ev(1, 1, 0) + _ev(1, 1, 2) + _ev(1, 1, 1))
+            assert await asyncio.wait_for(events.get(), 1.5) is False
+
+            # Held press without release is ignored; release + press within window fires double Esc.
+            os.write(wfd, _ev(1, 1, 1) + _ev(1, 1, 2) + _ev(1, 1, 0) + _ev(1, 1, 1))
+            assert await asyncio.wait_for(events.get(), 1.5) is True
+
+            # Wait past double-Esc window -> split-chunk release + press is a fresh single Esc.
+            await asyncio.sleep(0.4)
+            chunked = _ev(1, 1, 0) + _ev(1, 1, 1)
+            os.write(wfd, chunked[:10])
+            await asyncio.sleep(0.02)
+            assert events.empty()
+            os.write(wfd, chunked[10:])
+            assert await asyncio.wait_for(events.get(), 1.5) is False
+            assert events.empty()
+
+            # Stop and restart on a fresh pipe works cleanly.
+            monitor.stop()
+            os.close(wfd)
+            rfd2, wfd = os.pipe()
+            os.set_blocking(rfd2, False)
+            monkeypatch.setattr(evdev_esc, "_open_keyboards", lambda: [rfd2])
+            assert monitor.start() is True
+            os.write(wfd, _ev(1, 1, 1))
+            assert await asyncio.wait_for(events.get(), 1.5) is False
+
+            # Unplugging the keyboard (EOF on fd) disconnects cleanly without crashing the loop.
+            os.close(wfd)
+            wfd = -1
+            await asyncio.sleep(0.05)
+            assert monitor._evdev is not None and not monitor._evdev._fds
+        finally:
+            monitor.stop()
+            if wfd >= 0:
+                os.close(wfd)
+
+    asyncio.run(check())
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux evdev virtual device filter")
+def test_linux_evdev_skips_virtual_sysfs_devices(tmp_path: Path) -> None:
+    from skydive_agent.actions.evdev_esc import _is_virtual_sysfs_device
+
+    sys_input = tmp_path / "sys_input"
+    sys_input.mkdir()
+    virt = sys_input / "event15"
+    virt.symlink_to("/sys/devices/virtual/input/input19/event15")
+    phys = sys_input / "event4"
+    phys.symlink_to("/sys/devices/platform/i8042/serio0/input/input4/event4")
+    ble_uhid = sys_input / "event20"
+    ble_uhid.symlink_to("/sys/devices/virtual/misc/uhid/0005:05AC:024F.0002/input/input24/event20")
+
+    assert _is_virtual_sysfs_device("/dev/input/event15", str(sys_input)) is True
+    assert _is_virtual_sysfs_device("/dev/input/event4", str(sys_input)) is False
+    assert _is_virtual_sysfs_device("/dev/input/event20", str(sys_input)) is False
